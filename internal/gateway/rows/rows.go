@@ -156,25 +156,31 @@ type APIKey struct {
 // VideoTask is the asynchronous job resource the video modality creates
 // and the poll side renders.
 type VideoTask struct {
-	ID                  string
-	APIKeyID            uint
-	ModelID             uint
-	ModelName           string
-	CandidateID         uint
-	ProviderID          uint
-	ProviderModelName   string
-	ProviderTaskID      string
-	DestinationVersion  int
-	RequestID           string
-	Status              string
-	ErrorCode           string
-	ErrorMessage        string
-	RequestSnapshot     string
-	Size                string
-	Seconds             int
-	ResultURL           string
-	CoverURL            string
-	UsageSeconds        int
+	ID                 string
+	APIKeyID           uint
+	ModelID            uint
+	ModelName          string
+	CandidateID        uint
+	ProviderID         uint
+	ProviderModelName  string
+	ProviderTaskID     string
+	DestinationVersion int
+	RequestID          string
+	Status             string
+	ErrorCode          string
+	ErrorMessage       string
+	RequestSnapshot    string
+	Size               string
+	Seconds            int
+	ResultURL          string
+	CoverURL           string
+	UsageSeconds       int
+	// UsageMs and UsageTokens are the observed-usage columns written at
+	// completion: the delivered length at the precision the upstream
+	// reported (NULL when it never reported one) and the token count a
+	// token-priced job consumed.
+	UsageMs             *int64
+	UsageTokens         *int64
 	EstimatedMicros     int64
 	Billed              bool
 	BilledMicros        int64
@@ -424,8 +430,14 @@ type QueryResult struct {
 	ResultURL    string
 	CoverURL     string
 	UsageSeconds int
-	ErrorCode    string
-	ErrorMessage string
+	// UsageMs is the observed duration at the precision the upstream
+	// reported (nil when unobserved); CompletionTokens is the token count
+	// a token-priced completion reports. The task domain writes them to
+	// the row's usage_ms and usage_tokens columns on completion.
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
 // BudgetExceededError says a submit would push its key past the budget

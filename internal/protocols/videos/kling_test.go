@@ -266,6 +266,33 @@ func TestParseKlingTaskResponseVocabulary(t *testing.T) {
 	}
 }
 
+func TestKlingDecimalMillis(t *testing.T) {
+	// The delivered-duration string is kept at its native precision: a
+	// decimal spelling lands in milliseconds, and the whole-second
+	// projection beside it rounds half up.
+	cases := map[string]struct {
+		secs int
+		ms   int64
+	}{
+		"5.4": {5, 5400},
+		"5":   {5, 5000},
+		"3.0": {3, 3000},
+	}
+	for spelling, want := range cases {
+		body := []byte(`{"code":0,"data":[{"id":"k","status":"succeeded","outputs":[{"type":"video","url":"u","duration":"` + spelling + `"}]}]}`)
+		obs, biz, err := ParseKlingTaskResponse(body)
+		if err != nil || biz != nil {
+			t.Fatalf("duration %q: biz=%v err=%v", spelling, biz, err)
+		}
+		if obs.VideoURL != "u" {
+			t.Fatalf("duration %q: the URL must survive: %+v", spelling, obs)
+		}
+		if obs.UsageSecs != want.secs || obs.UsageMs == nil || *obs.UsageMs != want.ms {
+			t.Fatalf("duration %q: usage = %ds/%vms, want %ds/%dms", spelling, obs.UsageSecs, obs.UsageMs, want.secs, want.ms)
+		}
+	}
+}
+
 func TestKlingReferenced(t *testing.T) {
 	if KlingReferenced(nil) {
 		t.Fatal("no reference is not referenced")

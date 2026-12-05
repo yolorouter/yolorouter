@@ -331,3 +331,28 @@ func TestParseMiniMaxTaskResponseVocabulary(t *testing.T) {
 		t.Error("the V1 capital-S spelling must be outside the V2 vocabulary")
 	}
 }
+
+func TestMiniMaxMillis(t *testing.T) {
+	// The stated output seconds land at millisecond precision.
+	body := []byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":8,"usage":{"total_seconds":8,"input_seconds":0,"output_seconds":8,"input_image_count":0}}}`)
+	obs, err := ParseMiniMaxTaskResponse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Status != StatusCompleted || obs.VideoURL != "u" {
+		t.Fatalf("completed observation = %+v", obs)
+	}
+	if obs.UsageSecs != 8 || obs.UsageMs == nil || *obs.UsageMs != 8000 {
+		t.Fatalf("usage = %ds/%vms, want 8s/8000ms", obs.UsageSecs, obs.UsageMs)
+	}
+
+	// An empty usage object: the task object's own duration echo answers,
+	// at the same precision.
+	obs, err = ParseMiniMaxTaskResponse([]byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":6,"usage":{}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.UsageSecs != 6 || obs.UsageMs == nil || *obs.UsageMs != 6000 {
+		t.Fatalf("echo usage = %ds/%vms, want 6s/6000ms", obs.UsageSecs, obs.UsageMs)
+	}
+}

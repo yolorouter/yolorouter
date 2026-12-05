@@ -294,3 +294,44 @@ func TestVideoGenerationProbeClassifiesMiniMaxRefusal(t *testing.T) {
 		t.Fatalf("a 402 submit must not pass, got %+v", res)
 	}
 }
+
+func TestVideoGenerationProbeArkOmitsCameraFixed(t *testing.T) {
+	prevArk := isArkBase
+	isArkBase = func(string) bool { return true }
+	t.Cleanup(func() { isArkBase = prevArk })
+
+	var submitBody []byte
+	c, srv := newTestClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v3/contents/generations/tasks":
+			buf, _ := io.ReadAll(r.Body)
+			submitBody = buf
+			_, _ = w.Write([]byte(`{"id":"cgt-1"}`))
+		case "/api/v3/contents/generations/tasks/cgt-1":
+			_, _ = w.Write([]byte(`{"id":"cgt-1","status":"running"}`))
+		default:
+			t.Errorf("unexpected probe path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer srv.Close()
+
+	res, err := c.TestVideoGeneration(t.Context(), srv.URL+"/api/v3", "sk-test", "doubao-seedance-2-5-251028")
+	if err != nil {
+		t.Fatalf("probe errored: %v", err)
+	}
+	if res.Outcome != TestSuccess {
+		t.Fatalf("an ark submit+query round trip must pass, got %+v", res)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(submitBody, &doc); err != nil {
+		t.Fatalf("probe submit body: %v", err)
+	}
+	if _, ok := doc["camera_fixed"]; ok {
+		t.Fatalf("the probe submit must leave camera_fixed off, got %s", submitBody)
+	}
+	if watermark, ok := doc["watermark"].(bool); !ok || watermark {
+		t.Fatalf("the probe submit must keep watermark=false, got %s", submitBody)
+	}
+}

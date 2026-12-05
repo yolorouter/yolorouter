@@ -38,6 +38,13 @@ type QueryResult struct {
 	ResultURL    string
 	CoverURL     string
 	UsageSeconds int
+	// UsageMs and UsageTokens are the observed usage the querier read off
+	// the upstream — the delivered length at the precision the vendor
+	// reported, and the token count a token-priced completion stated.
+	// Nil means unobserved; completion writes what is there to the row's
+	// usage_ms and usage_tokens columns and leaves the rest NULL.
+	UsageMs      *int64
+	UsageTokens  *int64
 	ErrorCode    string
 	ErrorMessage string
 }
@@ -363,6 +370,12 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 		updates["result_url"] = result.ResultURL
 		updates["cover_url"] = result.CoverURL
 		updates["usage_seconds"] = result.UsageSeconds
+		if result.UsageMs != nil {
+			updates["usage_ms"] = *result.UsageMs
+		}
+		if result.UsageTokens != nil {
+			updates["usage_tokens"] = *result.UsageTokens
+		}
 		updates["upstream_completed_at"] = now
 	case rows.VideoTaskPending, rows.VideoTaskProcessing, rows.VideoTaskFailed, rows.VideoTaskCancelled, rows.VideoTaskExpired:
 		// No result fields beyond the status and its error text.
@@ -387,6 +400,8 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 			task.ResultURL = result.ResultURL
 			task.CoverURL = result.CoverURL
 			task.UsageSeconds = result.UsageSeconds
+			task.UsageMs = result.UsageMs
+			task.UsageTokens = result.UsageTokens
 			task.UpstreamCompletedAt = &now
 			s.settle(ctx, task, now)
 		}

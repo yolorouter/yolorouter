@@ -1,0 +1,71 @@
+package osswire
+
+// The video adapter battery: every field of a poll result — the observed
+// usage among them — must survive the conversion into the task domain's
+// vocabulary, and the task row conversions must carry the usage columns
+// both ways. QueryTask itself needs a live poller (a store, a key box, an
+// upstream), so the battery holds the conversion QueryTask delegates to,
+// plus the row conversions, directly.
+
+import (
+	"testing"
+
+	"github.com/yolorouter/yolorouter/internal/gateway/rows"
+	"github.com/yolorouter/yolorouter/internal/service/videotask"
+)
+
+// queryResultFromRows is the conversion QueryTask performs; pin its port.
+var _ func(rows.QueryResult) videotask.QueryResult = queryResultFromRows
+
+func TestQuerierAdapterCarriesUsage(t *testing.T) {
+	ms := int64(5500)
+	tokens := int64(585938)
+	res := queryResultFromRows(rows.QueryResult{
+		Status:           rows.VideoTaskCompleted,
+		ResultURL:        "https://up.test/v.mp4",
+		CoverURL:         "https://up.test/cover.jpg",
+		UsageSeconds:     6,
+		UsageMs:          &ms,
+		CompletionTokens: &tokens,
+		ErrorCode:        "upstream_note",
+		ErrorMessage:     "kept beside the result",
+	})
+	// The conversion is a field-for-field map, so every field crosses
+	// whatever it holds — all eight are pinned here.
+	if res.Status != rows.VideoTaskCompleted || res.ResultURL != "https://up.test/v.mp4" ||
+		res.CoverURL != "https://up.test/cover.jpg" || res.UsageSeconds != 6 ||
+		res.ErrorCode != "upstream_note" || res.ErrorMessage != "kept beside the result" {
+		t.Fatalf("the plain fields must cross untouched: %+v", res)
+	}
+	if res.UsageMs == nil || *res.UsageMs != 5500 {
+		t.Fatalf("the observed milliseconds must cross, got %v", res.UsageMs)
+	}
+	if res.UsageTokens == nil || *res.UsageTokens != 585938 {
+		t.Fatalf("the observed token count must cross, got %v", res.UsageTokens)
+	}
+
+	// Unobserved usage crosses as absent, not as a zero.
+	empty := queryResultFromRows(rows.QueryResult{Status: rows.VideoTaskFailed})
+	if empty.UsageMs != nil || empty.UsageTokens != nil {
+		t.Fatalf("an answer without usage must carry none: %+v", empty)
+	}
+
+	// The task row conversions carry the same observation both ways.
+	in := &rows.VideoTask{
+		ID: "vid_x", Status: rows.VideoTaskCompleted, Seconds: 5,
+		UsageSeconds: 5, UsageMs: &ms, UsageTokens: &tokens,
+	}
+	round := rowsVideoFromModel(rowsVideoToModel(in))
+	if round.ID != "vid_x" || round.UsageSeconds != 5 {
+		t.Fatalf("the plain columns must round-trip: %+v", round)
+	}
+	if round.UsageMs == nil || *round.UsageMs != 5500 || round.UsageTokens == nil || *round.UsageTokens != 585938 {
+		t.Fatalf("the row round trip must keep the usage observation: %+v", round)
+	}
+
+	// And an unobserved row stays unobserved through the same trip.
+	plain := rowsVideoFromModel(rowsVideoToModel(&rows.VideoTask{ID: "vid_y"}))
+	if plain.UsageMs != nil || plain.UsageTokens != nil {
+		t.Fatalf("unobserved usage must stay empty: %+v", plain)
+	}
+}

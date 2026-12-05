@@ -187,3 +187,90 @@ func decodeArkBody(t *testing.T, body []byte, into any) {
 		t.Fatalf("decode submit body: %v (%s)", err, body)
 	}
 }
+
+// arkTaskSuccessBody is the documented query answer for a finished
+// generation, spelled from the response field table: the usage block
+// carries the token counts (completion is the billing figure; total
+// mirrors it because video counts no input tokens), beside the
+// whole-seconds duration figure.
+const arkTaskSuccessBody = `{
+    "id": "cgt-1",
+    "status": "succeeded",
+    "content": {
+        "video_url": "https://example.test/v.mp4"
+    },
+    "duration": 5,
+    "usage": {
+        "completion_tokens": 585938,
+        "total_tokens": 585938
+    }
+}`
+
+func TestArkUsageCompletionTokens(t *testing.T) {
+	obs, err := ParseArkTaskResponse([]byte(arkTaskSuccessBody))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if obs.Status != "completed" || obs.VideoURL != "https://example.test/v.mp4" {
+		t.Fatalf("status and URL must survive: %+v", obs)
+	}
+	if obs.CompletionTokens == nil || *obs.CompletionTokens != 585938 {
+		t.Fatalf("completion tokens = %v, want 585938", obs.CompletionTokens)
+	}
+	if obs.UsageSecs != 5 || obs.UsageMs == nil || *obs.UsageMs != 5000 {
+		t.Fatalf("duration observation wrong: secs=%d ms=%v", obs.UsageSecs, obs.UsageMs)
+	}
+
+	// The surfaced figure is the completion count, never the total: give
+	// the two fields different values and watch which one lands.
+	obs, err = ParseArkTaskResponse([]byte(`{"id":"c","status":"succeeded","content":{"video_url":"u"},"duration":4,"usage":{"completion_tokens":108000,"total_tokens":999999}}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if obs.CompletionTokens == nil || *obs.CompletionTokens != 108000 {
+		t.Fatalf("completion tokens = %v, want 108000", obs.CompletionTokens)
+	}
+
+	// The usage block decodes both token fields, total included, even
+	// though only the completion figure is surfaced.
+	var usage arkUsage
+	if err := json.Unmarshal([]byte(`{"completion_tokens":108000,"total_tokens":999999}`), &usage); err != nil {
+		t.Fatalf("usage decode: %v", err)
+	}
+	if usage.CompletionTokens == nil || usage.TotalTokens == nil {
+		t.Fatalf("both token fields must decode: %+v", usage)
+	}
+
+	// A completion without a usage block: the token observation is empty
+	// and the completion stands.
+	obs, err = ParseArkTaskResponse([]byte(`{"id":"c","status":"succeeded","content":{"video_url":"u"},"duration":8}`))
+	if err != nil {
+		t.Fatalf("usage-less completion: %v", err)
+	}
+	if obs.Status != "completed" || obs.VideoURL != "u" {
+		t.Fatalf("completion must survive a missing usage block: %+v", obs)
+	}
+	if obs.CompletionTokens != nil {
+		t.Fatalf("no usage block must mean no token observation, got %d", *obs.CompletionTokens)
+	}
+	if obs.UsageSecs != 8 || obs.UsageMs == nil || *obs.UsageMs != 8000 {
+		t.Fatalf("duration observation wrong: secs=%d ms=%v", obs.UsageSecs, obs.UsageMs)
+	}
+}
+
+func TestArkSubmitOmitsCameraFixed(t *testing.T) {
+	body, err := EncodeArkSubmit(ArkSubmitRequest{
+		Model: "doubao-seedance-2-5-251028", Prompt: "p", Resolution: "720p", Ratio: "16:9", Duration: 4,
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	var doc map[string]any
+	decodeArkBody(t, body, &doc)
+	if _, ok := doc["camera_fixed"]; ok {
+		t.Fatalf("camera_fixed must stay off the wire: %s", body)
+	}
+	if v, ok := doc["watermark"].(bool); !ok || v {
+		t.Fatalf("watermark=false must still ride the wire: %s", body)
+	}
+}

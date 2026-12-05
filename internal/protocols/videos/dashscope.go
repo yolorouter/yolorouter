@@ -212,13 +212,20 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 // DashScopeTaskObservation is one poll's answer in normalized form; the
 // status spellings are the gateway's six, with the vendor's UNKNOWN
 // already mapped to expired — a task the upstream cannot know is one this
-// gateway must stop asking about.
+// gateway must stop asking about. UsageMs is the duration the vendor
+// reported, at its native precision; the newest wan family spells it as a
+// float and the older ones as an integer, and both land here. Nil means
+// the answer carried none this dialect could read. CompletionTokens is
+// the token-count slot of the shared observation shape; these families
+// price by the second, so it stays empty here.
 type DashScopeTaskObservation struct {
-	Status       string
-	VideoURL     string
-	UsageSecs    int
-	ErrorCode    string
-	ErrorMessage string
+	Status           string
+	VideoURL         string
+	UsageSecs        int
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
 // DashScopeBizError is a refusal that arrived inside an HTTP 200: the
@@ -258,7 +265,11 @@ func ParseDashScopeSubmitResponse(body []byte) (taskID string, biz *DashScopeBiz
 	return resp.Output.TaskID, nil, nil
 }
 
-// dashScopeTaskResponse is the wire shape of a poll answer.
+// dashScopeTaskResponse is the wire shape of a poll answer. The usage
+// block is captured raw and read on its own, leniently: the vendor spells
+// its duration as a float on the newest wan family and an integer on the
+// older ones, and a usage block this dialect cannot read must not cost
+// the answer its status and video URL.
 type dashScopeTaskResponse struct {
 	Output struct {
 		TaskStatus string `json:"task_status"`
@@ -266,11 +277,9 @@ type dashScopeTaskResponse struct {
 		Code       string `json:"code"`
 		Message    string `json:"message"`
 	} `json:"output"`
-	Usage struct {
-		Duration int `json:"duration"`
-	} `json:"usage"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Usage   json.RawMessage `json:"usage"`
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
 }
 
 // mapDashScopeTaskStatus maps the vendor's status word onto the gateway's
@@ -297,9 +306,9 @@ func mapDashScopeTaskStatus(word string) (status, errCode, errMsg string, err er
 }
 
 // ParseDashScopeTaskResponse reads a poll answer into the normalized
-// observation. The observation is built in one literal — the fields say
-// what the status word means, so they are decided where it is decided,
-// not patched on afterwards.
+// observation. The status fields are decided where the status word is
+// decided; the usage half is read afterwards and on its own, so it can
+// never fail the parse.
 func ParseDashScopeTaskResponse(body []byte) (DashScopeTaskObservation, *DashScopeBizError, error) {
 	var resp dashScopeTaskResponse
 	if jerr := json.Unmarshal(body, &resp); jerr != nil {
@@ -320,13 +329,20 @@ func ParseDashScopeTaskResponse(body []byte) (DashScopeTaskObservation, *DashSco
 			errCode = resp.Output.Code
 		}
 	}
-	return DashScopeTaskObservation{
+	obs := DashScopeTaskObservation{
 		Status:       status,
 		VideoURL:     resp.Output.VideoURL,
-		UsageSecs:    resp.Usage.Duration,
 		ErrorCode:    errCode,
 		ErrorMessage: errMsg,
-	}, nil, nil
+	}
+	var usage struct {
+		Duration any `json:"duration"`
+	}
+	if len(resp.Usage) > 0 && json.Unmarshal(resp.Usage, &usage) == nil {
+		obs.UsageMs = usageMilliseconds(usage.Duration)
+		obs.UsageSecs = usageSeconds(obs.UsageMs)
+	}
+	return obs, nil, nil
 }
 
 // Origin strips a base URL down to scheme://host — the native task

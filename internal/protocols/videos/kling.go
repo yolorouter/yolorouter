@@ -5,15 +5,14 @@ package videos
 // there is exactly one query route for every capability. The endpoint
 // family accepts any integer duration 3..15, so the dialect's seconds
 // pass through verbatim with no mapping. The poll side reports the
-// delivered clip's own duration as a decimal string; that string is the
-// billable seconds, falling back to the task's echo of what was asked —
-// the same stance the Ark half takes — only when it arrives empty.
+// delivered clip's own duration as a decimal string, kept at its native
+// precision; only when it arrives empty (or unreadable) does the task's
+// echo of what was asked stand in — the same stance the Ark half takes.
 
 import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -257,18 +256,25 @@ func ParseKlingSubmitResponse(body []byte) (taskID string, biz *KlingBizError, e
 
 // KlingTaskObservation is one poll's answer in normalized form; the
 // status spellings are the gateway's, and the billable duration is the
-// delivered clip's own seconds when the upstream states them.
+// delivered clip's own figure at its native precision when the upstream
+// states it. CompletionTokens is the token-count slot of the shared
+// observation shape; these endpoints price by the second, so it stays
+// empty here.
 type KlingTaskObservation struct {
-	Status       string
-	VideoURL     string
-	UsageSecs    int
-	ErrorCode    string
-	ErrorMessage string
+	Status           string
+	VideoURL         string
+	UsageSecs        int
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
 // klingTaskResponse is the wire shape of a poll answer: the envelope plus
 // a data array — one element per task id asked about, this dialect asks
-// about one.
+// about one. The delivered duration is captured raw and read leniently:
+// an unreadable figure — including a literal too large for a float64 —
+// must not cost a finished task its completion.
 type klingTaskResponse struct {
 	klingEnvelope
 	Data []struct {
@@ -276,9 +282,9 @@ type klingTaskResponse struct {
 		Status  string `json:"status"`
 		Message string `json:"message"`
 		Outputs []struct {
-			Type     string `json:"type"`
-			URL      string `json:"url"`
-			Duration string `json:"duration"`
+			Type     string          `json:"type"`
+			URL      string          `json:"url"`
+			Duration json.RawMessage `json:"duration"`
 		} `json:"outputs"`
 	} `json:"data"`
 }
@@ -332,27 +338,10 @@ func ParseKlingTaskResponse(body []byte) (KlingTaskObservation, *KlingBizError, 
 	for _, out := range task.Outputs {
 		if out.Type == "video" {
 			obs.VideoURL = out.URL
-			obs.UsageSecs = parseKlingSeconds(out.Duration)
+			obs.UsageMs = usageMillisecondsRaw(out.Duration)
+			obs.UsageSecs = usageSeconds(obs.UsageMs)
 			break
 		}
 	}
 	return obs, nil, nil
-}
-
-// parseKlingSeconds reads the delivered-duration string: whole seconds in
-// practice ("3", sometimes "3.0"), decimal in principle. The fractional
-// part never survives into billing semantics — the vocabulary has no
-// half-second clip — so a fractional spelling rounds to nearest rather
-// than flooring, which would quietly underbill every x.6 and up.
-func parseKlingSeconds(s string) int {
-	if s == "" {
-		return 0
-	}
-	if n, err := strconv.Atoi(s); err == nil {
-		return n
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return int(math.Round(f))
-	}
-	return 0
 }

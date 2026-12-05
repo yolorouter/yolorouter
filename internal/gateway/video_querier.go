@@ -86,7 +86,9 @@ func (q *videoTaskQuerier) pollDashScope(ctx context.Context, provider Provider,
 		func(id string) string { return videos.DashScopeTaskPathPrefix + id }, "dashscope",
 		func(body []byte) (taskObservation, *videos.Refusal, error) {
 			parsed, biz, perr := videos.ParseDashScopeTaskResponse(body)
-			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs, ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, refusal(biz), perr
+			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
+				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
+				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, refusal(biz), perr
 		})
 	if err != nil {
 		return QueryResult{}, err
@@ -107,7 +109,9 @@ func (q *videoTaskQuerier) pollKling(ctx context.Context, provider Provider, tas
 		videos.KlingTaskRoute, "kling",
 		func(body []byte) (taskObservation, *videos.Refusal, error) {
 			parsed, biz, perr := videos.ParseKlingTaskResponse(body)
-			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs, ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, klingRefusal(biz), perr
+			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
+				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
+				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, klingRefusal(biz), perr
 		})
 	if err != nil {
 		return QueryResult{}, err
@@ -119,27 +123,28 @@ func (q *videoTaskQuerier) pollKling(ctx context.Context, provider Provider, tas
 			Status: VideoTaskFailed, ErrorCode: biz.Code, ErrorMessage: biz.Message,
 		}, nil
 	}
-	// The delivered duration string is the billable seconds; a completion
+	// The delivered duration string is the observed length; a completion
 	// that arrives without one still bills the task's echo of what was
 	// asked — the same stance the ark poll takes.
-	if obs.UsageSecs == 0 {
-		obs.UsageSecs = task.Seconds
-	}
+	obs.fallBackToRequestedSeconds(task.Seconds)
 	return obs.result(), nil
 }
 
 // pollMiniMax asks the minimax task query route and normalizes its
-// answer. No refusal arm and no querier-level seconds fallback: this
-// vendor carries refusals as real HTTP statuses (the transport's non-200
-// path answers them), and the duration-echo fallback lives in the
-// dialect's own parse — the echo rides in the same body as the usage,
-// unlike the kling and ark bodies the querier-level fallbacks patch.
+// answer. No refusal arm: this vendor carries refusals as real HTTP
+// statuses (the transport's non-200 path answers them). The first-chance
+// duration fallback lives in the dialect's own parse — the vendor's
+// duration echo rides in the same body as the usage — and the
+// requested-seconds fallback below is the same last resort the kling and
+// ark polls take.
 func (q *videoTaskQuerier) pollMiniMax(ctx context.Context, provider Provider, task VideoTask, plaintext string) (QueryResult, error) {
 	obs, _, err := q.getTask(ctx, provider, plaintext, task.ProviderTaskID,
 		videos.MiniMaxTaskRoute, "minimax",
 		func(body []byte) (taskObservation, *videos.Refusal, error) {
 			parsed, perr := videos.ParseMiniMaxTaskResponse(body)
-			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs, ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
+			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
+				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
+				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
 		})
 	if err != nil {
 		var httpErr *taskHTTPError
@@ -156,6 +161,7 @@ func (q *videoTaskQuerier) pollMiniMax(ctx context.Context, provider Provider, t
 		}
 		return QueryResult{}, err
 	}
+	obs.fallBackToRequestedSeconds(task.Seconds)
 	return obs.result(), nil
 }
 
@@ -165,38 +171,58 @@ func (q *videoTaskQuerier) pollArk(ctx context.Context, provider Provider, task 
 		func(id string) string { return videos.ArkTaskPathPrefix + id }, "ark",
 		func(body []byte) (taskObservation, *videos.Refusal, error) {
 			parsed, perr := videos.ParseArkTaskResponse(body)
-			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs, ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
+			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
+				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
+				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
 		})
 	if err != nil {
 		return QueryResult{}, err
 	}
-	// Ark reports no seconds field of its own — the billable duration is
-	// the task's echo of what was asked. A completion that arrives
-	// without the echo still bills what this dialect stated in the
-	// submit: asking for a duration and forgetting it upstream-side is
-	// not a reason to bill zero for a delivered video.
-	if obs.UsageSecs == 0 {
-		obs.UsageSecs = task.Seconds
-	}
+	// The vendor's own duration figure, when the answer carries one, is
+	// the observation. A completion that arrives without one still bills
+	// what this dialect stated in the submit: asking for a duration and
+	// forgetting it upstream-side is not a reason to bill zero for a
+	// delivered video.
+	obs.fallBackToRequestedSeconds(task.Seconds)
 	return obs.result(), nil
 }
 
 // taskObservation is one poll's normalized answer before it becomes the
-// querier's result — the shape both vendors' parsers reduce to, so the
+// querier's result — the shape every dialect's parser reduces to, so the
 // GET skeleton below stays dialect-free.
 type taskObservation struct {
-	Status       string
-	VideoURL     string
-	UsageSecs    int
-	ErrorCode    string
-	ErrorMessage string
+	Status    string
+	VideoURL  string
+	UsageSecs int
+	// UsageMs is the observed duration at the precision the vendor
+	// reported; nil means unobserved, which is what lets the per-dialect
+	// fallbacks below decide what stands in. CompletionTokens is the
+	// token count a token-priced completion reports; the per-second
+	// dialects never set it.
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
 func (o taskObservation) result() QueryResult {
 	return QueryResult{
 		Status: o.Status, ResultURL: o.VideoURL, UsageSeconds: o.UsageSecs,
+		UsageMs: o.UsageMs, CompletionTokens: o.CompletionTokens,
 		ErrorCode: o.ErrorCode, ErrorMessage: o.ErrorMessage,
 	}
+}
+
+// fallBackToRequestedSeconds tops an unobserved duration up with the
+// seconds the task itself asked for: a delivered clip must not bill zero
+// because the upstream forgot to report how long it ran. The stand-in
+// rides at the same millisecond precision as a real observation.
+func (o *taskObservation) fallBackToRequestedSeconds(seconds int) {
+	if o.UsageMs != nil {
+		return
+	}
+	ms := int64(seconds) * 1000
+	o.UsageSecs, o.UsageMs = seconds, &ms
 }
 
 // refusal adapts the dashscope parse's own refusal type onto the one

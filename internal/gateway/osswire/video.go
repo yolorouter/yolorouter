@@ -46,20 +46,33 @@ type QuerierAdapter struct {
 	Poller *gateway.UpstreamVideoTaskPoller
 }
 
+// queryResultFromRows converts one kernel poll result into the task
+// domain's vocabulary, field by field — the whole conversion QueryTask
+// performs after the poll, named so tests can hold every field (the
+// observed usage among them) without standing up a poller.
+func queryResultFromRows(res rows.QueryResult) videotask.QueryResult {
+	return videotask.QueryResult{
+		Status:       res.Status,
+		ResultURL:    res.ResultURL,
+		CoverURL:     res.CoverURL,
+		UsageSeconds: res.UsageSeconds,
+		// The observed usage crosses under the names the task row's
+		// columns use: the millisecond duration, and the token count a
+		// token-priced completion reported.
+		UsageMs:      res.UsageMs,
+		UsageTokens:  res.CompletionTokens,
+		ErrorCode:    res.ErrorCode,
+		ErrorMessage: res.ErrorMessage,
+	}
+}
+
 // QueryTask implements videotask.Querier.
 func (a QuerierAdapter) QueryTask(ctx context.Context, task rows.VideoTask) (videotask.QueryResult, error) {
 	res, err := a.Poller.PollTask(ctx, task)
 	if err != nil {
 		return videotask.QueryResult{}, err
 	}
-	return videotask.QueryResult{
-		Status:       res.Status,
-		ResultURL:    res.ResultURL,
-		CoverURL:     res.CoverURL,
-		UsageSeconds: res.UsageSeconds,
-		ErrorCode:    res.ErrorCode,
-		ErrorMessage: res.ErrorMessage,
-	}, nil
+	return queryResultFromRows(res), nil
 }
 
 // translateVideoErr maps the domain's own error types onto the kernel

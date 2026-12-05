@@ -212,3 +212,191 @@ func TestOrigin(t *testing.T) {
 		t.Fatalf("origin = %q", got)
 	}
 }
+
+// wanTaskSuccessBody is the vendor's documented success answer for a
+// finished task, response body verbatim: the usage duration is a float
+// here, where the older families spell the same field as an integer.
+const wanTaskSuccessBody = `{
+    "request_id": "78c9b768-0285-996c-b682-xxxxxx",
+    "output": {
+        "task_id": "17ed7e50-00cf-4509-aea1-xxxxxx",
+        "task_status": "SUCCEEDED",
+        "submit_time": "2026-08-06 10:01:35.452",
+        "scheduled_time": "2026-08-06 10:01:35.507",
+        "end_time": "2026-08-06 10:13:33.838",
+        "orig_prompt": "A golden retriever running on a sunny beach, waves crashing in the background, cinematic lighting",
+        "video_url": "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/xxx/video.mp4"
+    },
+    "usage": {
+        "served_model": "wan3.0-video",
+        "video_count": 1,
+        "duration": 5.0,
+        "SR": 480,
+        "output_video_duration": 5.0,
+        "input_video_duration": 0.0,
+        "fps": 30,
+        "ratio": "16:9"
+    }
+}`
+
+func TestDashScopeDurationFloat(t *testing.T) {
+	obs, biz, err := ParseDashScopeTaskResponse([]byte(wanTaskSuccessBody))
+	if err != nil || biz != nil {
+		t.Fatalf("the documented success answer must parse: err=%v biz=%v", err, biz)
+	}
+	if obs.Status != "completed" || obs.VideoURL == "" {
+		t.Fatalf("status and video URL must survive: %+v", obs)
+	}
+	if obs.UsageSecs != 5 {
+		t.Fatalf("usage seconds = %d, want 5", obs.UsageSecs)
+	}
+	if obs.UsageMs == nil || *obs.UsageMs != 5000 {
+		t.Fatalf("usage ms = %v, want 5000", obs.UsageMs)
+	}
+
+	// The integer spelling of the older families and the numeric-string
+	// spelling all land on the same millisecond observation.
+	cases := map[string]int64{
+		`{"output":{"task_status":"SUCCEEDED","video_url":"u"},"usage":{"duration":10}}`:    10000,
+		`{"output":{"task_status":"SUCCEEDED","video_url":"u"},"usage":{"duration":5.5}}`:   5500,
+		`{"output":{"task_status":"SUCCEEDED","video_url":"u"},"usage":{"duration":"5.0"}}`: 5000,
+	}
+	for body, wantMS := range cases {
+		obs, biz, err := ParseDashScopeTaskResponse([]byte(body))
+		if err != nil || biz != nil {
+			t.Fatalf("%s: err=%v biz=%v", body, err, biz)
+		}
+		if obs.UsageMs == nil || *obs.UsageMs != wantMS {
+			t.Fatalf("%s: usage ms = %v, want %d", body, obs.UsageMs, wantMS)
+		}
+		// The whole-second projection rounds half up: 5500ms reads as 6s.
+		wantSecs := int((wantMS + 500) / 1000)
+		if obs.UsageSecs != wantSecs {
+			t.Fatalf("%s: usage seconds = %d, want %d", body, obs.UsageSecs, wantSecs)
+		}
+	}
+}
+
+func TestMalformedUsageDoesNotFailParse(t *testing.T) {
+	// Every dialect: a usage field that is garbage, negative, or the
+	// wrong shape — including a numeric literal too large for a float64 —
+	// leaves the observation without usage but must not cost a finished
+	// task its completion.
+	t.Run("dashscope", func(t *testing.T) {
+		for _, duration := range []string{`"abc"`, `-3`, `{"secs":5}`, `1e400`} {
+			body := []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"u"},"usage":{"duration":` + duration + `}}`)
+			obs, biz, err := ParseDashScopeTaskResponse(body)
+			if err != nil || biz != nil {
+				t.Fatalf("duration %s must not fail the parse: err=%v biz=%v", duration, err, biz)
+			}
+			if obs.Status != "completed" || obs.VideoURL != "u" {
+				t.Fatalf("duration %s: status and URL must survive: %+v", duration, obs)
+			}
+			if obs.UsageMs != nil || obs.UsageSecs != 0 {
+				t.Fatalf("duration %s: usage must stay empty, got %d/%v", duration, obs.UsageSecs, obs.UsageMs)
+			}
+		}
+	})
+	t.Run("ark", func(t *testing.T) {
+		for _, duration := range []string{`"abc"`, `-4`, `{"secs":4}`, `1e400`} {
+			body := []byte(`{"id":"c","status":"succeeded","content":{"video_url":"u"},"duration":` + duration + `}`)
+			obs, err := ParseArkTaskResponse(body)
+			if err != nil {
+				t.Fatalf("duration %s must not fail the parse: %v", duration, err)
+			}
+			if obs.Status != "completed" || obs.VideoURL != "u" {
+				t.Fatalf("duration %s: status and URL must survive: %+v", duration, obs)
+			}
+			if obs.UsageMs != nil || obs.UsageSecs != 0 || obs.CompletionTokens != nil {
+				t.Fatalf("duration %s: usage must stay empty, got %d/%v/%v", duration, obs.UsageSecs, obs.UsageMs, obs.CompletionTokens)
+			}
+		}
+		// The token count gets the same treatment.
+		for _, tokens := range []string{`"many"`, `-5`, `5.5`, `1e400`} {
+			body := []byte(`{"id":"c","status":"succeeded","content":{"video_url":"u"},"duration":4,"usage":{"completion_tokens":` + tokens + `}}`)
+			obs, err := ParseArkTaskResponse(body)
+			if err != nil {
+				t.Fatalf("tokens %s must not fail the parse: %v", tokens, err)
+			}
+			if obs.CompletionTokens != nil {
+				t.Fatalf("tokens %s: token usage must stay empty, got %d", tokens, *obs.CompletionTokens)
+			}
+			if obs.UsageMs == nil || *obs.UsageMs != 4000 {
+				t.Fatalf("tokens %s: a readable duration must stand, got %v", tokens, obs.UsageMs)
+			}
+		}
+	})
+	t.Run("kling", func(t *testing.T) {
+		for _, duration := range []string{`"abc"`, `"-1"`, `{"secs":5}`, `1e400`} {
+			body := []byte(`{"code":0,"data":[{"id":"k","status":"succeeded","outputs":[{"type":"video","url":"u","duration":` + duration + `}]}]}`)
+			obs, biz, err := ParseKlingTaskResponse(body)
+			if err != nil || biz != nil {
+				t.Fatalf("duration %s must not fail the parse: err=%v biz=%v", duration, err, biz)
+			}
+			if obs.Status != "completed" || obs.VideoURL != "u" {
+				t.Fatalf("duration %s: status and URL must survive: %+v", duration, obs)
+			}
+			if obs.UsageMs != nil || obs.UsageSecs != 0 {
+				t.Fatalf("duration %s: usage must stay empty, got %d/%v", duration, obs.UsageSecs, obs.UsageMs)
+			}
+		}
+	})
+	t.Run("minimax", func(t *testing.T) {
+		// Both halves unreadable: the usage output and the duration echo,
+		// so nothing stands in and the observation carries no usage.
+		for _, usage := range []string{`"abc"`, `{"output_seconds":"abc"}`, `{"output_seconds":-2}`} {
+			body := []byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":"abc","usage":` + usage + `}}`)
+			obs, err := ParseMiniMaxTaskResponse(body)
+			if err != nil {
+				t.Fatalf("usage %s must not fail the parse: %v", usage, err)
+			}
+			if obs.Status != "completed" || obs.VideoURL != "u" {
+				t.Fatalf("usage %s: status and URL must survive: %+v", usage, obs)
+			}
+			if obs.UsageMs != nil || obs.UsageSecs != 0 {
+				t.Fatalf("usage %s: usage must stay empty, got %d/%v", usage, obs.UsageSecs, obs.UsageMs)
+			}
+		}
+		// An echo too large for a float64 gets the same treatment, with
+		// the usage half unreadable beside it.
+		body := []byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":1e400,"usage":{"output_seconds":"abc"}}}`)
+		obs, err := ParseMiniMaxTaskResponse(body)
+		if err != nil {
+			t.Fatalf("an overflowing echo must not fail the parse: %v", err)
+		}
+		if obs.Status != "completed" || obs.VideoURL != "u" || obs.UsageMs != nil || obs.UsageSecs != 0 {
+			t.Fatalf("an overflowing echo must leave the observation without usage: %+v", obs)
+		}
+	})
+}
+
+func TestUsageObservationGuards(t *testing.T) {
+	// The reader's own bounds, exercised through one dialect: absurd
+	// magnitudes, non-finite spellings, and sub-millisecond figures read
+	// as no observation, while a fractional millisecond keeps its
+	// rounding direction.
+	cases := map[string]struct {
+		ms int64
+		ok bool
+	}{
+		`2000000000`: {0, false},
+		`"NaN"`:      {0, false},
+		`"Inf"`:      {0, false},
+		`0.0004`:     {0, false},
+		`5.0009`:     {5001, true},
+	}
+	for duration, want := range cases {
+		body := []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"u"},"usage":{"duration":` + duration + `}}`)
+		obs, biz, err := ParseDashScopeTaskResponse(body)
+		if err != nil || biz != nil {
+			t.Fatalf("duration %s: err=%v biz=%v", duration, err, biz)
+		}
+		if want.ok {
+			if obs.UsageMs == nil || *obs.UsageMs != want.ms {
+				t.Fatalf("duration %s: usage ms = %v, want %d", duration, obs.UsageMs, want.ms)
+			}
+		} else if obs.UsageMs != nil {
+			t.Fatalf("duration %s: usage must read as unobserved, got %d", duration, *obs.UsageMs)
+		}
+	}
+}

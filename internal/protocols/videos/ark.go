@@ -5,10 +5,10 @@ package videos
 // model, so unlike the dashscope half there is no family gate — a model
 // name (or an inference endpoint id, which the same field accepts) is the
 // operator's own spelling, and the probe judges whether it works. The
-// poll side speaks the six lowercase statuses and reports no seconds
-// anywhere in its usage, so the observation's billable duration is the
-// task's own echoed duration — exact for this dialect, which always
-// states its seconds rather than asking for a smart one.
+// poll side speaks the six lowercase statuses and carries the token
+// counts the token-priced families bill from; its whole-seconds duration
+// figure is the vendor's own reading of the delivered clip, and a
+// completion without one falls back to the seconds the task asked for.
 
 import (
 	"encoding/base64"
@@ -147,9 +147,12 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 	body := map[string]any{
 		"model": req.Model, "content": content,
 		"resolution": req.Resolution, "duration": req.Duration,
-		// The deployment's own standing knobs, not the caller's — the
-		// same stance the dashscope half takes on its pair.
-		"camera_fixed": false, "watermark": false,
+		// Watermark off is the deployment's own standing knob, not the
+		// caller's — the same stance the dashscope half takes on its
+		// pair. camera_fixed stays off the wire entirely: where the
+		// models document it at all it is already the default, and the
+		// current families give no basis for sending it.
+		"watermark": false,
 	}
 	if ref == "" && req.Ratio != "" {
 		body["ratio"] = req.Ratio
@@ -204,24 +207,41 @@ func ParseArkSubmitResponse(body []byte) (taskID string, biz *ArkBizError, err e
 }
 
 // ArkTaskObservation is one poll's answer in normalized form, with the
-// vendor's statuses already on the gateway's six and the billable
-// duration taken from the task's own echo of what was asked.
+// vendor's statuses already on the gateway's six. UsageMs is the
+// vendor's whole-seconds duration figure at millisecond precision, nil
+// when the answer carried none; CompletionTokens is the token count the
+// token-priced families bill from, nil on answers without a usage block.
 type ArkTaskObservation struct {
-	Status       string
-	VideoURL     string
-	UsageSecs    int
-	ErrorCode    string
-	ErrorMessage string
+	Status           string
+	VideoURL         string
+	UsageSecs        int
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
-// arkTaskResponse is the wire shape of a poll answer.
+// arkUsage is the usage block of a poll answer: the completion count the
+// token-priced families bill from, and the total beside it — mirrored
+// for video, where the vendor counts no input tokens, so only the
+// completion figure is surfaced on the observation.
+type arkUsage struct {
+	CompletionTokens any `json:"completion_tokens"`
+	TotalTokens      any `json:"total_tokens"`
+}
+
+// arkTaskResponse is the wire shape of a poll answer. Duration and the
+// usage block are captured raw and read leniently, on their own: an
+// unreadable figure — including a literal too large for a float64 — must
+// not cost a finished task its completion.
 type arkTaskResponse struct {
 	ID      string `json:"id"`
 	Status  string `json:"status"`
 	Content struct {
 		VideoURL string `json:"video_url"`
 	} `json:"content"`
-	Duration int `json:"duration"`
+	Duration json.RawMessage `json:"duration"`
+	Usage    json.RawMessage `json:"usage"`
 	Error    *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -251,9 +271,10 @@ func mapArkTaskStatus(word string) (status string, err error) {
 }
 
 // ParseArkTaskResponse reads a poll answer into the normalized
-// observation, built in one literal like its dashscope twin. No business
-// refusal half: this vendor carries its refusals inside the task object
-// itself, and they land in the observation's error fields.
+// observation. No business refusal half: this vendor carries its refusals
+// inside the task object itself, and they land in the observation's error
+// fields. The usage half is read after the status, on its own, so it can
+// never fail the parse.
 func ParseArkTaskResponse(body []byte) (ArkTaskObservation, error) {
 	var resp arkTaskResponse
 	if jerr := json.Unmarshal(body, &resp); jerr != nil {
@@ -263,7 +284,13 @@ func ParseArkTaskResponse(body []byte) (ArkTaskObservation, error) {
 	if merr != nil {
 		return ArkTaskObservation{}, merr
 	}
-	obs := ArkTaskObservation{Status: status, VideoURL: resp.Content.VideoURL, UsageSecs: resp.Duration}
+	obs := ArkTaskObservation{Status: status, VideoURL: resp.Content.VideoURL}
+	obs.UsageMs = usageMillisecondsRaw(resp.Duration)
+	obs.UsageSecs = usageSeconds(obs.UsageMs)
+	var usage arkUsage
+	if len(resp.Usage) > 0 && json.Unmarshal(resp.Usage, &usage) == nil {
+		obs.CompletionTokens = usageTokenCount(usage.CompletionTokens)
+	}
 	if resp.Error != nil && resp.Error.Code != "" {
 		obs.ErrorCode, obs.ErrorMessage = resp.Error.Code, resp.Error.Message
 	}

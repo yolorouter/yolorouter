@@ -8,11 +8,13 @@ package videotask
 import (
 	"context"
 	"errors"
+	"testing"
 	"time"
 
 	"github.com/yolorouter/yolorouter/internal/gateway/rows"
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/repository"
+	"github.com/yolorouter/yolorouter/internal/testutil"
 
 	"gorm.io/gorm"
 )
@@ -131,6 +133,7 @@ func videoToModel(t *rows.VideoTask) *model.VideoTask {
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
+		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
@@ -142,7 +145,40 @@ func videoFromModel(t *model.VideoTask) *rows.VideoTask {
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
+		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
+}
+
+// The observed-usage columns must survive the shim's row conversions in
+// both directions — the probe that caught this file missing them wrote
+// the values into the database and watched them come back nil.
+func TestVideoRowShimCarriesUsageColumns(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	store := testStoreFrom(db)
+	ms, tokens := int64(5500), int64(585938)
+	in := &rows.VideoTask{
+		ID: "vid_shim", APIKeyID: 1, Status: rows.VideoTaskCompleted,
+		UsageSeconds: 6, UsageMs: &ms, UsageTokens: &tokens,
+	}
+	if err := store.CreateVideoTask(context.Background(), in); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	out, err := store.FindVideoTaskForOwner(context.Background(), 1, "vid_shim")
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if out.UsageSeconds != 6 {
+		t.Fatalf("usage seconds = %d, want 6", out.UsageSeconds)
+	}
+	if out.UsageMs == nil || *out.UsageMs != 5500 || out.UsageTokens == nil || *out.UsageTokens != 585938 {
+		t.Fatalf("the usage columns must round-trip, got %v/%v", out.UsageMs, out.UsageTokens)
+	}
+
+	// The rows that never observed usage keep it that way both ways.
+	plain := videoFromModel(videoToModel(&rows.VideoTask{ID: "vid_plain"}))
+	if plain.UsageMs != nil || plain.UsageTokens != nil {
+		t.Fatalf("unobserved usage must stay empty: %+v", plain)
+	}
 }

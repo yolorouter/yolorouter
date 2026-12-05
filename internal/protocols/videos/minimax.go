@@ -10,12 +10,12 @@ package videos
 // message. Duration is an integer within the model's own range (H3 runs
 // 4..15, H3-Max 5..15), and the duration gate refuses an ask outside it
 // rather than silently rewriting it into a clip the caller never chose.
-// The poll side states
-// the billable seconds in usage.output_seconds; the task object's own
-// echo of the requested duration answers only when that field arrives
-// empty — the same stance the ark and kling queriers take, read from
-// the same body here because this vendor carries the echo beside the
-// usage.
+// The poll side states the delivered length in usage.output_seconds;
+// the task object's own echo of the requested duration answers only when
+// that field arrives empty — the same stance the ark and kling queriers
+// take, read from the same body here because this vendor carries the
+// echo beside the usage. Both halves are read leniently: an unreadable
+// figure leaves the observation without usage, never fails the parse.
 
 import (
 	"encoding/json"
@@ -227,21 +227,28 @@ func ParseMiniMaxSubmitResponse(body []byte) (taskID string, err error) {
 }
 
 // MiniMaxTaskObservation is one poll's answer in normalized form; the
-// status spellings are the gateway's, and the billable seconds are the
+// status spellings are the gateway's, and the billable duration is the
 // usage the upstream states, with the task's own duration echo as the
 // fallback the ark and kling queriers take from the task row — this
 // vendor carries the echo in the same body, so the fallback reads it
-// here.
+// here. CompletionTokens is the token-count slot of the shared
+// observation shape; these endpoints price by the second, so it stays
+// empty here.
 type MiniMaxTaskObservation struct {
-	Status       string
-	VideoURL     string
-	UsageSecs    int
-	ErrorCode    string
-	ErrorMessage string
+	Status           string
+	VideoURL         string
+	UsageSecs        int
+	UsageMs          *int64
+	CompletionTokens *int64
+	ErrorCode        string
+	ErrorMessage     string
 }
 
 // minimaxTaskResponse is the wire shape of a poll answer: one task
-// object the query endpoint wraps.
+// object the query endpoint wraps. The duration echo and the usage block
+// are captured raw and read leniently, on their own, for the reason the
+// file header states — an unreadable figure, even one too large for a
+// float64, must not cost a finished task its completion.
 type minimaxTaskResponse struct {
 	Task struct {
 		ID     string `json:"id"`
@@ -253,10 +260,8 @@ type minimaxTaskResponse struct {
 		Content struct {
 			URL string `json:"url"`
 		} `json:"content"`
-		Duration int `json:"duration"`
-		Usage    struct {
-			OutputSeconds int `json:"output_seconds"`
-		} `json:"usage"`
+		Duration json.RawMessage `json:"duration"`
+		Usage    json.RawMessage `json:"usage"`
 	} `json:"task"`
 }
 
@@ -295,13 +300,19 @@ func ParseMiniMaxTaskResponse(body []byte) (MiniMaxTaskObservation, error) {
 	if merr != nil {
 		return MiniMaxTaskObservation{}, merr
 	}
-	obs := MiniMaxTaskObservation{
-		Status: status, VideoURL: task.Content.URL,
-		UsageSecs: task.Usage.OutputSeconds,
+	obs := MiniMaxTaskObservation{Status: status, VideoURL: task.Content.URL}
+	var usage struct {
+		OutputSeconds any `json:"output_seconds"`
 	}
-	if obs.UsageSecs == 0 {
-		obs.UsageSecs = task.Duration
+	if len(task.Usage) > 0 && json.Unmarshal(task.Usage, &usage) == nil {
+		obs.UsageMs = usageMilliseconds(usage.OutputSeconds)
 	}
+	if obs.UsageMs == nil {
+		// The vendor's own fallback: the task object's duration echo
+		// stands in when the usage half carries nothing readable.
+		obs.UsageMs = usageMillisecondsRaw(task.Duration)
+	}
+	obs.UsageSecs = usageSeconds(obs.UsageMs)
 	if task.Error != nil && task.Error.Code != "" {
 		obs.ErrorCode, obs.ErrorMessage = task.Error.Code, task.Error.Message
 	}
