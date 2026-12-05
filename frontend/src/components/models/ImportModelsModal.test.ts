@@ -74,8 +74,8 @@
 //     ladder instead, and the list row's suggestion badge gives way to a
 //     muted line naming the tier billing (a hit badge would vouch for
 //     prefilled prices that do nothing on the row); on any other host (or
-//     without a base at all) the row behaves exactly as before, and the
-//     image/audio row rules are untouched
+//     without a base at all) the row reads like any row on a plain token
+//     upstream, and the image/audio row rules are untouched
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
@@ -1320,7 +1320,7 @@ describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
 
   it('keeps the four token prices editable for a video row when no base url is known at all', async () => {
     // A caller without the fact (baseUrl absent) reads as a plain token
-    // upstream — exactly the pre-base behavior, nothing inferred.
+    // upstream — nothing inferred from an absent base.
     await openVideoRow(undefined)
     expectTokenPricesDisabled(false)
     expect(body().textContent).toContain(en.models.importDetailPricedHint)
@@ -1348,9 +1348,9 @@ describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
     await openDialog(3, { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' })
     detailSelect('import-detail__out-mods').vm.$emit('update:value', ['image'])
     await nextTick()
-    // An image row's four cells grey out exactly as before (per image, not
-    // per token), and the hint stays the generic one — the video line is
-    // for video rows alone.
+    // An image row's four cells grey out the same on a tier-billed host as
+    // on any other (per image, not per token), and the hint stays the
+    // generic one — the video line is for video rows alone.
     expectTokenPricesDisabled(true)
     expect(body().textContent).toContain(en.models.importDetailPricedHint)
     expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
@@ -1394,6 +1394,39 @@ describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
     expect(badge.textContent).toContain(en.models.importPriceHit)
     expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint)
     expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint_tip)
+  })
+
+  it('treats every suggestion kind the same once the row declares video on a tier-billed host', async () => {
+    // The hit-priced row is not the only shape: a history match and an
+    // unpriced row must read the same tier story — grey cells, the video
+    // hint, and the muted tier line where their own badge used to be. A
+    // dedicated fixture keeps the shared one untouched (its single priced
+    // row anchors several existing counts).
+    listCatalogueMock.mockResolvedValue(catalogue(['history-priced', 'unpriced-model']))
+    listCandidatesMock.mockResolvedValue({ list: [] })
+    suggestPricesMock.mockResolvedValue({ prices: { 'history-priced': price(1, 4, 'history') } })
+    await openDialog(2, { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' })
+    const cases = [
+      { name: 'history-priced', formerBadge: en.models.importPriceHistory },
+      { name: 'unpriced-model', formerBadge: en.models.importNoPrice },
+    ]
+    for (const { name, formerBadge } of cases) {
+      clickRow(rowFor(name))
+      await nextTick()
+      detailSelect('import-detail__out-mods').vm.$emit('update:value', ['video'])
+      await nextTick()
+      // Detail pane: the four token cells grey out and the hint names the
+      // ladder, whatever the suggestion's kind was.
+      expectTokenPricesDisabled(true)
+      expect(body().textContent).toContain(en.models.importDetailVideoTierHint)
+      expect(body().textContent).not.toContain(en.models.importDetailPricedHint)
+      // List row: the muted tier line replaces the row's own badge, hover
+      // note included.
+      const badge = suggestionBadge(name)
+      expect(badge.textContent).toContain(en.models.importVideoTierPricingHint)
+      expect(badge.textContent).not.toContain(formerBadge)
+      expect(badge.querySelector('.candidate-muted')?.getAttribute('title')).toBe(en.models.importVideoTierPricingHint_tip)
+    }
   })
 
   it('keeps the image hint for an image row on a tier-billed host', async () => {

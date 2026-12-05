@@ -4,9 +4,9 @@
 // keyed to the same billing-mode vocabulary everywhere: one table instead of
 // two parallel ternary cascades drifting apart. Image and both video modes
 // carry their own tier tables; token reads the per-million slots — colors
-// keep the families distinct at a glance. Lives in utils/ so both the shared
-// candidate table's component and the pricing page's pure layer can use it
-// (components never import from views).
+// keep the families distinct at a glance. Lives in utils/ so any layer can
+// import it without reaching across the component/views boundary in either
+// direction.
 
 import type { BillingMode } from '../api/models'
 

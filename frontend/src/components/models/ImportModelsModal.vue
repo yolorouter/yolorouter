@@ -537,8 +537,8 @@ import { useModalityExclusivity } from '../../composables/useModalityExclusivity
 // baseUrl is the provider's upstream base, when the caller has it: the
 // video-row pricing rules judge the upstream's settlement by its host (the
 // same host rules the billing-mode editor applies). Absent or blank reads as
-// "not a tier-billed upstream", so a caller that omits it gets today's
-// behavior unchanged.
+// "not a tier-billed upstream": a caller that omits it gets the plain
+// token-upstream treatment.
 const props = defineProps<{ show: boolean; providerId: number; baseUrl?: string }>()
 const emit = defineEmits<{
   (e: 'update:show', v: boolean): void
