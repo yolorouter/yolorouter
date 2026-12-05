@@ -188,8 +188,18 @@
         <div v-for="(tier, i) in form.videoTiers" :key="i" class="tier-row tier-row--video">
           <template v-if="isEditableVideoTierName(tier.resolution)">
             <n-select v-model:value="tier.resolution" :options="videoTierOptions" />
-            <n-input-number v-model:value="tier.purchase_price" :min="0" style="width: 100%" />
-            <n-input-number v-model:value="tier.sell_price" :min="0" style="width: 100%" />
+            <n-input-number
+              :value="tier.purchase_price"
+              :min="0"
+              style="width: 100%"
+              @update:value="(v: number | null) => onTierPriceInput(tier, 'purchase_price', v)"
+            />
+            <n-input-number
+              :value="tier.sell_price"
+              :min="0"
+              style="width: 100%"
+              @update:value="(v: number | null) => onTierPriceInput(tier, 'sell_price', v)"
+            />
           </template>
           <span v-else class="tier-nonstandard">
             <n-tag size="small" type="warning">{{ t('models.videoTierNonStandardTag') }}</n-tag>
@@ -507,6 +517,49 @@ function addVideoTier() {
 
 function removeVideoTier(index: number) {
   form.videoTiers.splice(index, 1)
+}
+
+// Which unit the numbers currently sitting in the tier price boxes were
+// entered for: per delivered second, per million delivered tokens, or
+// unknown (nothing entered yet, or a table seeded from a stored row billed
+// in a non-video mode). The digits themselves cannot say which unit they
+// mean — this stamp is what a later mode change reconciles against.
+let tierPriceUnit: 'second' | 'token' | null = null
+
+function tierPriceUnitOf(mode: BillingMode): 'second' | 'token' | null {
+  if (mode === 'video') return 'second'
+  if (mode === 'video_token') return 'token'
+  return null
+}
+
+// After a mode change, the tier prices are reconciled against the unit the
+// CURRENT mode reads them in. Numbers entered for the other video unit —
+// by a dropdown pick, a provider switch, or a detour through a non-video
+// mode — would be reinterpreted three orders of magnitude off, so any table
+// still carrying numbers is swept. Unknown-unit numbers stay: nothing says
+// they are wrong. A switch to a non-video mode reconciles nothing — the
+// table hides and its numbers are not reinterpreted, so they keep their
+// stamp for the way back.
+function reconcileTierPrices() {
+  const unit = tierPriceUnitOf(form.billingMode)
+  if (unit === null) return
+  if (tierPriceUnit !== null && tierPriceUnit !== unit) {
+    if (form.videoTiers.some((tier) => tier.purchase_price !== null || tier.sell_price !== null)) {
+      for (const tier of form.videoTiers) {
+        tier.purchase_price = null
+        tier.sell_price = null
+      }
+    }
+  }
+  tierPriceUnit = unit
+}
+
+// Numbers typed into the price boxes are stamped with the unit the current
+// mode reads them in — the stamp a later mode change reconciles against.
+function onTierPriceInput(tier: VideoTierDraft, field: 'purchase_price' | 'sell_price', value: number | null) {
+  tier[field] = value
+  const unit = tierPriceUnitOf(form.billingMode)
+  if (unit !== null) tierPriceUnit = unit
 }
 
 // tierErrorKey holds an i18n key while the active price declaration cannot
@@ -951,25 +1004,16 @@ watch(
 
 // The one writer of the form's billing mode — the dropdown's update and the
 // provider-driven preselection both come through here, so every cause that
-// changes the mode obeys the same two rules. A per-million-tokens mode is
-// never written for an upstream that cannot settle it (the dropdown greys
-// the entry out; this also stops a programmatic write one rule-derivation
-// away from a refused save). And crossing the video unit boundary clears
-// the tier prices, because the same digits mean per second on one side and
-// per million tokens on the other — three orders of magnitude apart. The
-// tier rows themselves stay (tier names are unit-free); any switch that
-// does not cross that boundary leaves the table alone, and an opening seed
-// never clears anything.
+// changes the mode obeys the same rules: a per-million-tokens mode is never
+// written for an upstream that cannot settle it (the dropdown greys the
+// entry out; this also stops a programmatic write one rule-derivation away
+// from a refused save), and the tier prices are reconciled against the new
+// mode's unit. An opening seed writes the mode directly and never clears
+// anything.
 function setBillingMode(mode: BillingMode) {
   if (mode === 'video_token' && !videoTokenAllowed.value) return
-  const prev = form.billingMode
   form.billingMode = mode
-  const videoUnit = (m: BillingMode) => m === 'video' || m === 'video_token'
-  if (!videoUnit(mode) || !videoUnit(prev) || mode === prev) return
-  for (const tier of form.videoTiers) {
-    tier.purchase_price = null
-    tier.sell_price = null
-  }
+  reconcileTierPrices()
 }
 
 // A HAND pick of a mode is remembered for the provider it was made under:
@@ -1082,6 +1126,11 @@ watch(
             sell_price: tier.sell_price,
           }))
         : []
+      // The seeded numbers were entered for the stored mode's unit — that is
+      // the stamp a later switch reconciles against. A table seeded from a
+      // row billed in a non-video mode carries no unit: nothing says which
+      // unit its digits mean, so a switch never sweeps them.
+      tierPriceUnit = tierPriceUnitOf(form.billingMode)
       statusTouched.value = false
       // The per-million-tokens video mode's availability judges the upstream
       // by its base URL, so the provider rows must be at hand on the edit
@@ -1118,6 +1167,9 @@ watch(
       form.imageTiers = []
       form.imageDefaultPrice = null
       form.videoTiers = []
+      // An empty table carries no unit — the first number the admin types
+      // under a video mode is what establishes one.
+      tierPriceUnit = null
       pricedPairKey = ''
       // A blank form's zeros stand for nothing yet, so replacing them silently
       // is correct and there is nothing to warn about.

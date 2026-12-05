@@ -396,6 +396,100 @@ describe('CandidateEditModal per-million-token video billing', () => {
     })
   })
 
+  it('sweeps edit-path prices that crossed units through a non-video detour', async () => {
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.3, sell_price: 70 },
+      ]) }),
+    })
+    await expectBillingMode('video_token')
+    // Through token mode: the table hides there and nothing reinterprets
+    // the numbers, so they ride along untouched.
+    await pickBillingMode('token')
+    // Back to a video mode — the per-second one. The digits were stamped
+    // per-million tokens, so reading them per second is exactly the
+    // mispricing the sweep exists for.
+    await pickBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBeNull()
+      expect(prices[1]!.props('value')).toBeNull()
+    })
+    expect(bodyText()).toContain(en.models.videoTierPriceMissing)
+    submit()
+    await settle()
+    expect(updateCandidateMock, 'swept boxes are not a free table').not.toHaveBeenCalled()
+    await tierPriceControls()[0]!.vm.$emit('update:value', 0.3)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 0.6)
+    submit()
+    await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '720P', purchase_price: 0.3, sell_price: 0.6 }],
+    })
+  })
+
+  it('keeps prices whose unit is unknown through a detour, the stored mode being no video mode', async () => {
+    // A table on a row billed in a non-video mode carries no unit stamp —
+    // nothing says what its digits mean, so a detour away and back must not
+    // sweep them.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.3, sell_price: 0.6 },
+      ]) }),
+    })
+    await pickBillingMode('image')
+    await pickBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBe(0.3)
+      expect(prices[1]!.props('value')).toBe(0.6)
+    })
+  })
+
+  it('sweeps create-path prices across a detour into the other unit', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await expectBillingMode('video_token')
+    clickButton(en.models.videoTierAdd)
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    const selects = tierSelects()
+    selects[0]!.vm.$emit('update:value', '720P')
+    await tierPriceControls()[0]!.vm.$emit('update:value', 40)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 70)
+    // Through an upstream that bills neither video unit: the table hides
+    // and the numbers keep their stamp.
+    await pickProvider(OTHER.id)
+    await expectBillingMode('token')
+    // The detour lands on per-second: per-million-stamped digits get swept.
+    await pickProvider(DASHSCOPE.id)
+    await expectBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBeNull()
+      expect(prices[1]!.props('value')).toBeNull()
+    })
+  })
+
+  it('keeps create-path prices on a detour that returns to the same unit', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await expectBillingMode('video_token')
+    clickButton(en.models.videoTierAdd)
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    await tierPriceControls()[0]!.vm.$emit('update:value', 40)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 70)
+    await pickProvider(OTHER.id)
+    await expectBillingMode('token')
+    await pickProvider(ARK.id)
+    await expectBillingMode('video_token')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBe(40)
+      expect(prices[1]!.props('value')).toBe(70)
+    })
+  })
+
   it('does not re-derive over a hand-picked mode when the provider list arrives late', async () => {
     providersStore.list = []
     await mountModal({ modalities: ['video'] })

@@ -58,9 +58,13 @@ const tokenRow = (cacheWrite: number | null, cacheRead: number | null): PricedCa
 
 // Narrow one rendered line to its cell facts; a non-vnode here is a bug in
 // the renderer under test, not a test-harness concern.
-function cell(line: VNodeChild): { text: string; className: string } {
+function cell(line: VNodeChild): { text: string; className: string; style: string } {
   if (!isVNode(line)) throw new Error('expected a vnode line')
-  return { text: String(line.children), className: String(line.props?.class ?? '') }
+  return {
+    text: String(line.children),
+    className: String(line.props?.class ?? ''),
+    style: String(line.props?.style ?? ''),
+  }
 }
 
 describe('audio row', () => {
@@ -185,6 +189,21 @@ describe('candidatePriceLines', () => {
     expect(lines).toHaveLength(1)
     expect(cell(lines[0]!).text).toBe('providers.candidateVideoTokenUnpriced')
     expect(cell(lines[0]!).className).toBe('candidate-muted')
+  })
+
+  it('keeps every price line on one row, the unit attached to its amount', () => {
+    // A wrapped price line reads as an amount plus a stray word, so each
+    // line this renderer emits — priced, unpriced note, quiet cache second
+    // line — carries the no-wrap rule inline, on every page that shares it.
+    const lines = [
+      ...candidatePriceLines(tokenRow(0.5, 0.1), t),
+      ...candidatePriceLines(videoRow({ tiers: [{ resolution: '720P', purchase_price: 40, sell_price: 70 }] }), t),
+      ...candidatePriceLines({ ...videoRow(null), billing_mode: 'video_token' as BillingMode }, t),
+      ...candidatePriceLines(imageRow(null), t),
+      ...candidatePriceLines({ ...tokenRow(null, null), audio_unit_price: 350, billing_mode: 'audio' as BillingMode }, t),
+    ]
+    expect(lines.length).toBeGreaterThan(4)
+    for (const line of lines) expect(cell(line).style).toContain('white-space: nowrap')
   })
 
   it('renders token prices with the cache pair as a quiet second line only when present', () => {

@@ -10,7 +10,9 @@
 // modes' token slots are inert). The mode tag itself stays per page: only
 // the provider page omits it.
 //
-// Muted second lines use the global .candidate-muted / .candidate-cache-price
+// Every line stays on one row: the unit trailing the amount is part of the
+// price, and a wrapped line reads as an amount plus a stray word. Muted
+// second lines use the global .candidate-muted / .candidate-cache-price
 // helpers, so the two pages (and anything later) grey out identically.
 
 import { h, type VNodeChild } from 'vue'
@@ -36,16 +38,22 @@ export type PricedCandidate = {
   prices_declared?: boolean
 }
 
+// One single-row line; the style rides inline so the page helpers a line may
+// also carry (the muted grey, the quiet cache tone) stay untouched.
+function priceLine(extra: { class?: string }, text: string): VNodeChild {
+  return h('div', { ...extra, style: 'white-space: nowrap' }, text)
+}
+
 export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeChild[] {
   if (row.billing_mode === 'image') {
     const summary = imagePriceSummary(row.image_pricing_tiers)
     if (!summary) {
-      return [h('div', { class: 'candidate-muted' }, t('providers.candidateImageUnpriced'))]
+      return [priceLine({ class: 'candidate-muted' }, t('providers.candidateImageUnpriced'))]
     }
     if (summary.range) {
-      return [h('div', t('providers.candidateImagePriceRange', { min: formatImagePrice(summary.min), max: formatImagePrice(summary.max) }))]
+      return [priceLine({}, t('providers.candidateImagePriceRange', { min: formatImagePrice(summary.min), max: formatImagePrice(summary.max) }))]
     }
-    return [h('div', t('providers.candidateImagePrice', { price: formatImagePrice(summary.min) }))]
+    return [priceLine({}, t('providers.candidateImagePrice', { price: formatImagePrice(summary.min) }))]
   }
   if (row.billing_mode === 'audio') {
     // One price is the whole declaration; its absence is unpriced, the
@@ -54,9 +62,9 @@ export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeC
     // not "free" — so it gets the same muted note; an explicitly free row
     // (declared) keeps its 0 on display.
     if (row.audio_unit_price === null || (row.prices_declared === false && row.audio_unit_price === 0)) {
-      return [h('div', { class: 'candidate-muted' }, t('providers.candidateAudioUnpriced'))]
+      return [priceLine({ class: 'candidate-muted' }, t('providers.candidateAudioUnpriced'))]
     }
-    return [h('div', t('providers.candidateAudioPrice', { price: row.audio_unit_price }))]
+    return [priceLine({}, t('providers.candidateAudioPrice', { price: row.audio_unit_price }))]
   }
   if (row.billing_mode === 'video' || row.billing_mode === 'video_token') {
     // Both video billing modes read the one tier table; the wording carries
@@ -66,8 +74,7 @@ export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeC
     const lines = videoPriceLines(row.video_pricing_tiers)
     if (lines.length === 0) {
       return [
-        h(
-          'div',
+        priceLine(
           { class: 'candidate-muted' },
           t(perToken ? 'providers.candidateVideoTokenUnpriced' : 'providers.candidateVideoUnpriced'),
         ),
@@ -76,8 +83,8 @@ export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeC
     const named = perToken ? 'providers.candidateVideoTokenPrice' : 'providers.candidateVideoPrice'
     const generic = perToken ? 'providers.candidateVideoTokenPriceGeneric' : 'providers.candidateVideoPriceGeneric'
     return lines.map((line) =>
-      h(
-        'div',
+      priceLine(
+        {},
         videoTierIsGeneric(line)
           ? t(generic, { price: formatVideoPrice(line.price) })
           : t(named, { resolution: line.resolution, price: formatVideoPrice(line.price) }),
@@ -90,13 +97,13 @@ export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeC
   // servers without the declaration fact display exactly as before.
   const lines: VNodeChild[] = []
   if (row.prices_declared === false && !row.input_price && !row.output_price) {
-    lines.push(h('div', { class: 'candidate-muted' }, t('providers.candidateUnpriced')))
+    lines.push(priceLine({ class: 'candidate-muted' }, t('providers.candidateUnpriced')))
   } else {
-    lines.push(h('div', `${row.input_price} / ${row.output_price}`))
+    lines.push(priceLine({}, `${row.input_price} / ${row.output_price}`))
   }
   if (row.cache_write_price !== null || row.cache_read_price !== null) {
     lines.push(
-      h('div', { class: 'candidate-cache-price' }, t('providers.candidateCachePrice', { write: row.cache_write_price ?? '-', read: row.cache_read_price ?? '-' })),
+      priceLine({ class: 'candidate-cache-price' }, t('providers.candidateCachePrice', { write: row.cache_write_price ?? '-', read: row.cache_read_price ?? '-' })),
     )
   }
   return lines
