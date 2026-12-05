@@ -39,6 +39,18 @@ func (s *testStore) FindModelByName(ctx context.Context, name string) (*rows.Mod
 		SchedulingMode: rows.SchedulingMode(m.SchedulingMode), OutputModalities: m.OutputModalities}, nil
 }
 
+// providerRows copies the provider face the domain reads off a candidate
+// listing — the base URL the video range judgment routes on, beside the
+// identity fields.
+func providerRows(p *model.Provider) *rows.Provider {
+	if p == nil {
+		return nil
+	}
+	return &rows.Provider{ID: p.ID, Name: p.Name, ProviderType: p.ProviderType,
+		BaseURL: p.BaseURL, ManagementStatus: p.ManagementStatus,
+		DestinationVersion: p.DestinationVersion, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
+}
+
 func (s *testStore) ListModelCandidatesByModelID(ctx context.Context, modelID uint) ([]rows.ModelCandidate, error) {
 	cs, err := repository.ListModelCandidatesByModelID(s.db.WithContext(ctx), modelID)
 	if err != nil {
@@ -48,7 +60,8 @@ func (s *testStore) ListModelCandidatesByModelID(ctx context.Context, modelID ui
 	for i := range cs {
 		c := &cs[i]
 		out = append(out, rows.ModelCandidate{ID: c.ID, ModelID: c.ModelID, ProviderID: c.ProviderID,
-			ProviderModelName: c.ProviderModelName, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice,
+			ProviderModelName: c.ProviderModelName, Provider: providerRows(c.Provider),
+			InputPrice: c.InputPrice, OutputPrice: c.OutputPrice,
 			MaxOutput: c.MaxOutput, BillingMode: c.BillingMode, VideoPricingTiers: c.VideoPricingTiers,
 			ManagementStatus: c.ManagementStatus, VerificationStatus: c.VerificationStatus, SortOrder: c.SortOrder})
 	}

@@ -11,6 +11,48 @@ import (
 	"testing"
 )
 
+func TestRangeRefusalWalksReferenceTierSeconds(t *testing.T) {
+	// The shared range judge walks reference, tier, then seconds, and its
+	// verdicts are the sentences both of its callers quote: the first
+	// mismatch wins, an empty tier (a size that folds to none) skips the
+	// tier gate, and an optional stance accepts both reference shapes.
+	i2v, listed := DashScopeModelCapability("wan2.7-i2v")
+	if !listed {
+		t.Fatal("the table must list wan2.7-i2v")
+	}
+	if _, ok := i2v.RangeRefusal("wan2.7-i2v", "720P", 4, true); !ok {
+		t.Error("a first-frame model with its frame must pass")
+	}
+	if reason, ok := i2v.RangeRefusal("wan2.7-i2v", "720P", 4, false); ok ||
+		reason != "wan2.7-i2v generates video from a first frame image; the request carries none" {
+		t.Errorf("missing frame verdict = %q,%v", reason, ok)
+	}
+	// The tier gate answers before the seconds gate: one ask outside both
+	// reports the tier, not the length.
+	if reason, ok := i2v.RangeRefusal("wan2.7-i2v", "4K", 20, true); ok ||
+		reason != "wan2.7-i2v does not generate 4K video" {
+		t.Errorf("tier verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := i2v.RangeRefusal("wan2.7-i2v", "720P", 20, true); ok ||
+		reason != "wan2.7-i2v generates 2 to 15 second clips; 20 seconds is not one it can make" {
+		t.Errorf("seconds verdict = %q,%v", reason, ok)
+	}
+	if _, ok := i2v.RangeRefusal("wan2.7-i2v", "", 4, true); !ok {
+		t.Error("an empty tier must skip the tier gate")
+	}
+	t2v, listed := DashScopeModelCapability("wan2.7-t2v")
+	if !listed {
+		t.Fatal("the table must list wan2.7-t2v")
+	}
+	if reason, ok := t2v.RangeRefusal("wan2.7-t2v", "720P", 4, true); ok ||
+		reason != "wan2.7-t2v generates video from text only; the request carries a reference image" {
+		t.Errorf("carried-reference verdict = %q,%v", reason, ok)
+	}
+	if _, ok := t2v.RangeRefusal("wan2.7-t2v", "720P", 4, false); !ok {
+		t.Error("a text-only model without a reference must pass")
+	}
+}
+
 func TestVendorResolutionWords(t *testing.T) {
 	// One size per tier; a listed model answers the row's wire word or
 	// nothing at all.

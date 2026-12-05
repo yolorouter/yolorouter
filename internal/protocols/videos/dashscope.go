@@ -18,6 +18,25 @@ import (
 	"strings"
 )
 
+// IsDashScopeBase reports whether a provider base URL points at a
+// DashScope host: the mainland and international endpoints, any subdomain
+// of either, or a Model Studio workspace domain under maas.aliyuncs.com.
+// The images dialect keeps a twin of this rule (images.IsDashScopeBase) —
+// one vendor, one rule, held in step by this package's twin-consistency
+// test.
+func IsDashScopeBase(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	return h == "dashscope.aliyuncs.com" ||
+		h == "dashscope-intl.aliyuncs.com" ||
+		strings.HasSuffix(h, ".dashscope.aliyuncs.com") ||
+		strings.HasSuffix(h, ".dashscope-intl.aliyuncs.com") ||
+		strings.HasSuffix(h, ".maas.aliyuncs.com")
+}
+
 // DashScopeSubmitPath is the submit route, served from the provider's
 // ORIGIN (scheme://host), not its versioned base: a DashScope provider's
 // configured base points at the OpenAI-compatible tree while the native

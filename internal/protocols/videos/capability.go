@@ -12,7 +12,10 @@ package videos
 // was never read, and such a name passes through for the upstream to
 // judge.
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // ReferencePolicy is a model's documented stance on reference images.
 type ReferencePolicy int
@@ -53,6 +56,59 @@ func (c ModelCapability) SupportsSeconds(seconds int) bool {
 func (c ModelCapability) ResolutionWord(tier string) (string, bool) {
 	word, ok := c.ResolutionWords[tier]
 	return word, ok
+}
+
+// The range gates' verdicts, worded once here: every caller that judges a
+// request against a documented range — the gateway's per-candidate walk
+// and the task domain's budget precheck alike — quotes the same sentence,
+// so the two answers cannot drift apart. Each names the model and the one
+// fact it cannot serve.
+const (
+	// referenceRequiredAbsent is a first-frame model's verdict for a
+	// request without one: a submit with nothing for it to render.
+	referenceRequiredAbsent = "%s generates video from a first frame image; the request carries none"
+	// referenceForbiddenPresent is a text-only model's verdict for a
+	// request that carries one: its request shape has no slot a reference
+	// could ride in.
+	referenceForbiddenPresent = "%s generates video from text only; the request carries a reference image"
+	// tierUnsupported is the resolution verdict: the documented range has
+	// no row for the requested tier, so a submit would fail upstream or
+	// silently degrade to a tier the caller never chose.
+	tierUnsupported = "%s does not generate %s video"
+	// secondsUnsupported is the clip-length verdict: the requested length
+	// sits outside the documented range, and clamping it would bill the
+	// caller for a clip they did not ask for.
+	secondsUnsupported = "%s generates %d to %d second clips; %d seconds is not one it can make"
+)
+
+// RangeRefusal judges a request against one model's documented range —
+// the reference-image stance, the resolution tiers, then the clip length,
+// in that order — and answers the first mismatch's verdict, worded for an
+// attempt record; ok=true means every gate passed. tier is the size's
+// folded resolution tier, an empty one (a size that folds to none)
+// skipping the tier gate. Whether a model is judged at all is the
+// caller's call: a name no capability table lists has no range to read,
+// and this method only ever speaks for the range it was handed.
+func (c ModelCapability) RangeRefusal(providerModel, tier string, seconds int, hasReference bool) (string, bool) {
+	switch c.References {
+	case ReferenceRequired:
+		if !hasReference {
+			return fmt.Sprintf(referenceRequiredAbsent, providerModel), false
+		}
+	case ReferenceForbidden:
+		if hasReference {
+			return fmt.Sprintf(referenceForbiddenPresent, providerModel), false
+		}
+	}
+	if tier != "" {
+		if _, has := c.ResolutionWord(tier); !has {
+			return fmt.Sprintf(tierUnsupported, providerModel, tier), false
+		}
+	}
+	if !c.SupportsSeconds(seconds) {
+		return fmt.Sprintf(secondsUnsupported, providerModel, c.MinSeconds, c.MaxSeconds, seconds), false
+	}
+	return "", true
 }
 
 // capabilityEntry is one row of a dialect's table: the model-name

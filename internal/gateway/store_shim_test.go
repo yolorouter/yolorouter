@@ -183,7 +183,7 @@ func (s *testStore) IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uin
 type stubVideoTasks struct{}
 
 func (stubVideoTasks) Create(context.Context, *VideoTask, time.Time) error { return nil }
-func (stubVideoTasks) PrecheckBudget(context.Context, uint, string, string, int) error {
+func (stubVideoTasks) PrecheckBudget(context.Context, uint, string, string, int, bool) error {
 	return nil
 }
 func (stubVideoTasks) Get(context.Context, uint, string, time.Time) (*VideoTask, error) {

@@ -32,8 +32,8 @@ func (v *VideoTasks) Create(ctx context.Context, task *rows.VideoTask, now time.
 	return nil
 }
 
-func (v *VideoTasks) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int) error {
-	return translateVideoErr(v.svc.PrecheckBudget(ctx, apiKeyID, modelName, size, seconds))
+func (v *VideoTasks) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error {
+	return translateVideoErr(v.svc.PrecheckBudget(ctx, apiKeyID, modelName, size, seconds, hasReference))
 }
 
 func (v *VideoTasks) Get(ctx context.Context, apiKeyID uint, id string, now time.Time) (*rows.VideoTask, error) {

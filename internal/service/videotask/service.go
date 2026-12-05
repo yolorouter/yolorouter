@@ -180,20 +180,6 @@ func pricingFor(cand *rows.ModelCandidate, size string) (pricingSnapshot, bool) 
 	return pricingSnapshot{BillingMode: mode, Resolution: resolution, UnitPrice: price}, true
 }
 
-// unitMicros resolves one candidate's per-second sell price for a size, in
-// micros — the pricing hunk the door's precheck holds candidates against.
-// It reads the same table through pricingFor the create-time snapshot is
-// serialized from, so the two can never disagree on which tier a size
-// prices at. Unpriced returns ok=false: a candidate with no table for this
-// resolution bills nothing and reserves nothing.
-func unitMicros(cand *rows.ModelCandidate, size string) (int64, bool) {
-	snap, ok := pricingFor(cand, size)
-	if !ok || snap.BillingMode != rows.BillingModeVideo {
-		return 0, false
-	}
-	return int64(math.Round(snap.UnitPrice * microsPerYuan)), true
-}
-
 // tierMaxPixels is the largest total pixel count each resolution tier's
 // documented aspect cells reach — the widest cell of the tier's table
 // (21:9 or 4:3, whichever that tier tops out at). The token estimate runs
@@ -314,18 +300,42 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 	return s.store.CreateVideoTask(ctx, task)
 }
 
+// rangeCapability resolves the documented generation range one candidate
+// speaks, from the vendor host its provider names, through the videos
+// package's own host predicates. listed=false covers a base no task
+// dialect names and a model name no row lists: either way the range is
+// unread, and the caller judges nothing about it. The host read here is
+// the base stored on the mapping; a provider that declares a separate URL
+// for its task protocol dials through a different face than this
+// resolution sees, and such a candidate passes unjudged — the exact gate
+// in Create is the backstop that keeps that lean safe.
+func rangeCapability(baseURL, providerModel string) (capability videos.ModelCapability, listed bool) {
+	switch {
+	case videos.IsArkBase(baseURL):
+		return videos.ArkModelCapability(providerModel)
+	case videos.IsDashScopeBase(baseURL):
+		return videos.DashScopeModelCapability(providerModel)
+	case videos.IsKlingBase(baseURL):
+		return videos.KlingModelCapability(providerModel)
+	case videos.IsMiniMaxBase(baseURL):
+		return videos.MiniMaxModelCapability(providerModel)
+	}
+	return videos.ModelCapability{}, false
+}
+
 // PrecheckBudget answers whether a create call could pass the budget gate
 // at all, asked before anything is submitted upstream: the cheapest
-// estimate across the model's enabled video candidates is held against
-// the key's limit with the same arithmetic Create's gate later holds the
-// routed candidate's exact one. A refusal here is certain — every
-// candidate's estimate breaks the ceiling — so the caller is turned away
-// before an upstream render exists that nobody would be billed for. Any
-// other outcome is advisory: the authoritative gate stays in Create,
-// where the winning candidate's own price decides, so a model whose
-// candidates price differently (or a race between two submits) is still
-// caught there rather than slipping through this coarser read.
-func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int) error {
+// estimate across the candidates routing could still submit is held
+// against the key's limit with the same arithmetic Create's gate later
+// holds the routed candidate's exact one. A refusal here is certain —
+// every candidate the range gates admit breaks the ceiling — so the
+// caller is turned away before an upstream render exists that nobody
+// would be billed for. Any other outcome is advisory: the authoritative
+// gate stays in Create, where the winning candidate's own price decides,
+// so a model whose candidates price differently (or a race between two
+// submits) is still caught there rather than slipping through this
+// coarser read.
+func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error {
 	m, err := s.store.FindModelByName(ctx, modelName)
 	if err != nil {
 		if errors.Is(err, rows.ErrNotFound) {
@@ -341,33 +351,63 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 		return err
 	}
 	minAsk := int64(-1)
-	// An enabled video candidate this resolution does not price, if routed,
-	// skips Create's gate entirely (unpriced bills and reserves nothing) —
-	// so while one exists the refusal is not certain, and the door stays
-	// silent rather than refusing a call that might have been free.
+	// An enabled candidate the range gates admit but this resolution does
+	// not price, if routed, skips Create's gate entirely (unpriced bills
+	// and reserves nothing) — so while one exists the refusal is not
+	// certain, and the door stays silent rather than refusing a call that
+	// might have been free.
 	unpricedEnabled := false
+	// The request's own fold onto the resolution tier: one judgment per
+	// request, not one per candidate.
+	tier, _ := videos.TierForSize(size)
 	for i := range cands {
 		cand := &cands[i]
 		if cand.ManagementStatus != rows.ModelCandidateStatusEnabled {
 			continue
 		}
-		if rows.NormalizeBillingMode(cand.BillingMode) != rows.BillingModeVideo {
+		// Only the two video billings price a video request; a mapping that
+		// bills any other quantity would settle it on numbers that mean
+		// something else, and routing skips it for the same reason.
+		switch rows.NormalizeBillingMode(cand.BillingMode) {
+		case rows.BillingModeVideo, rows.BillingModeVideoToken:
+		default:
 			continue
 		}
-		unit, priced := unitMicros(cand, size)
+		// The range gates — reference image, resolution tier, clip length —
+		// are the same judgment the gateway's walk makes, reading the same
+		// tables and quoting the same verdicts: a candidate they refuse is
+		// never a price this call could be charged at, however cheap its
+		// table. They are the only gates mirrored here: the walk also
+		// answers the dialect and model gates, and it reaches only
+		// candidates that passed verification screening this precheck does
+		// not run, so the set counted here bounds what routing could submit
+		// from above — the bias is toward counting a candidate routing
+		// would skip, never toward refusing one it could serve. A base no
+		// dialect names, or a model no row lists, leaves the range unread:
+		// such a candidate stays counted too, the same lean.
+		base := ""
+		if cand.Provider != nil {
+			base = cand.Provider.BaseURL
+		}
+		if capability, listed := rangeCapability(base, cand.ProviderModelName); listed {
+			if _, ok := capability.RangeRefusal(cand.ProviderModelName, tier, seconds, hasReference); !ok {
+				continue
+			}
+		}
+		snap, priced := pricingFor(cand, size)
 		if !priced {
 			unpricedEnabled = true
 			continue
 		}
-		ask := unit * int64(seconds)
+		ask := reserveMicros(snap, seconds)
 		if minAsk < 0 || ask < minAsk {
 			minAsk = ask
 		}
 	}
 	if minAsk < 0 || unpricedEnabled {
-		// No enabled candidate prices this resolution — or one does not, so
-		// nothing is certain: either way there is no number to hold the
-		// caller to, the same leniency Create's gate takes.
+		// No candidate the gates admit prices this resolution — or one does
+		// not, so nothing is certain: either way there is no number to hold
+		// the caller to, the same leniency Create's gate takes.
 		return nil
 	}
 	return s.checkBudget(ctx, apiKeyID, minAsk)

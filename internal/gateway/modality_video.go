@@ -106,7 +106,8 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	// (unreadable tables, a transient read error) stays silent because
 	// the exact gate in Create still runs.
 	if videoTasks != nil {
-		if err := videoTasks.PrecheckBudget(ctx, in.APIKeyID, req.Model, payload.effectiveSize(), payload.effectiveSeconds()); err != nil {
+		if err := videoTasks.PrecheckBudget(ctx, in.APIKeyID, req.Model, payload.effectiveSize(),
+			payload.effectiveSeconds(), carriesReference(req.InputReference)); err != nil {
 			var budget *BudgetExceededError
 			if errors.As(err, &budget) {
 				return nil, &Rejection{
@@ -180,25 +181,6 @@ const (
 	// numbers that mean something else, so it is skipped rather than
 	// submitted and mispriced.
 	billingModeUnsupported = "candidate bills %s; a video model's candidate must bill per second or per million tokens of video"
-	// referenceRequiredAbsent is the reference gate's verdict for a model
-	// that generates from a first frame: a submit without one has nothing
-	// for it to render, so the candidate is skipped rather than let the
-	// upstream refuse after it accepted the task.
-	referenceRequiredAbsent = "%s generates video from a first frame image; the request carries none"
-	// referenceForbiddenPresent is the reference gate's verdict for a model
-	// that generates from text only: its request shape has no slot a
-	// reference could ride in, so a carried one is a shape the candidate
-	// cannot submit.
-	referenceForbiddenPresent = "%s generates video from text only; the request carries a reference image"
-	// tierUnsupported is the tier gate's verdict: the model's documented
-	// range has no row for the requested resolution tier, so submitting
-	// would either fail upstream or silently degrade to a tier the caller
-	// never chose.
-	tierUnsupported = "%s does not generate %s video"
-	// secondsUnsupported is the seconds gate's verdict: the requested clip
-	// length sits outside the model's documented range, and rewriting it
-	// would bill the caller for a clip they did not ask for.
-	secondsUnsupported = "%s generates %d to %d second clips; %d seconds is not one it can make"
 )
 
 // isArkBase is videos.IsArkBase, overridable in tests for the same
@@ -304,40 +286,19 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	default:
 		return videoRefusal(fmt.Sprintf(billingModeUnsupported, mode))
 	}
-	// Gates 3 to 5 read the model's documented range; a model the tables do
-	// not list has no range to read and is not judged.
+	// Gates 3 to 5 — reference image, resolution tier, clip length — read
+	// the model's documented range through the one judge the task domain's
+	// budget precheck reads too: the range-gate span of the two answers is
+	// a single judgment, so a candidate this walk refuses for its range is
+	// never a price the precheck counts. The gates before these are this
+	// walk's alone. The size folds onto the shared tier spelling (the door
+	// validated the size, and the dialect default parses, so the fold
+	// always answers).
 	if listed {
-		// Gate 3 — reference image: the submit must match how the model
-		// generates. A first-frame model with no frame, or a text-only
-		// model handed one, is a shape the upstream would refuse after
-		// accepting the task — refused here instead.
-		referenced := carriesReference(p.req.InputReference)
-		switch capability.References {
-		case videos.ReferenceRequired:
-			if !referenced {
-				return videoRefusal(fmt.Sprintf(referenceRequiredAbsent, cand.ProviderModelName))
-			}
-		case videos.ReferenceForbidden:
-			if referenced {
-				return videoRefusal(fmt.Sprintf(referenceForbiddenPresent, cand.ProviderModelName))
-			}
-		}
-		// Gate 4 — resolution tier: the size folds onto the shared tier
-		// spelling (the door validated the size, and the dialect default
-		// parses, so the fold always answers); a tier the model's row
-		// lacks is a clip it does not make — skipped rather than silently
-		// degraded to the nearest one it does.
-		if tier, ok := videos.TierForSize(p.effectiveSize()); ok {
-			if _, has := capability.ResolutionWord(tier); !has {
-				return videoRefusal(fmt.Sprintf(tierUnsupported, cand.ProviderModelName, tier))
-			}
-		}
-		// Gate 5 — clip length: outside the model's documented range is a
-		// clip it cannot make, and clamping would bill the caller for a
-		// length they did not ask for.
-		if !capability.SupportsSeconds(p.effectiveSeconds()) {
-			return videoRefusal(fmt.Sprintf(secondsUnsupported,
-				cand.ProviderModelName, capability.MinSeconds, capability.MaxSeconds, p.effectiveSeconds()))
+		tier, _ := videos.TierForSize(p.effectiveSize())
+		if reason, ok := capability.RangeRefusal(cand.ProviderModelName, tier,
+			p.effectiveSeconds(), carriesReference(p.req.InputReference)); !ok {
+			return videoRefusal(reason)
 		}
 	}
 	// Memoize the winner so PrepareUpstream builds the same submit this
@@ -502,12 +463,12 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 type videoTaskStore interface {
 	Create(ctx context.Context, task *VideoTask, now time.Time) error
 	// PrecheckBudget is the create call's budget gate asked before any
-	// upstream submit: a certain refusal (every enabled candidate's
-	// estimate breaks the key's ceiling) is answered here so no provider
+	// upstream submit: a certain refusal (every candidate routing could
+	// submit prices past the key's ceiling) is answered here so no provider
 	// task renders that the caller would never be billed for. Its verdict
 	// is advisory — the exact gate still runs in Create, where the routed
 	// candidate's own price decides.
-	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int) error
+	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error
 }
 
 // videoTasks is the delivery-side task store, wired by NewService and

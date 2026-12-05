@@ -8,6 +8,8 @@ package videos
 import (
 	"strings"
 	"testing"
+
+	"github.com/yolorouter/yolorouter/internal/protocols/images"
 )
 
 func TestDashScopeModelFamily(t *testing.T) {
@@ -397,6 +399,69 @@ func TestUsageObservationGuards(t *testing.T) {
 			}
 		} else if obs.UsageMs != nil {
 			t.Fatalf("duration %s: usage must read as unobserved, got %d", duration, *obs.UsageMs)
+		}
+	}
+}
+
+func TestIsDashScopeBase(t *testing.T) {
+	// The detector keys on the host alone: the scheme, the port, and
+	// whatever path or trailing slash rides behind it change nothing,
+	// while a lookalike that merely carries the name inside another
+	// domain — a prefix, a suffix, the bare registry domain — is not
+	// DashScope. The URL parser folds the scheme but not the host, so a
+	// name spelled in capitals reads as a different host; callers hand
+	// over what their HTTP client resolved, and clients spell hosts
+	// lowercase.
+	cases := []struct {
+		baseURL string
+		want    bool
+	}{
+		{"https://dashscope.aliyuncs.com", true},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1", true},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1/", true},
+		{"https://dashscope.aliyuncs.com:8443/v1", true},
+		{"http://dashscope.aliyuncs.com", true},
+		{"https://dashscope-intl.aliyuncs.com/api/v1", true},
+		{"https://api.dashscope.aliyuncs.com", true},
+		{"https://x.dashscope-intl.aliyuncs.com", true},
+		{"https://workspace.maas.aliyuncs.com/v1", true},
+		{"https://maas.aliyuncs.com", false},
+		{"https://dashscope.aliyuncs.com.evil.test", false},
+		{"https://notdashscope.aliyuncs.com", false},
+		{"https://aliyuncs.com", false},
+		{"https://dashscope.example.com", false},
+		{"https://example.test", false},
+		{"https://DASHSCOPE.ALIYUNCS.COM/v1", false},
+		{"", false},
+		{"not a url", false},
+	}
+	for _, c := range cases {
+		if got := IsDashScopeBase(c.baseURL); got != c.want {
+			t.Errorf("IsDashScopeBase(%q) = %v, want %v", c.baseURL, got, c.want)
+		}
+	}
+}
+
+// TestIsDashScopeBaseTwinHolds: this dialect's host rule and the images
+// dialect's must answer alike — one vendor, one rule — so a tightening on
+// one side that skips the other goes red here instead of splitting the
+// two detectors silently. The packages never import each other; the test
+// imports the twin only to compare.
+func TestIsDashScopeBaseTwinHolds(t *testing.T) {
+	for _, baseURL := range []string{
+		"https://dashscope.aliyuncs.com/compatible-mode/v1",
+		"https://dashscope-intl.aliyuncs.com",
+		"https://api.dashscope.aliyuncs.com",
+		"https://workspace.maas.aliyuncs.com/v1",
+		"https://dashscope.aliyuncs.com.evil.test",
+		"https://notdashscope.aliyuncs.com",
+		"https://example.test",
+		"",
+		"not a url",
+	} {
+		here, there := IsDashScopeBase(baseURL), images.IsDashScopeBase(baseURL)
+		if here != there {
+			t.Errorf("twin disagreement on %q: videos=%v images=%v", baseURL, here, there)
 		}
 	}
 }

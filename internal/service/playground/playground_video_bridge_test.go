@@ -35,7 +35,7 @@ type pendingVideoTasks struct{}
 func (pendingVideoTasks) Create(context.Context, *gateway.VideoTask, time.Time) error {
 	return nil
 }
-func (pendingVideoTasks) PrecheckBudget(context.Context, uint, string, string, int) error {
+func (pendingVideoTasks) PrecheckBudget(context.Context, uint, string, string, int, bool) error {
 	return nil
 }
 func (pendingVideoTasks) Get(context.Context, uint, string, time.Time) (*gateway.VideoTask, error) {

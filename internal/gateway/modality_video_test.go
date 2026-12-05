@@ -361,8 +361,57 @@ func (s *stubVideoStore) Create(context.Context, *VideoTask, time.Time) error {
 	return nil
 }
 
-func (s *stubVideoStore) PrecheckBudget(context.Context, uint, string, string, int) error {
+func (s *stubVideoStore) PrecheckBudget(context.Context, uint, string, string, int, bool) error {
 	return s.precheckErr
+}
+
+// recordingVideoStore scripts the precheck's answer beside the reference
+// flag the door asked it with, so a test can pin what Admit tells the
+// task domain about the request's shape.
+type recordingVideoStore struct {
+	stubVideoStore
+	asked []bool
+}
+
+func (s *recordingVideoStore) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error {
+	s.asked = append(s.asked, hasReference)
+	return s.stubVideoStore.PrecheckBudget(ctx, apiKeyID, modelName, size, seconds, hasReference)
+}
+
+// TestVideoAdmitPassesTheReferenceToThePrecheck: the precheck skips
+// candidates by whether the request carries a reference image, so the
+// flag the door hands it decides which tables get counted. A carried
+// reference travels as true; an absent one, and one that arrived present
+// but empty — the same content reading the submit's wire form makes —
+// travel as false.
+func TestVideoAdmitPassesTheReferenceToThePrecheck(t *testing.T) {
+	store := &recordingVideoStore{}
+	withVideoStore(t, store)
+
+	_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model":           "m",
+		"prompt":          "p",
+		"input_reference": map[string]any{"image_url": "https://example.test/first.png"},
+	}))
+	if rej != nil || len(store.asked) != 1 || !store.asked[0] {
+		t.Fatalf("a carried reference must reach the precheck as true, asked=%v rej=%+v", store.asked, rej)
+	}
+
+	store.asked = nil
+	_, rej = admitVideo(t, "application/json", videoJSON(t, map[string]any{"model": "m", "prompt": "p"}))
+	if rej != nil || len(store.asked) != 1 || store.asked[0] {
+		t.Fatalf("a request without a reference must reach the precheck as false, asked=%v rej=%+v", store.asked, rej)
+	}
+
+	store.asked = nil
+	_, rej = admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model":           "m",
+		"prompt":          "p",
+		"input_reference": map[string]any{},
+	}))
+	if rej != nil || len(store.asked) != 1 || store.asked[0] {
+		t.Fatalf("a present-but-empty reference must reach the precheck as false, asked=%v rej=%+v", store.asked, rej)
+	}
 }
 
 func withVideoStore(t *testing.T, store videoTaskStore) {

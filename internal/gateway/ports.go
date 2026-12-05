@@ -98,7 +98,7 @@ type Store interface {
 // NewVideoTaskPoller); this port is the persistent domain around it.
 type VideoTasks interface {
 	Create(ctx context.Context, task *VideoTask, now time.Time) error
-	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int) error
+	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error
 	Get(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, error)
 }
 

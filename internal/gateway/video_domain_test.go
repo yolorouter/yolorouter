@@ -28,8 +28,8 @@ func (v testVideoTasks) Create(ctx context.Context, task *VideoTask, now time.Ti
 	return nil
 }
 
-func (v testVideoTasks) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int) error {
-	return translateVideoErr(v.svc.PrecheckBudget(ctx, apiKeyID, modelName, size, seconds))
+func (v testVideoTasks) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error {
+	return translateVideoErr(v.svc.PrecheckBudget(ctx, apiKeyID, modelName, size, seconds, hasReference))
 }
 
 func (v testVideoTasks) Get(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, error) {

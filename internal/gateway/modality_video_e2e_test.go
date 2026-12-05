@@ -773,6 +773,94 @@ func TestVideoBudgetExceededAnswers429(t *testing.T) {
 	}
 }
 
+// TestVideoPrecheckSkipsUnroutableCandidates: the door's budget precheck
+// counts only the candidates routing could submit. Two mappings of one
+// model — the flash row priced at 720P only, the full 2.5 row at 1080P —
+// and a 1080P ask: the flash row cannot make the tier, so the precheck
+// prices the 2.5 row alone, and its token bound breaks a 10-yuan ceiling
+// at the door. Counting the flash row too — as its unpriced status at
+// this tier invites — would keep the door silent and leave the refusal
+// to the exact gate, one upstream render too late.
+func TestVideoPrecheckSkipsUnroutableCandidates(t *testing.T) {
+	rig := newVideoArkRig(t, "doubao-seedance-2-5-flash-260128")
+	rig.addVideoCandidate(t, "doubao-seedance-2-5-260128", BillingModeVideoToken, 2)
+	// The precheck finds each candidate's capability table through the
+	// vendor host its provider names, so both mappings point at Ark's real
+	// host spelling. Nothing ever dials it — the precheck refuses first —
+	// and a precheck that failed to refuse would fall through every
+	// dialect gate here (the rig's fake upstream answers no other host)
+	// rather than render anything.
+	arkBase := "https://ark.cn-beijing.volces.com/api/v3"
+	if err := rig.db.Model(&Provider{}).Where("id > 0").Update("base_url", arkBase).Error; err != nil {
+		t.Fatalf("repoint providers: %v", err)
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+		Update("billing_mode", BillingModeVideoToken).Error; err != nil {
+		t.Fatalf("set token billing: %v", err)
+	}
+	tier := func(resolution string, price float64) string {
+		raw, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+			{Resolution: resolution, PurchasePrice: 0, SellPrice: price},
+		}})
+		if err != nil {
+			t.Fatalf("marshal tiers: %v", err)
+		}
+		return raw
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ? AND provider_model_name = ?",
+		rig.modelID, "doubao-seedance-2-5-flash-260128").Update("video_pricing_tiers", tier("720P", 46)).Error; err != nil {
+		t.Fatalf("price the flash row: %v", err)
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ? AND provider_model_name = ?",
+		rig.modelID, "doubao-seedance-2-5-260128").Update("video_pricing_tiers", tier("1080P", 77)).Error; err != nil {
+		t.Fatalf("price the full row: %v", err)
+	}
+	limit := int64(10_000_000)
+	if err := rig.db.Model(&APIKey{}).Where("id = ?", rig.key.ID).
+		Update("budget_limit_micros", limit).Error; err != nil {
+		t.Fatalf("limit key: %v", err)
+	}
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":5,"size":"1920x1080"}`)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("the surviving mapping's bound must refuse the submit at the door, got %d %s", w.Code, w.Body.String())
+	}
+	// The refusal carries the arithmetic of the only candidate that could
+	// route: floor(2206 x 946 x 5 x 24 / 1024) tokens at 77 yuan, margined
+	// a tenth — about 20.7 yuan against the 10-yuan ceiling. The ceiling
+	// opens the message, and the bound figures as this submit's own ask,
+	// ahead of the request-id suffix the door appends.
+	var doc struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("refusal body is not an error document: %v (%s)", err, w.Body.String())
+	}
+	if !strings.HasPrefix(doc.Error.Message, "video budget exceeded: limit 10000000") {
+		t.Fatalf("the refusal must open with the ceiling, got %q", doc.Error.Message)
+	}
+	if bound := fmt.Sprintf("this task %d", 20_713_809); !strings.Contains(doc.Error.Message, bound) {
+		t.Fatalf("the refusal must name the token bound as this submit's own ask, got %q", doc.Error.Message)
+	}
+	if doc.Error.Type != "insufficient_quota" {
+		t.Fatalf("the refusal must be quota-shaped, got %q", doc.Error.Type)
+	}
+	if rig.upstream.submitHits != 0 {
+		t.Fatalf("a door refusal must submit nothing upstream, hits=%d", rig.upstream.submitHits)
+	}
+	var taskCount int64
+	rig.db.Model(&VideoTask{}).Count(&taskCount)
+	if taskCount != 0 {
+		t.Fatalf("a refused submit must leave no task row, got %d", taskCount)
+	}
+	if spent := rig.keySpent(t); spent != 0 {
+		t.Fatalf("nothing was charged, spent=%d", spent)
+	}
+}
+
 func TestArkVideoSubmitAndPollEndToEnd(t *testing.T) {
 	rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
 	rig.priceVideo(t, 0.5, nil)

@@ -343,7 +343,7 @@ func (f *pricedFixture) addCandidate(t *testing.T, sellPrice float64, enabled bo
 func TestPrecheckBudgetRefusesCertainOverflow(t *testing.T) {
 	limit := int64(1_000_000) // a 4s task at 0.5/s asks 2M — no candidate fits
 	f := newPricedFixture(t, 0.5, &limit)
-	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4)
+	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false)
 	var budget *BudgetExceededError
 	if !errors.As(err, &budget) {
 		t.Fatalf("the precheck must refuse a certain overflow, got %v", err)
@@ -360,7 +360,7 @@ func TestPrecheckBudgetCheapestCandidateDecides(t *testing.T) {
 	limit := int64(1_000_000)
 	f := newPricedFixture(t, 0.5, &limit)               // 4s at 0.5 asks 2M
 	f.addCandidate(t, 0.2, true, rows.BillingModeVideo) // 4s at 0.2 asks 800k
-	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4); err != nil {
+	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false); err != nil {
 		t.Fatalf("a candidate that fits means the precheck must stay silent, got %v", err)
 	}
 
@@ -368,7 +368,7 @@ func TestPrecheckBudgetCheapestCandidateDecides(t *testing.T) {
 	// cheapest ask, not the routed candidate's one.
 	tight := int64(500_000)
 	f.db.Model(&rows.APIKey{}).Where("id = ?", f.apiKey.ID).Update("budget_limit_micros", tight)
-	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4)
+	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false)
 	var budget *BudgetExceededError
 	if !errors.As(err, &budget) {
 		t.Fatalf("the precheck must refuse once every candidate breaks the ceiling, got %v", err)
@@ -386,7 +386,7 @@ func TestPrecheckBudgetIgnoresDisabledAndNonVideoCandidates(t *testing.T) {
 	f := newPricedFixture(t, 0.5, &limit) // enabled video, asks 2M
 	f.addCandidate(t, 0.1, false, rows.BillingModeVideo)
 	f.addCandidate(t, 0.05, true, rows.BillingModeToken)
-	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4)
+	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false)
 	var budget *BudgetExceededError
 	if !errors.As(err, &budget) {
 		t.Fatalf("only enabled video candidates may price the precheck, got %v", err)
@@ -402,14 +402,201 @@ func TestPrecheckBudgetSilentWhenItCannotPrice(t *testing.T) {
 	// answer or the exact gate in Create with a coarser refusal.
 	limit := int64(1)
 	f := newPricedFixture(t, 0.5, &limit)
-	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "no-such-model", "720x1280", 4); err != nil {
+	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "no-such-model", "720x1280", 4, false); err != nil {
 		t.Fatalf("an unknown model must pass silently, got %v", err)
 	}
 	f.db.Model(&rows.ModelCandidate{}).Where("id = ?", f.candidate.ID).
 		Updates(map[string]any{"billing_mode": rows.BillingModeToken, "video_pricing_tiers": ""})
-	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4); err != nil {
+	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false); err != nil {
 		t.Fatalf("an unpriced table must pass silently, got %v", err)
 	}
+}
+
+// repointBase moves the fixture's own provider and mapping onto a vendor
+// base and provider model spelling the capability tables read, so the
+// precheck's range judgment has a table to read for the mapping it was
+// seeded with.
+func (f *pricedFixture) repointBase(t *testing.T, baseURL, providerModel string) {
+	t.Helper()
+	if err := f.db.Model(&model.Provider{}).Where("id = ?", f.candidate.ProviderID).
+		Update("base_url", baseURL).Error; err != nil {
+		t.Fatalf("repoint provider: %v", err)
+	}
+	if err := f.db.Model(&rows.ModelCandidate{}).Where("id = ?", f.candidate.ID).
+		Update("provider_model_name", providerModel).Error; err != nil {
+		t.Fatalf("rename provider model: %v", err)
+	}
+}
+
+// addRoutingCandidate seeds one more candidate on the fixture's model —
+// on its own provider, because the table is unique per (model, provider) —
+// with the vendor base, provider model spelling, billing mode, price
+// table, and management stance one filter scenario needs. The tiers map
+// the resolution tiers the candidate prices at, in yuan.
+func (f *pricedFixture) addRoutingCandidate(t *testing.T, providerModel, baseURL, billing string, enabled bool, tiers map[string]float64) {
+	t.Helper()
+	now := time.Now().UTC()
+	f.extra++
+	provider := &model.Provider{
+		Name: fmt.Sprintf("video-priced-routing-%d", f.extra), ProviderType: "openai",
+		BaseURL: baseURL, DestinationVersion: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := f.db.Create(provider).Error; err != nil {
+		t.Fatalf("seed routing provider: %v", err)
+	}
+	table := ""
+	if len(tiers) > 0 {
+		list := make([]rows.VideoPricingTier, 0, len(tiers))
+		for resolution, price := range tiers {
+			list = append(list, rows.VideoPricingTier{Resolution: resolution, PurchasePrice: 0, SellPrice: price})
+		}
+		raw, err := rows.MarshalVideoPricingTiers(&rows.VideoPricingTiers{Tiers: list})
+		if err != nil {
+			t.Fatalf("marshal routing tiers: %v", err)
+		}
+		table = raw
+	}
+	status := rows.ModelCandidateStatusDisabled
+	if enabled {
+		status = rows.ModelCandidateStatusEnabled
+	}
+	cand := &rows.ModelCandidate{
+		ModelID: f.candidate.ModelID, ProviderID: provider.ID, ProviderModelName: providerModel,
+		BillingMode: billing, VideoPricingTiers: table,
+		ManagementStatus: status, SortOrder: f.extra + 1,
+		VerificationStatus: rows.ModelVerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := f.db.Create(cand).Error; err != nil {
+		t.Fatalf("seed routing candidate: %v", err)
+	}
+}
+
+// TestPrecheckFiltersUnroutableCandidates walks the precheck's candidate
+// filter one condition at a time. A candidate routing would skip —
+// disabled, billing some other quantity, or refused by the reference,
+// tier, or seconds gates the walk reads — is not a price this call could
+// ever be charged at, however cheap its table: it must neither lower the
+// certain refusal nor keep the door silent. Every scenario arms a cheap
+// candidate that would fit the limit and an expensive one that would not,
+// so counting the cheap one is what turns the refusal off.
+func TestPrecheckFiltersUnroutableCandidates(t *testing.T) {
+	// The vendor hosts the capability tables key on: the wan rows live
+	// under DashScope, the doubao rows under Ark.
+	const (
+		dashBase = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		arkBase  = "https://ark.cn-beijing.volces.com/api/v3"
+	)
+	expectRefusal := func(t *testing.T, err error, wantAsk int64) {
+		t.Helper()
+		var budget *BudgetExceededError
+		if !errors.As(err, &budget) {
+			t.Fatalf("the cheap unroutable candidate must not soften the refusal, got %v", err)
+		}
+		if budget.Ask != wantAsk {
+			t.Fatalf("the refusal must carry the routable candidate's ask %d, got %+v", wantAsk, budget)
+		}
+	}
+
+	t.Run("a disabled candidate is not counted", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit) // the enabled mapping asks 2,000,000 for 4s
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		f.addRoutingCandidate(t, "wan2.7-t2v", dashBase, rows.BillingModeVideo, false, map[string]float64{"720P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false), 2_000_000)
+	})
+
+	t.Run("a candidate that bills tokens is not counted", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit)
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		f.addRoutingCandidate(t, "wan2.7-t2v", dashBase, rows.BillingModeToken, true, map[string]float64{"720P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false), 2_000_000)
+	})
+
+	t.Run("a candidate with no row for the requested tier is not counted", func(t *testing.T) {
+		limit := int64(2_000_000)
+		f := newPricedFixture(t, 0.5, &limit) // the 1080P ask prices 1.0 yuan a second: 4,000,000 for 4s
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		// The flash row documents no 1080P tier: routing skips it, so its
+		// table — priced at this tier precisely to catch a gateless filter —
+		// says nothing about this call.
+		f.addRoutingCandidate(t, "doubao-seedance-2-5-flash-260128", arkBase, rows.BillingModeVideo, true,
+			map[string]float64{"720P": 0.05, "1080P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1920x1080", 4, false), 4_000_000)
+	})
+
+	t.Run("a candidate whose range lacks the seconds is not counted", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit) // the enabled mapping asks 1,500,000 for 3s
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		// The 2.0 family documents four seconds and up: a 3-second ask is
+		// one it cannot make, whatever its table would have charged.
+		f.addRoutingCandidate(t, "doubao-seedance-2-0-260128", arkBase, rows.BillingModeVideo, true,
+			map[string]float64{"720P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 3, false), 1_500_000)
+	})
+
+	t.Run("a first-frame candidate is not counted when the request carries no reference", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit)
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		f.addRoutingCandidate(t, "wan2.7-i2v", dashBase, rows.BillingModeVideo, true, map[string]float64{"720P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false), 2_000_000)
+	})
+
+	t.Run("a text-only candidate is not counted when the request carries a reference", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit)
+		// The fixture's own mapping becomes the first-frame model, so the
+		// carried reference has a candidate it fits — just not the cheap
+		// text-only one.
+		f.repointBase(t, dashBase, "wan2.7-i2v")
+		f.addRoutingCandidate(t, "wan2.7-t2v", dashBase, rows.BillingModeVideo, true, map[string]float64{"720P": 0.05})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, true), 2_000_000)
+	})
+
+	t.Run("no candidate the gates admit leaves the precheck silent", func(t *testing.T) {
+		limit := int64(1)
+		f := newPricedFixture(t, 0.5, &limit)
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		// A referenced request is one the text-only mapping cannot serve:
+		// with nothing else priced, nothing is computable, and refusing on
+		// an empty ledger would shadow routing's own answer.
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, true); err != nil {
+			t.Fatalf("a request shape no candidate serves must pass silently, got %v", err)
+		}
+	})
+
+	t.Run("a per-million-tokens candidate reserves its upper bound", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 0.5, &limit)
+		f.repointBase(t, arkBase, "doubao-seedance-2-5-260128")
+		// The fixture's own mapping bills chat tokens — skipped — so the
+		// token-priced video mapping is the only price left, and the ask it
+		// carries is the token estimate's upper bound at the tier ceiling:
+		// floor(927408 x 4 x 24 / 1024) tokens at 70 yuan, margined a tenth.
+		f.db.Model(&rows.ModelCandidate{}).Where("id = ?", f.candidate.ID).
+			Update("billing_mode", rows.BillingModeToken)
+		f.addRoutingCandidate(t, "doubao-seedance-2-5-260128", arkBase, rows.BillingModeVideoToken, true,
+			map[string]float64{"720P": 70})
+		expectRefusal(t, f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false), 6_694_688)
+	})
+
+	t.Run("a listed candidate past the gates with no price keeps the precheck silent", func(t *testing.T) {
+		limit := int64(2_000_000)
+		f := newPricedFixture(t, 0.5, &limit) // the 1080P ask prices 1.0 yuan a second: 4,000,000 for 4s
+		f.repointBase(t, dashBase, "wan2.7-t2v")
+		// The shape that must keep the door silent: a mapping the tables
+		// list, past every range gate for this ask, whose price table
+		// lacks the tier. If routed it skips the exact gate entirely and
+		// bills nothing, so even against the priced mapping's 4,000,000
+		// the refusal is not certain — the door stays silent.
+		f.addRoutingCandidate(t, "wan2.7-t2v", dashBase, rows.BillingModeVideo, true,
+			map[string]float64{"720P": 0.05})
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1920x1080", 4, false); err != nil {
+			t.Fatalf("a cheap candidate the gates admit must keep the door silent even unpriced, got %v", err)
+		}
+	})
 }
 
 func TestSettlementProjectsCostOntoRequestLog(t *testing.T) {
@@ -484,13 +671,13 @@ func TestPrecheckBudgetSilentWhileAnUnpricedCandidateCouldRoute(t *testing.T) {
 	f.db.Model(&rows.ModelCandidate{}).
 		Where("provider_model_name = ?", "wan2.7-t2v-alt").
 		Update("video_pricing_tiers", "")
-	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4); err != nil {
+	if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false); err != nil {
 		t.Fatalf("an unpriced enabled candidate makes the refusal uncertain, got %v", err)
 	}
 	// With the unpriced candidate gone, every priced one exceeds and the
 	// certain refusal returns.
 	f.db.Where("provider_model_name = ?", "wan2.7-t2v-alt").Delete(&rows.ModelCandidate{})
-	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4)
+	err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 4, false)
 	var budget *BudgetExceededError
 	if !errors.As(err, &budget) || budget.Ask != 2_000_000 {
 		t.Fatalf("without the unpriced candidate the refusal must be certain, got %v", err)
