@@ -153,7 +153,7 @@ export default {
   billingModeVideoTokenDisabled: '只有火山方舟上游能用：目前只有方舟会返回视频的 token 用量',
   videoTiers: '视频价格阶梯（每秒）',
   videoTokenTiers: '视频价格阶梯（每百万 token）',
-  videoTiersTip: '按输出视频的分辨率取价；请求的分辨率没有单独的档位时，用「通用」档的价格。',
+  videoTiersTip: '按输出视频的分辨率取价，从上往下第一条对上的档位生效；「通用」档对任何分辨率都对得上。',
   videoTierAdd: '添加档位',
   videoTierRemove: '删除档位',
   videoTierColTier: '档位',

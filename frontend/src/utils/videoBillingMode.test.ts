@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { isVNode, type VNode } from 'vue'
 import {
   isArkBaseUrl,
   isEditableVideoTierName,
   isStandardVideoTierName,
+  renderBillingModeLabel,
   suggestedVideoBillingMode,
 } from './videoBillingMode'
 
@@ -30,6 +32,18 @@ describe('isArkBaseUrl', () => {
     expect(isArkBaseUrl('https://ARK.CN-BEIJING.VOLCES.COM/api/v3')).toBe(false)
     // A leading space is a parse failure there and here.
     expect(isArkBaseUrl(' https://ark.cn-beijing.volces.com/api/v3')).toBe(false)
+  })
+
+  it('accepts a trailing space, as the gateway parser does', () => {
+    // A trailing space lands in the PATH, not the host: the gateway parses
+    // the URL and the suffix still matches, and so it does here.
+    expect(isArkBaseUrl('https://ark.cn-beijing.volces.com/api/v3 ')).toBe(true)
+  })
+
+  it('drops userinfo before matching, so an ark-looking userinfo proves nothing', () => {
+    // The userinfo is not the host: the gateway matches the host alone, and
+    // evil.example matches no vendor suffix.
+    expect(isArkBaseUrl('https://ark.cn-beijing.volces.com@evil.example/api/v3')).toBe(false)
   })
 
   it('rejects look-alike hosts and non-ark vendors', () => {
@@ -98,5 +112,28 @@ describe('isEditableVideoTierName', () => {
     expect(isEditableVideoTierName(' ')).toBe(false)
     expect(isEditableVideoTierName('  ')).toBe(false)
     expect(isEditableVideoTierName('768P')).toBe(false)
+  })
+})
+
+describe('renderBillingModeLabel', () => {
+  const option = { label: 'Per million tokens (video)', reason: 'Volcengine Ark only: no other upstream reports the usage' }
+
+  it('renders the refusal reason as a second wrapping line under the mode name in the menu', () => {
+    const node = renderBillingModeLabel(option, false)
+    expect(isVNode(node)).toBe(true)
+    const lines = (node as VNode).children as VNode[]
+    expect(lines).toHaveLength(2)
+    expect(String(lines[0]!.children)).toBe('Per million tokens (video)')
+    expect(String(lines[1]!.children)).toBe('Volcengine Ark only: no other upstream reports the usage')
+    // The reason line must be allowed to wrap — the one long label was the
+    // truncation this rendering exists to fix.
+    expect(String(lines[1]!.props?.style)).toContain('white-space: normal')
+  })
+
+  it('shows only the mode name for the selected value and for options without a reason', () => {
+    expect(renderBillingModeLabel(option, true)).toBe('Per million tokens (video)')
+    expect(renderBillingModeLabel({ label: 'Per second (video)' }, false)).toBe('Per second (video)')
+    expect(renderBillingModeLabel({ label: 'Per image', reason: null }, false)).toBe('Per image')
+    expect(renderBillingModeLabel({ label: 'Per image', reason: '' }, false)).toBe('Per image')
   })
 })

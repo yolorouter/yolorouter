@@ -3,10 +3,11 @@
 // Video billing facts the candidate editor needs about an upstream: which
 // providers may sell per-million-token video billing at all, and which mode
 // a video model's new mapping should start from when a provider is picked.
-// The host rules mirror the gateway's own dialect detectors input by input —
-// including how the host itself is read out of the URL — so the editor's
-// offer never promises something the save would refuse.
+// The host rules mirror the gateway's own dialect detectors on every base
+// URL the provider form can save, so the editor's offer never promises
+// something the save would refuse.
 
+import { h, type VNodeChild } from 'vue'
 import type { BillingMode } from '../api/models'
 
 // The closed resolution vocabulary a named video tier may spell. The generic
@@ -27,8 +28,10 @@ function validOptionalPort(port: string): boolean {
 }
 
 // splitHostPort strips a well-formed port and unwraps a bracketed IPv6
-// host, exactly as the gateway's parser does. An ill-formed "port" is kept
-// as part of the host.
+// host, the way the gateway's parser does. A malformed port is where the
+// two differ in mechanism — the gateway refuses the whole URL, this keeps
+// the tail inside the host — but the verdict agrees: neither matches a
+// vendor suffix.
 function splitHostPort(hostPort: string): string {
   const colon = hostPort.lastIndexOf(':')
   if (colon !== -1 && validOptionalPort(hostPort.slice(colon))) {
@@ -40,12 +43,12 @@ function splitHostPort(hostPort: string): string {
 }
 
 // hostnameOf reads the authority host out of a base URL the way the
-// gateway's Go URL parser reports it, input by input: the scheme must start
-// at the first character (a leading space is a parse failure — never
-// trimmed), userinfo and a well-formed trailing port are dropped, and the
-// host's case is preserved — no lowercasing. A scheme without an authority
-// parses with an empty host. Returns null when the string does not parse
-// at all.
+// gateway's Go URL parser reports it, on every base URL the provider form
+// can save: the scheme must start at the first character (a leading space
+// is a parse failure — never trimmed), userinfo and a well-formed trailing
+// port are dropped, and the host's case is preserved — no lowercasing. A
+// scheme without an authority parses with an empty host. Returns null when
+// the string does not parse at all.
 function hostnameOf(baseURL: string): string | null {
   const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.exec(baseURL)
   if (!scheme) return null
@@ -102,6 +105,22 @@ export function suggestedVideoBillingMode(baseURL: string, outputsVideo: boolean
   if (isArkBaseUrl(baseURL)) return 'video_token'
   if (isPerSecondVideoUpstream(baseURL)) return 'video'
   return 'token'
+}
+
+// The candidate editor's billing-mode dropdown renders through this helper
+// (as NSelect's render-label): the menu shows the per-million-tokens entry's
+// refusal reason as a second, small, wrapping line under the mode name — one
+// long string as the label would be truncated in the menu — while the
+// selected value shows only the mode name. Styles are inline because the
+// dropdown menu teleports outside any component's scoped stylesheet.
+export function renderBillingModeLabel(option: { label?: unknown; reason?: unknown }, selected: boolean): VNodeChild {
+  const label = String(option.label ?? '')
+  const reason = selected || typeof option.reason !== 'string' || option.reason === '' ? null : option.reason
+  if (!reason) return label
+  return h('div', [
+    h('div', label),
+    h('div', { style: 'font-size: 12px; opacity: 0.7; line-height: 1.45; white-space: normal; word-break: break-word; max-width: 100%; padding-right: 12px;' }, reason),
+  ])
 }
 
 // isStandardVideoTierName reports whether a tier resolution names one of the

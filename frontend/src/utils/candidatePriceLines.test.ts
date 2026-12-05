@@ -175,12 +175,10 @@ describe('candidatePriceLines', () => {
     expect(cell(en[0]!).text).toBe('720P 70 CNY/M tokens')
     expect(cell(en[1]!).text).toBe('generic 30 CNY/M tokens')
     const zh = candidatePriceLines(row, localeT(zhProviders))
-    // Expected lines are built from the locale strings themselves, so this
-    // file stays free of locale copy while still pinning the exact wording.
-    expect(cell(zh[0]!).text).toBe(
-      zhProviders.candidateVideoTokenPrice.replace('{resolution}', '720P').replace('{price}', '70'),
-    )
-    expect(cell(zh[1]!).text).toBe(zhProviders.candidateVideoTokenPriceGeneric.replace('{price}', '30'))
+    // Pinned as escaped literals so the exact user-facing wording — not just
+    // the key — is on record without locale copy in this source file.
+    expect(cell(zh[0]!).text).toBe('720P 70 \u5143/\u767e\u4e07 token')
+    expect(cell(zh[1]!).text).toBe('\u901a\u7528 30 \u5143/\u767e\u4e07 token')
   })
 
   it('renders an unpriced per-million-token video row as its own muted note', () => {

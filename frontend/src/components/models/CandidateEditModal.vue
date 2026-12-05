@@ -130,7 +130,7 @@
         <n-select
           :value="form.billingMode"
           :options="billingModeOptions"
-          :render-label="renderBillingLabel"
+          :render-label="renderBillingModeLabel"
           @update:value="onBillingModeInput"
         />
       </n-form-item>
@@ -191,12 +191,14 @@
             <n-input-number
               :value="tier.purchase_price"
               :min="0"
+              :aria-label="videoTierPriceLabels.purchase"
               style="width: 100%"
               @update:value="(v: number | null) => onTierPriceInput(tier, 'purchase_price', v)"
             />
             <n-input-number
               :value="tier.sell_price"
               :min="0"
+              :aria-label="videoTierPriceLabels.sell"
               style="width: 100%"
               @update:value="(v: number | null) => onTierPriceInput(tier, 'sell_price', v)"
             />
@@ -300,7 +302,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, reactive, ref, watch, type VNodeChild } from 'vue'
+import { computed, h, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 // NSpin and NSwitch are not in main.ts's create() registry, so they must be
 // imported explicitly or Vue renders them as inert unknown elements.
@@ -326,6 +328,7 @@ import {
   VIDEO_TIER_NAMES,
   isArkBaseUrl,
   isEditableVideoTierName,
+  renderBillingModeLabel,
   suggestedVideoBillingMode,
 } from '../../utils/videoBillingMode'
 import HelpLabel from '../HelpLabel.vue'
@@ -459,22 +462,6 @@ const billingModeOptions = computed(() => [
   { label: t('models.billingModeAudio'), value: 'audio' },
 ])
 
-// The dropdown menu renders the per-million-tokens entry's refusal reason as
-// a second, small, wrapping line under the mode name — one long string as
-// the label would be truncated in the menu. The selected value shows only
-// the mode name, so the selection context renders the plain label. Styles
-// are inline because the menu teleports outside this component's scoped
-// stylesheet.
-function renderBillingLabel(option: { label?: unknown; reason?: unknown }, selected: boolean): VNodeChild {
-  const label = String(option.label ?? '')
-  const reason = selected || typeof option.reason !== 'string' || option.reason === '' ? null : option.reason
-  if (!reason) return label
-  return h('div', [
-    h('div', label),
-    h('div', { style: 'font-size: 12px; opacity: 0.7; line-height: 1.45; white-space: normal; word-break: break-word; max-width: 100%; padding-right: 12px;' }, reason),
-  ])
-}
-
 // Both video billing modes share the one tier table; only the prices' unit
 // follows the mode, so the section's header and price labels switch with it.
 const isVideoTierMode = computed(() => form.billingMode === 'video' || form.billingMode === 'video_token')
@@ -566,8 +553,9 @@ function onTierPriceInput(tier: VideoTierDraft, field: 'purchase_price' | 'sell_
 // be saved — an image table with nothing to price a request with, a video
 // table without a single tier or with a tier named outside the closed
 // vocabulary, a video row with an empty price box, or a negative price in
-// either. Blocking is local: the server re-validates, this exists so the
-// operator never has to round-trip to learn the table cannot save.
+// either. Blocking is local: the server re-validates everything but the
+// empty price box, and the local check exists so the operator never has to
+// round-trip to learn the table cannot save.
 const tierErrorKey = computed<string | null>(() => {
   if (form.billingMode === 'audio') {
     if (form.audioUnitPrice !== null && form.audioUnitPrice < 0) return 'models.audioPriceNegative'
@@ -585,11 +573,10 @@ const tierErrorKey = computed<string | null>(() => {
     // field, so an empty table is a video candidate with nothing to price
     // any delivered unit with, which the server refuses outright. A tier
     // named outside the vocabulary is refused too — the editor offers such a
-    // stored row for deletion only. An empty price box is not a zero: left
-    // blank it would store as a free table while reading as "not filled
-    // yet", so the save blocks until a number (0 for genuinely free) is in
-    // both boxes. Blocking is local: the server re-validates, this exists so
-    // the operator never has to round-trip to learn the table cannot save.
+    // stored row for deletion only. An empty price box is the one check with
+    // no server-side counterpart: the server never sees an empty box (a
+    // cleared box submits as an explicit 0 and would store a free table),
+    // so the missing-price check below is the only line of defense.
     if (form.videoTiers.length === 0) {
       return form.billingMode === 'video_token' ? 'models.videoTokenTiersEmpty' : 'models.videoTiersEmpty'
     }
@@ -1009,20 +996,21 @@ watch(
 // entry out; this also stops a programmatic write one rule-derivation away
 // from a refused save), and the tier prices are reconciled against the new
 // mode's unit. An opening seed writes the mode directly and never clears
-// anything.
-function setBillingMode(mode: BillingMode) {
-  if (mode === 'video_token' && !videoTokenAllowed.value) return
+// anything. Answers whether the write happened.
+function setBillingMode(mode: BillingMode): boolean {
+  if (mode === 'video_token' && !videoTokenAllowed.value) return false
   form.billingMode = mode
   reconcileTierPrices()
+  return true
 }
 
 // A HAND pick of a mode is remembered for the provider it was made under:
 // a provider's base URL arriving with a late list refresh must not then
 // re-derive over what the admin chose for that same provider. Switching to
-// a different provider forgets the pick and re-derives.
+// a different provider forgets the pick and re-derives. A refused write is
+// no pick — the stamp records successful hand picks only.
 function onBillingModeInput(mode: BillingMode) {
-  manualBillingAtProviderId = form.providerId
-  setBillingMode(mode)
+  if (setBillingMode(mode)) manualBillingAtProviderId = form.providerId
 }
 
 // Create-path mode preselection: a video model's NEW mapping starts on the

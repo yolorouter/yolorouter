@@ -31,14 +31,16 @@ import { defineComponent, nextTick, reactive } from 'vue'
 import type { ModelCandidate, VideoPricingTiers } from '../../api/models'
 import { CANDIDATE_STATUS_DISABLED } from '../../api/candidateStatus'
 import FilterSelectField from '../common/FilterSelectField.vue'
+import HelpLabel from '../HelpLabel.vue'
 
 // Captured at the store boundary: the payload a save hands over, plus the
 // provider rows the preselection and the Ark rule judge. The store stub is
 // wrapped reactively so a provider list landing AFTER the dialog opened (the
 // late-fetch case) is seen by the component. vi.hoisted because the vi.mock
 // factory lifts above every const here.
-const { updateCandidateMock, providersStoreStub } = vi.hoisted(() => ({
+const { updateCandidateMock, testAndCreateCandidateMock, providersStoreStub } = vi.hoisted(() => ({
   updateCandidateMock: vi.fn(),
+  testAndCreateCandidateMock: vi.fn(),
   providersStoreStub: {
     list: [] as unknown[],
     fetchList: vi.fn(async () => undefined),
@@ -49,7 +51,7 @@ vi.mock('../../store/models', () => ({
   useModelsStore: () => ({
     updateCandidate: updateCandidateMock,
     createCandidate: vi.fn(),
-    testAndCreateCandidate: vi.fn(),
+    testAndCreateCandidate: testAndCreateCandidateMock,
   }),
 }))
 vi.mock('../../store/providers', () => ({ useProvidersStore: () => reactive(providersStoreStub) }))
@@ -258,6 +260,12 @@ beforeEach(() => {
     candidate: { management_status: CANDIDATE_STATUS_DISABLED },
     report: null,
     report_applied: true,
+  })
+  testAndCreateCandidateMock.mockReset()
+  testAndCreateCandidateMock.mockResolvedValue({
+    report: null,
+    created: true,
+    candidate: { management_status: CANDIDATE_STATUS_DISABLED },
   })
 })
 
@@ -522,6 +530,79 @@ describe('CandidateEditModal per-million-token video billing', () => {
     })
   })
 
+  it('never re-derives on the edit path, even with the modalities known and the list arriving late', async () => {
+    providersStore.list = []
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+      modalities: ['video'],
+    })
+    // Stored per-second on an ark provider: the derivation would say
+    // per-million tokens, and the editor must not second-guess the stored
+    // row — not when it opens, and not when the provider list lands.
+    await expectBillingMode('video')
+    providersStore.list = [...ALL_PROVIDERS]
+    await nextTick()
+    await nextTick()
+    expect(String(billingSelect().props('value'))).toBe('video')
+  })
+
+  it('refuses a programmatic per-million-token write off Ark', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(DASHSCOPE.id)
+    await expectBillingMode('video')
+    billingSelect().vm.$emit('update:value', 'video_token')
+    await settle()
+    expect(String(billingSelect().props('value'))).toBe('video')
+  })
+
+  it('still derives when the provider list arrives late and nothing was picked by hand', async () => {
+    providersStore.list = []
+    await mountModal({ modalities: ['video'] })
+    // Picked before the list loads, hands off the dropdown: the first
+    // derivation has nothing to go on.
+    await pickProvider(DASHSCOPE.id)
+    await expectBillingMode('token')
+    // The list lands — with no hand pick to protect, the derivation now
+    // knows the upstream and applies.
+    providersStore.list = [...ALL_PROVIDERS]
+    await vi.waitFor(() => expect(String(billingSelect().props('value'))).toBe('video'))
+  })
+
+  it('requires each of the two price boxes on its own', async () => {
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+    })
+    await pickBillingMode('video_token')
+    await vi.waitFor(() => expect(tierPriceControls()[0]!.props('value')).toBeNull())
+    // Only the cost box filled: still no save.
+    await tierPriceControls()[0]!.vm.$emit('update:value', 0.5)
+    expect(bodyText()).toContain(en.models.videoTierPriceMissing)
+    submit()
+    await settle()
+    expect(updateCandidateMock).not.toHaveBeenCalled()
+    // Only the price box filled: still no save.
+    await tierPriceControls()[0]!.vm.$emit('update:value', null)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 0.7)
+    expect(bodyText()).toContain(en.models.videoTierPriceMissing)
+    submit()
+    await settle()
+    expect(updateCandidateMock).not.toHaveBeenCalled()
+  })
+
+  it('attaches the resolution-picking help tip to the tier section title', async () => {
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+    })
+    const tips = wrapper!.findAllComponents(HelpLabel).map((label) => String(label.props('tip')))
+    expect(tips).toContain(en.models.videoTiersTip)
+  })
+
   it('does not re-derive over a hand-picked mode when the provider list arrives late', async () => {
     providersStore.list = []
     await mountModal({ modalities: ['video'] })
@@ -546,6 +627,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
       candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 40, sell_price: 70 },
       ]) }),
+      modalities: ['video'],
     })
     expect(tierPriceControls()).toHaveLength(2)
     await wrapper!.setProps({ show: false })
@@ -555,6 +637,19 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(0))
     expect(wrapper!.findAllComponents(NInputNumber)).toHaveLength(5)
     expect(String(billingSelect().props('value'))).toBe('token')
+    // The rows are gone, not merely hidden: the video table renders empty,
+    // and the image table — back under its own mode — shows its "needs a
+    // tier or a default price" state, which only an EMPTY declaration
+    // produces, with the default-price box reading null.
+    await pickProvider(ARK.id)
+    await pickBillingMode('video')
+    expect(tierPriceControls()).toHaveLength(0)
+    expect(tierSelects()).toHaveLength(0)
+    await pickBillingMode('image')
+    expect(bodyText()).toContain(en.models.imageTiersEmpty)
+    const imageControls = wrapper!.findAllComponents(NInputNumber)
+    expect(imageControls).toHaveLength(6)
+    expect(imageControls[5]!.props('value')).toBeNull()
   })
 
   it('opens an existing mapping on its stored mode', async () => {

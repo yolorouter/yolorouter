@@ -155,7 +155,7 @@ export default {
   billingModeVideoTokenDisabled: 'Volcengine Ark only: no other upstream reports a video\'s token usage',
   videoTiers: 'Video price tiers (per second)',
   videoTokenTiers: 'Video price tiers (per million tokens)',
-  videoTiersTip: 'Prices are picked by the output video\'s resolution; a resolution with no tier of its own is priced by the generic tier.',
+  videoTiersTip: 'Prices are picked by the output video\'s resolution: the first tier from the top that matches applies, and the generic tier matches every resolution.',
   videoTierAdd: 'Add tier',
   videoTierRemove: 'Remove tier',
   videoTierColTier: 'Tier',
