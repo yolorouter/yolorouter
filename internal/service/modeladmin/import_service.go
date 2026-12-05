@@ -457,16 +457,16 @@ func (s *ModelService) importProviderModelsOnce(provider *model.Provider, items 
 				// claim), and the auto-enable promise follows it: only a
 				// row whose primary price slots are filled may auto-enable
 				// on a pass. A row whose model serves image or video output
-				// never arms, whatever its billing mode: the promise would
-				// vouch for a mapping whose modality traffic is billed by a
-				// tier table the import table does not carry. A tier-billed
-				// mapping prices through its ladder; even a token-billed one
-				// on a non-tier upstream, or one whose model also serves
-				// text, prices its video (or image) requests through a table
-				// configured later — so the table is set and the row
-				// enabled by hand afterwards. The video tier
-				// table is always empty here, so a per-million-tokens row
-				// reads undeclared (its inert token slots say nothing about
+				// never arms, whatever its billing mode. For a tier-billed
+				// mapping the reason is direct: it prices through a tier table
+				// the import table does not carry, so enabling one would put an
+				// unpriced mapping into rotation. A token-billed row under such
+				// a model is held back by the same caution: the token slots do
+				// not price that model's image or video traffic (the gateway
+				// skips a token-billed mapping for video requests), so the table
+				// is configured and the row enabled by hand afterwards. The
+				// video tier table is always empty here, so a per-million-tokens
+				// row reads undeclared (its inert token slots say nothing about
 				// the ladder) while the other tier modes stay declared
 				// outright. Every row the batch enqueues is owed its probe
 				// either way — probing is how an unpriced row earns its
