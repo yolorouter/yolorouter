@@ -99,8 +99,8 @@ func (s *testStore) ChargeVideoTask(ctx context.Context, id string, micros int64
 	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, now)
 }
 
-func (s *testStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, seconds int) error {
-	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, seconds)
+func (s *testStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
+	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
 
 func (s *testStore) ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error) {
@@ -133,7 +133,7 @@ func videoToModel(t *rows.VideoTask) *model.VideoTask {
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
-		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens,
+		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
@@ -145,7 +145,7 @@ func videoFromModel(t *model.VideoTask) *rows.VideoTask {
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
-		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens,
+		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
@@ -180,5 +180,27 @@ func TestVideoRowShimCarriesUsageColumns(t *testing.T) {
 	plain := videoFromModel(videoToModel(&rows.VideoTask{ID: "vid_plain"}))
 	if plain.UsageMs != nil || plain.UsageTokens != nil {
 		t.Fatalf("unobserved usage must stay empty: %+v", plain)
+	}
+}
+
+// The pricing snapshot must survive the shim's row conversions in both
+// directions: settlement reads it back off the stored row, so a converter
+// that drops it would silently re-price every task as legacy.
+func TestVideoRowShimCarriesPricingSnapshot(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	store := testStoreFrom(db)
+	in := &rows.VideoTask{
+		ID: "vid_snap", APIKeyID: 1, Status: rows.VideoTaskPending,
+		PricingSnapshot: `{"billing_mode":"video_token","resolution":"720P","unit_price":70}`,
+	}
+	if err := store.CreateVideoTask(context.Background(), in); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	out, err := store.FindVideoTaskForOwner(context.Background(), 1, "vid_snap")
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if out.PricingSnapshot != in.PricingSnapshot {
+		t.Fatalf("the pricing snapshot must round-trip, got %q", out.PricingSnapshot)
 	}
 }

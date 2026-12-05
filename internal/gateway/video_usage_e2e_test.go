@@ -168,6 +168,75 @@ func assertRequestedSecondsStandIn(t *testing.T, rig *videoRig) {
 	}
 }
 
+// TestVideoTokenBillingSettlesEndToEnd drives the whole token-billed arc
+// over this package's test adapters (the gateway package cannot import
+// the production osswire wiring; the production adapters' snapshot
+// round-trip is pinned by the osswire package's own test) — submit prices
+// the snapshot onto the row, the completion's own duration and token
+// count both land, and the settlement reads the snapshot: the bill is the
+// reported token count at the submit-time price, and the request row
+// reads in the token unit with no duration on it even though the
+// completion carried one (the CSV's billing-unit decision keys on exactly
+// those columns; its rendering is pinned in the log service's own tests).
+// A row converter that drops the snapshot, or a projection that leaks
+// duration onto a token row, turns these assertions red.
+func TestVideoTokenBillingSettlesEndToEnd(t *testing.T) {
+	const wantSnapshot = `{"billing_mode":"video_token","resolution":"720P","unit_price":70}`
+	rig := newVideoArkRig(t, "doubao-seedance-2-5-260128")
+	// One tier row priced 70 — its meaning flips with the billing mode, so
+	// the same table prices per million tokens once the mode is switched.
+	rig.priceVideo(t, 70, nil)
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+		Update("billing_mode", BillingModeVideoToken).Error; err != nil {
+		t.Fatalf("seed token billing: %v", err)
+	}
+	// The completion carries both facts a token-priced task can report: the
+	// vendor's duration echo (5 on a 5-second ask) and the billing count.
+	rig.upstream.arkTasks["ark-task-1"] = []string{
+		`{"id":"ark-task-1","status":"running"}`,
+		`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"},"duration":5,"usage":{"completion_tokens":108000,"total_tokens":108000}}`,
+	}
+
+	task := submitUntilCompleted(t, rig, `{"model":"video-model","prompt":"p","seconds":5}`)
+	// The submit-side bound is the token estimate's upper bound: the
+	// widest 720P cell at 24 frames, priced and margined.
+	if task.EstimatedMicros != 8_368_360 {
+		t.Fatalf("the token reservation = %d, want 8368360", task.EstimatedMicros)
+	}
+	if task.PricingSnapshot != wantSnapshot {
+		t.Fatalf("the row must carry the submit-time snapshot, got %q", task.PricingSnapshot)
+	}
+	// The bill is the reported count at the snapshot price, not the
+	// reservation and not the echoed duration.
+	if !task.Billed || task.BilledMicros != 7_560_000 {
+		t.Fatalf("the token bill must be 7560000, got billed=%v micros=%d", task.Billed, task.BilledMicros)
+	}
+	if task.UsageTokens == nil || *task.UsageTokens != 108000 {
+		t.Fatalf("the row must keep the reported token count, got %v", task.UsageTokens)
+	}
+	// The observed duration stays on the task row for the record.
+	if task.UsageSeconds != 5 || task.UsageMs == nil || *task.UsageMs != 5000 {
+		t.Fatalf("the echoed duration must land on the task row, got %d/%v", task.UsageSeconds, task.UsageMs)
+	}
+	if spent := rig.keySpent(t); spent != 7_560_000 {
+		t.Fatalf("the key must be charged the token bill once, spent=%d", spent)
+	}
+
+	// The request row reads in the token unit: the count and the snapshot
+	// land, the duration does not — not even one the completion carried.
+	log := videoRequestLog(t, rig)
+	if log.OutputTokens != 108000 || log.UsageSeconds != 0 || log.UsageMS != nil {
+		t.Fatalf("the request row must read in tokens: output=%d seconds=%d ms=%v",
+			log.OutputTokens, log.UsageSeconds, log.UsageMS)
+	}
+	if !log.CostKnown || log.CostMicros != 7_560_000 {
+		t.Fatalf("the request row must carry the known cost, got %d known=%v", log.CostMicros, log.CostKnown)
+	}
+	if log.VideoPricingSnapshot != wantSnapshot {
+		t.Fatalf("the request row must carry the submit-time snapshot, got %q", log.VideoPricingSnapshot)
+	}
+}
+
 func TestArkTokenUsageReachesTheTaskRow(t *testing.T) {
 	rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
 	// The vendor's duration figure is 4 on a 5-second ask, and the token

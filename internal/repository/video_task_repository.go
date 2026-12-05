@@ -225,19 +225,31 @@ func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, now time.Time) (b
 }
 
 // UpdateRequestLogVideoSettlement back-fills the request_logs row a video
-// submit wrote with the settlement digest — the cost the charge decided
-// and the seconds the job actually delivered — minutes or days after the
-// request itself ended. The projection that puts video bills into the
-// same analytics every per-request bill already feeds, in the one
-// billing unit (per second) the row then reads in. A miss (no row, or a
-// task created before the linking column existed, whose request_id is
-// empty) is not an error: the charge itself already landed, and the
-// projection is best-effort by design.
-func UpdateRequestLogVideoSettlement(db *gorm.DB, requestID string, micros int64, seconds int) error {
+// submit wrote with the settlement digest — the cost the charge decided,
+// the usage in the billing unit the row settled in, and the pricing
+// snapshot that decided it — minutes or days after the request itself
+// ended. The projection that puts video bills into the same analytics
+// every per-request bill already feeds, one billing unit per row: a
+// per-second bill carries its seconds and the exact milliseconds the
+// money was computed from, a per-million-tokens bill carries its output
+// token count and no duration at all. cost_known rides with the cost, so
+// a settlement that observed no usable usage (or found no price to read)
+// records cost_micros=0 with cost_known=false rather than reading as a
+// known free bill. A miss (no row, or a task created before the linking
+// column existed, whose request_id is empty) is not an error: the charge
+// itself already landed, and the projection is best-effort by design.
+func UpdateRequestLogVideoSettlement(db *gorm.DB, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
 	if requestID == "" {
 		return nil
 	}
 	return db.Model(&model.RequestLog{}).
 		Where("request_id = ?", requestID).
-		Updates(map[string]any{"cost_micros": micros, "cost_known": true, "usage_seconds": seconds}).Error
+		Updates(map[string]any{
+			"cost_micros":            micros,
+			"cost_known":             costKnown,
+			"usage_seconds":          seconds,
+			"usage_ms":               usageMs,
+			"output_tokens":          outputTokens,
+			"video_pricing_snapshot": snapshot,
+		}).Error
 }

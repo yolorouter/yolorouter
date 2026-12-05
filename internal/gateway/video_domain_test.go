@@ -119,8 +119,8 @@ func (s *testVideoStore) ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, 
 func (s *testVideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, now time.Time) (bool, error) {
 	return s.inner.ChargeVideoTask(ctx, id, micros, now)
 }
-func (s *testVideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, seconds int) error {
-	return s.inner.UpdateRequestLogVideoSettlement(ctx, requestID, micros, seconds)
+func (s *testVideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
+	return s.inner.UpdateRequestLogVideoSettlement(ctx, requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
 func (s *testVideoStore) ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error) {
 	return s.inner.ExpireStaleVideoTasks(ctx, now)

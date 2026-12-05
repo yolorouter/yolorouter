@@ -179,7 +179,12 @@ type VideoTask struct {
 	// completion: the delivered length at the precision the upstream
 	// reported (NULL when it never reported one) and the token count a
 	// token-priced job consumed.
-	UsageMs             *int64
+	UsageMs *int64
+	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON
+	// the submit priced the task with. Empty on unpriced rows and rows
+	// created before the column — and empty reads as the legacy
+	// "seconds × stored rate" settlement, never as a zero unit price.
+	PricingSnapshot     string
 	UsageTokens         *int64
 	EstimatedMicros     int64
 	Billed              bool

@@ -96,8 +96,21 @@ type RequestLogListItem struct {
 	CostKnown      bool     `json:"cost_known"`
 	// UsageSeconds is the video settlement digest's usage half — the
 	// delivered seconds a completed video job ran (see the model column).
-	// 0 on every non-video row.
+	// 0 on every non-video row and on video rows billed per million
+	// tokens, which carry no duration.
 	UsageSeconds int `json:"usage_seconds"`
+	// UsageMS is the millisecond-precision form of that same observation —
+	// the exact duration a per-second row's money was computed from (see
+	// the model column). NULL on rows that never observed a duration:
+	// per-million-tokens rows, jobs whose upstream stayed silent, and
+	// pre-column rows.
+	UsageMS *int64 `json:"usage_ms"`
+	// VideoPricingSnapshot is what a video settlement priced by — the
+	// billing mode, the resolution tier, and the unit price — as the
+	// stored JSON, empty on every row not billed as a video or settled
+	// before the snapshot existed. Passed through raw: the frontend
+	// renders it parsed, and the empty spelling renders as no snapshot.
+	VideoPricingSnapshot string `json:"video_pricing_snapshot"`
 	// UsageCharacters is the speech settlement's usage half — the counted
 	// characters of a speech request in the settling candidate's own
 	// billing meter. 0 on every non-audio row.
@@ -164,8 +177,12 @@ type RequestLogDetail struct {
 	CacheReadTokens  int    `json:"cache_read_tokens"`
 	CostMicros       int64  `json:"cost_micros"`
 	CostKnown        bool   `json:"cost_known"`
-	// UsageSeconds — same digest as the list rows (video delivered seconds).
-	UsageSeconds int `json:"usage_seconds"`
+	// UsageSeconds — same digest as the list rows (video delivered
+	// seconds), with its millisecond-precision form and the pricing
+	// snapshot the settlement billed by alongside it.
+	UsageSeconds         int    `json:"usage_seconds"`
+	UsageMS              *int64 `json:"usage_ms"`
+	VideoPricingSnapshot string `json:"video_pricing_snapshot"`
 	// UsageCharacters — same digest as the list rows (speech counted
 	// characters), with the meter the count was taken in.
 	UsageCharacters int    `json:"usage_characters"`
@@ -365,35 +382,37 @@ func (s *RequestLogService) toListItems(rows []model.RequestLog) ([]RequestLogLi
 		keySwitches, failovers, finalModel := deriveAttemptBreakdown(r.AttemptsDetail, r.ProviderID)
 		imageCount, imageUnitPrice := imageUsageDigest(r.ImagePricingSnapshot)
 		items = append(items, RequestLogListItem{
-			RequestID:          r.RequestID,
-			APIKeyID:           r.APIKeyID,
-			Username:           ownerUsernameFor(r.APIKeyID, r.UserID, userNames),
-			ModelName:          r.ModelName,
-			RequestPath:        r.RequestPath,
-			Source:             r.Source,
-			ParentRequestID:    r.ParentRequestID,
-			ProviderID:         r.ProviderID,
-			ProviderName:       lookupName(r.ProviderID, providerNames),
-			IsStream:           r.IsStream,
-			StatusCode:         r.StatusCode,
-			StatusClass:        DeriveStatusClass(r.StatusCode, r.FailReason),
-			InputTokens:        r.InputTokens,
-			OutputTokens:       r.OutputTokens,
-			CacheWriteTokens:   r.CacheWriteTokens,
-			CacheReadTokens:    r.CacheReadTokens,
-			ImageCount:         imageCount,
-			ImageUnitPrice:     imageUnitPrice,
-			UsageSeconds:       r.UsageSeconds,
-			UsageCharacters:    r.UsageCharacters,
-			CostMicros:         r.CostMicros,
-			CostKnown:          r.CostKnown,
-			FailReason:         r.FailReason,
-			Attempts:           r.Attempts,
-			KeySwitches:        keySwitches,
-			Failovers:          failovers,
-			FinalProviderModel: finalModel,
-			DurationMs:         r.DurationMs,
-			CreatedAt:          r.CreatedAt,
+			RequestID:            r.RequestID,
+			APIKeyID:             r.APIKeyID,
+			Username:             ownerUsernameFor(r.APIKeyID, r.UserID, userNames),
+			ModelName:            r.ModelName,
+			RequestPath:          r.RequestPath,
+			Source:               r.Source,
+			ParentRequestID:      r.ParentRequestID,
+			ProviderID:           r.ProviderID,
+			ProviderName:         lookupName(r.ProviderID, providerNames),
+			IsStream:             r.IsStream,
+			StatusCode:           r.StatusCode,
+			StatusClass:          DeriveStatusClass(r.StatusCode, r.FailReason),
+			InputTokens:          r.InputTokens,
+			OutputTokens:         r.OutputTokens,
+			CacheWriteTokens:     r.CacheWriteTokens,
+			CacheReadTokens:      r.CacheReadTokens,
+			ImageCount:           imageCount,
+			ImageUnitPrice:       imageUnitPrice,
+			UsageSeconds:         r.UsageSeconds,
+			UsageMS:              r.UsageMS,
+			VideoPricingSnapshot: r.VideoPricingSnapshot,
+			UsageCharacters:      r.UsageCharacters,
+			CostMicros:           r.CostMicros,
+			CostKnown:            r.CostKnown,
+			FailReason:           r.FailReason,
+			Attempts:             r.Attempts,
+			KeySwitches:          keySwitches,
+			Failovers:            failovers,
+			FinalProviderModel:   finalModel,
+			DurationMs:           r.DurationMs,
+			CreatedAt:            r.CreatedAt,
 		})
 	}
 	return items, nil
@@ -514,6 +533,8 @@ func (s *RequestLogService) GetRequestLogDetail(requestID string) (*RequestLogDe
 		CostMicros:             row.CostMicros,
 		CostKnown:              row.CostKnown,
 		UsageSeconds:           row.UsageSeconds,
+		UsageMS:                row.UsageMS,
+		VideoPricingSnapshot:   row.VideoPricingSnapshot,
 		UsageCharacters:        row.UsageCharacters,
 		UsageMeter:             audioUsageMeter(row.AudioPricingSnapshot),
 		SettledInputPrice:      row.SettledInputPrice,
@@ -715,8 +736,10 @@ func derefString(v *string) string {
 // row: a token row emits billing_unit=token with empty digest columns; a
 // per-image row emits billing_unit=image, its delivered count, and the price
 // one image cost (the price guard is belt and braces for hand-edited data —
-// the DTO guarantees count>0 implies price); a settled video row emits
-// billing_unit=video with its delivered seconds in usage_seconds. The image
+// the DTO guarantees count>0 implies price); a per-second-settled video row
+// emits billing_unit=video with its delivered seconds in usage_seconds, and
+// a video row billed per million tokens — no duration to write — reads in
+// the token branch, its count riding the output_tokens column. The image
 // arm leads in both renderers — a row settles in one unit, so the order is
 // unobservable today and stays aligned between here and the UI cell.
 func csvUsageCells(it RequestLogListItem) []string {

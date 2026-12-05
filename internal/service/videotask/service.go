@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -62,7 +63,12 @@ type Store interface {
 	SaveVideoTaskPollResult(ctx context.Context, id string, result map[string]any, now time.Time) (bool, error)
 	ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, id string, prev, next time.Time) (bool, error)
 	ChargeVideoTask(ctx context.Context, id string, micros int64, now time.Time) (bool, error)
-	UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, seconds int) error
+	// UpdateRequestLogVideoSettlement projects the settlement digest onto
+	// the request row the submit wrote: the cost and whether it is known,
+	// the usage in the billing unit the row settled in (seconds and
+	// milliseconds for a per-second bill, the output token count for a
+	// per-million-tokens one), and the pricing snapshot that decided it.
+	UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error
 	ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error)
 	ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error)
 	SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error)
@@ -137,52 +143,147 @@ func (e *BudgetExceededError) Error() string {
 	return fmt.Sprintf("video budget exceeded: limit %d, spent %d, in-flight %d, this task %d", e.Limit, e.Spent, e.InFlight, e.Ask)
 }
 
-// unitMicros resolves one candidate's per-second sell price for a size, in
-// micros — the single pricing hunk both the create-time snapshot and the
-// door's precheck read, so the two can never disagree on the math.
-// Unpriced returns ok=false: a candidate with no table for this resolution
-// bills nothing and reserves nothing, the same "unpriced is not free, it is
-// unknown" reading the image settlement takes.
-func unitMicros(cand *rows.ModelCandidate, size string) (int64, bool) {
-	if rows.NormalizeBillingMode(cand.BillingMode) != rows.BillingModeVideo {
-		return 0, false
+// pricingSnapshot is the price a task was priced with when it was
+// submitted: the candidate's billing mode, the resolution tier the size
+// folded to, and the tier's sell price in that mode's unit (yuan per
+// second, or yuan per million tokens). The row stores the JSON spelling;
+// settlement reads only this, so a later price edit can never re-price a
+// task already in flight.
+type pricingSnapshot struct {
+	BillingMode string  `json:"billing_mode"`
+	Resolution  string  `json:"resolution"`
+	UnitPrice   float64 `json:"unit_price"`
+}
+
+// pricingFor reads one candidate's {billing mode, resolution tier, unit
+// sell price} for one size — the pricing hunk the create-time snapshot is
+// serialized from. Only the two video modes price here: a candidate that
+// bills some other quantity would settle the request on numbers that mean
+// something else, so it reads as unpriced. Unpriced (ok=false) also covers
+// a size that folds to no tier and a table with no row for the resolution —
+// the row then carries an empty snapshot, reserves nothing, and its
+// eventual cost is unknown, the same "unpriced is not free" reading the
+// image settlement takes.
+func pricingFor(cand *rows.ModelCandidate, size string) (pricingSnapshot, bool) {
+	mode := rows.NormalizeBillingMode(cand.BillingMode)
+	if mode != rows.BillingModeVideo && mode != rows.BillingModeVideoToken {
+		return pricingSnapshot{}, false
 	}
 	resolution, ok := videos.TierForSize(size)
 	if !ok {
-		return 0, false
+		return pricingSnapshot{}, false
 	}
 	price, ok := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(resolution)
-	if !ok || price < 0 {
-		return 0, false
+	if !ok || price < 0 || math.IsNaN(price) {
+		return pricingSnapshot{}, false
 	}
-	return int64(math.Round(price * microsPerYuan)), true
+	return pricingSnapshot{BillingMode: mode, Resolution: resolution, UnitPrice: price}, true
 }
 
-// priceMicros resolves what one accepted task costs at submit time: the
-// routed candidate's own per-second tier price (unitMicros) multiplied by
-// the seconds the caller asked for.
-func (s *Service) priceMicros(ctx context.Context, task *rows.VideoTask) (int64, bool, error) {
+// unitMicros resolves one candidate's per-second sell price for a size, in
+// micros — the pricing hunk the door's precheck holds candidates against.
+// It reads the same table through pricingFor the create-time snapshot is
+// serialized from, so the two can never disagree on which tier a size
+// prices at. Unpriced returns ok=false: a candidate with no table for this
+// resolution bills nothing and reserves nothing.
+func unitMicros(cand *rows.ModelCandidate, size string) (int64, bool) {
+	snap, ok := pricingFor(cand, size)
+	if !ok || snap.BillingMode != rows.BillingModeVideo {
+		return 0, false
+	}
+	return int64(math.Round(snap.UnitPrice * microsPerYuan)), true
+}
+
+// tierMaxPixels is the largest total pixel count each resolution tier's
+// documented aspect cells reach — the widest cell of the tier's table
+// (21:9 or 4:3, whichever that tier tops out at). The token estimate runs
+// on the ceiling so the reservation bounds every aspect a submit in this
+// tier can render, not just the commonest one.
+var tierMaxPixels = map[string]int{
+	videos.Tier480P:  992 * 432,   // 428,544 — the 21:9 cell
+	videos.Tier720P:  1112 * 834,  // 927,408 — the 4:3 cell
+	videos.Tier1080P: 2206 * 946,  // 2,086,876 — the 21:9 cell
+	videos.Tier4K:    3326 * 2494, // 8,295,044 — the 4:3 cell
+}
+
+// tokenBillingFrameRate is the frame rate the vendors' token-estimate
+// formula multiplies duration by: every frame of the rendered clip is one
+// width-by-height sample, and 24 frames a second is the rate the formula
+// documents.
+const tokenBillingFrameRate = 24
+
+// tokenReserveMargin is the tenth again the reservation adds on top of the
+// token estimate: the estimate runs at the tier's widest pixel cell, and a
+// clip the upstream renders near that ceiling can still land the vendor's
+// own count slightly above the formula's, so the reservation carries
+// headroom. An actual spend past the reservation is billed as observed,
+// never clipped to it.
+const tokenReserveMargin = 1.1
+
+// reserveMicros is a task's submit-time upper bound, in the mode its
+// snapshot names: per-second rows reserve exactly seconds × unit (that
+// bill is computable at submit to the micro), and token rows reserve the
+// vendors' own token-estimate formula — floor(pixels × seconds × frames ÷
+// 1024) at the tier's pixel ceiling — priced and margined.
+func reserveMicros(snap pricingSnapshot, seconds int) int64 {
+	if seconds <= 0 {
+		return 0
+	}
+	switch snap.BillingMode {
+	case rows.BillingModeVideo:
+		return int64(math.Round(snap.UnitPrice*microsPerYuan)) * int64(seconds)
+	case rows.BillingModeVideoToken:
+		pixels, ok := tierMaxPixels[snap.Resolution]
+		if !ok {
+			return 0
+		}
+		// The product is computed in 64-bit integers before the conversion —
+		// a 32-bit int would overflow the wide tiers — and dividing by 1024
+		// is exact in binary floating point, so the floor never wobbles on
+		// rounding.
+		tokens := math.Floor(float64(int64(pixels)*int64(seconds)*tokenBillingFrameRate) / 1024)
+		return int64(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
+	}
+	return 0
+}
+
+// marshalPricingSnapshot writes the snapshot's stored spelling; the field
+// order it emits is the one the raw JSON column keeps.
+func marshalPricingSnapshot(snap pricingSnapshot) (string, error) {
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// priceSnapshot resolves what one accepted task bills by: the routed
+// candidate's own mode and tier table, read at the resolution tier the
+// size folds to. Unpriced returns ok=false and the row then carries an
+// empty snapshot: it reserves nothing and settles as cost-unknown, never
+// as a known free bill.
+func (s *Service) priceSnapshot(ctx context.Context, task *rows.VideoTask) (pricingSnapshot, bool, error) {
 	cand, err := s.store.FindModelCandidateByID(ctx, task.CandidateID)
 	if err != nil {
 		if errors.Is(err, rows.ErrNotFound) {
 			// The candidate row vanished between routing and this create —
 			// deleted mid-flight, or a fixture with no pricing surface.
 			// Read as unpriced rather than failed: the task still exists,
-			// it simply bills nothing, which is the lenient direction the
-			// image settlement takes for a table it cannot resolve.
-			return 0, false, nil
+			// it simply prices nothing.
+			return pricingSnapshot{}, false, nil
 		}
-		return 0, false, err
+		return pricingSnapshot{}, false, err
 	}
-	unit, priced := unitMicros(cand, task.Size)
-	return unit, priced, nil
+	snap, ok := pricingFor(cand, task.Size)
+	return snap, ok, nil
 }
 
-// Create records one accepted task: priced at the submit-time tier (the
-// snapshot every later settlement charges against), budget-checked
-// against the key's limit with every unfinished task's reservation
-// counted, pending, and on the clock. ID and horizon are filled here when
-// empty so a caller cannot mint its own.
+// Create records one accepted task: priced from the routed candidate's own
+// table at submit time — the pricing snapshot serialized onto the row,
+// which every later settlement charges against — budget-checked against
+// the key's limit with every unfinished task's reservation counted,
+// pending, and on the clock. ID and horizon are filled here when empty so
+// a caller cannot mint its own.
 func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Time) error {
 	if task.ID == "" {
 		task.ID = NewTaskID()
@@ -196,10 +297,15 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 	}
 	task.UpstreamSubmittedAt = now
 
-	if unit, priced, err := s.priceMicros(ctx, task); err != nil {
+	if snap, priced, err := s.priceSnapshot(ctx, task); err != nil {
 		return err
 	} else if priced {
-		ask := unit * int64(task.Seconds)
+		raw, err := marshalPricingSnapshot(snap)
+		if err != nil {
+			return err
+		}
+		task.PricingSnapshot = raw
+		ask := reserveMicros(snap, task.Seconds)
 		task.EstimatedMicros = ask
 		if err := s.checkBudget(ctx, task.APIKeyID, ask); err != nil {
 			return err
@@ -267,11 +373,12 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 	return s.checkBudget(ctx, apiKeyID, minAsk)
 }
 
-// checkBudget is the submit-time upper bound: what the key has spent,
-// plus what its unfinished tasks have reserved, plus what this task will
-// cost, against the limit. Exact because a video's seconds and tier price
-// are both known at submit — the one billing shape that can promise its
-// bound. Unpriced tasks skip the gate: there is no number to hold.
+// checkBudget is the submit-time bound: what the key has spent, plus what
+// its unfinished tasks have reserved, plus this task's own reservation,
+// against the limit. The ask is exact for a per-second task and the token
+// estimate's upper bound for a per-million-tokens one — the ceiling the
+// eventual bill is promised not to pass by much, never a floor. Unpriced
+// tasks skip the gate: there is no number to hold.
 func (s *Service) checkBudget(ctx context.Context, apiKeyID uint, ask int64) error {
 	key, err := s.store.FindAPIKeyByID(ctx, apiKeyID)
 	if err != nil {
@@ -408,20 +515,28 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 	}
 }
 
-// settle charges a freshly completed task exactly once, from the
-// submit-time snapshot: the unit price is the estimated bound divided by
-// the seconds asked (exact by construction — the bound was built as
-// seconds × unit), and the bill is the seconds actually observed times
-// that unit. A crash between the observation and this call loses nothing:
-// the next poll of a completed task is a no-op read, and the billed
-// compare-and-set in the store is what makes the once-only.
+// videoBill is what one completed task settles into: the charge, and the
+// usage projection that lands beside it on the request row. The snapshot
+// that decided the bill rides on the task row itself; settle passes it
+// through separately.
+type videoBill struct {
+	costMicros   int64
+	costKnown    bool
+	usageSeconds int
+	usageMs      *int64
+	outputTokens int
+}
+
+// settle charges a freshly completed task exactly once, from the pricing
+// snapshot its submit stored on the row. A crash between the observation
+// and this call loses nothing: the next poll of a completed task is a
+// no-op read, and the billed compare-and-set in the store is what makes
+// the once-only. A settlement that finds no usable price or no usable
+// usage still claims the row (billed, zero micros) — the request row is
+// what records that the cost was unknown, not a known free bill.
 func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Time) {
-	micros := int64(0)
-	if task.EstimatedMicros > 0 && task.Seconds > 0 {
-		unit := task.EstimatedMicros / int64(task.Seconds)
-		micros = int64(task.UsageSeconds) * unit
-	}
-	applied, err := s.store.ChargeVideoTask(ctx, task.ID, micros, now)
+	bill := settleBill(task)
+	applied, err := s.store.ChargeVideoTask(ctx, task.ID, bill.costMicros, now)
 	if err != nil {
 		// A settlement failure is logged by nobody on purpose: the row is
 		// still unbilled, and the next poll's completion re-runs this —
@@ -433,15 +548,182 @@ func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Tim
 		return
 	}
 	task.Billed = true
-	task.BilledMicros = micros
+	task.BilledMicros = bill.costMicros
 	// The charge decided; project the settlement digest — cost plus the
-	// delivered seconds — onto the request row the submit wrote, so video
-	// bills reach the analytics per-request bills already feed and the
-	// usage column reads in the billing unit the row settled in. Best-
-	// effort on purpose: the projection failing must never roll back or
-	// re-run the charge itself, and the next completion observation does
-	// not come — billed rows are settled for good.
-	_ = s.store.UpdateRequestLogVideoSettlement(ctx, task.RequestID, micros, task.UsageSeconds)
+	// usage figures in the billing unit the row settled in, and the
+	// snapshot that decided it — onto the request row the submit wrote, so
+	// video bills reach the analytics per-request bills already feed.
+	// Best-effort on purpose: the projection failing must never roll back
+	// or re-run the charge itself, and the next completion observation
+	// does not come — billed rows are settled for good.
+	_ = s.store.UpdateRequestLogVideoSettlement(ctx, task.RequestID,
+		bill.costMicros, bill.costKnown, bill.usageSeconds, bill.usageMs, bill.outputTokens, task.PricingSnapshot)
+}
+
+// settleBill prices one completed task by the pricing snapshot its submit
+// stored. The snapshot is the judge — not the millisecond column: a row
+// created before the snapshot column existed still carries a priced
+// estimate, and its completion (whenever it lands) writes the observed
+// duration into the new column. Keying the legacy formula on an empty
+// millisecond column would re-price those rows from a zero unit price and
+// book a delivered clip at nothing. A row that names a billing mode but
+// carries no usable price — a hand-edited row can hold a missing or
+// negative one — prices nothing and reads as cost unknown, never as a
+// known zero or a negative credit; a per-million-tokens row in that state
+// writes no usage figures at all, its own shape's rule.
+func settleBill(task *rows.VideoTask) videoBill {
+	mode, unitPrice, priceUsable := pricedSnapshot(task.PricingSnapshot)
+	switch {
+	case mode == rows.BillingModeVideoToken && priceUsable:
+		return tokenBill(task, unitPrice)
+	case mode == rows.BillingModeVideoToken:
+		return videoBill{}
+	case mode == rows.BillingModeVideo && priceUsable:
+		return perSecondBill(task, unitPrice)
+	case mode == rows.BillingModeVideo:
+		return unknownBill(task)
+	default:
+		return legacyBill(task)
+	}
+}
+
+// pricedSnapshot reads the pricing snapshot a submit stored on the row.
+// An empty mode — an empty field, one that does not parse, or a mode this
+// settlement does not read — is the legacy reading: the row predates the
+// snapshot or was never priced, and bills the way rows always did. A mode
+// with no usable price beside it (absent, negative — only hand-edited
+// rows can carry either, the writer guards its own) is reported with
+// priceUsable=false so the caller reads the cost as unknown instead of
+// billing a number that means nothing.
+func pricedSnapshot(raw string) (mode string, unitPrice float64, priceUsable bool) {
+	if raw == "" {
+		return "", 0, false
+	}
+	var snap struct {
+		BillingMode string   `json:"billing_mode"`
+		UnitPrice   *float64 `json:"unit_price"`
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return "", 0, false
+	}
+	switch snap.BillingMode {
+	case rows.BillingModeVideo, rows.BillingModeVideoToken:
+	default:
+		return "", 0, false
+	}
+	if snap.UnitPrice == nil || *snap.UnitPrice < 0 || math.IsNaN(*snap.UnitPrice) {
+		return snap.BillingMode, 0, false
+	}
+	return snap.BillingMode, *snap.UnitPrice, true
+}
+
+// unknownBill is the nothing-to-bill-on reading: the observed usage still
+// lands on the request row, the charge stays zero, and the cost is
+// unknown — never a known free bill.
+func unknownBill(task *rows.VideoTask) videoBill {
+	return videoBill{usageSeconds: task.UsageSeconds, usageMs: task.UsageMs}
+}
+
+// billableDurationMs is the duration a per-second bill prices on: the
+// millisecond observation when the upstream reported one, otherwise the
+// whole-second column raised to milliseconds — the same input the legacy
+// formula reads, so a row the millisecond column missed can never
+// undercharge. Zero means neither column saw a duration.
+func billableDurationMs(task *rows.VideoTask) int64 {
+	if task.UsageMs != nil && *task.UsageMs > 0 {
+		return *task.UsageMs
+	}
+	if task.UsageSeconds > 0 {
+		return int64(task.UsageSeconds) * 1000
+	}
+	return 0
+}
+
+// perSecondBill prices a snapshot-priced per-second row at the millisecond
+// observation: the unit is the snapshot's own per-second price in micros,
+// and the bill is that unit pro-rated over the observed milliseconds,
+// rounded once at the end. The whole-second column is the projection the
+// statistics and the CSV read, rounded from the same duration the money
+// was computed from; the request row's millisecond figure is that same
+// value, so the row always documents the exact basis of its own bill.
+// No duration anywhere means the delivered length is unknown: the cost
+// stays unknown, not a known zero.
+// microUnit converts a snapshot's unit price into integer micros. A price
+// so large the conversion itself overflows does not wrap into a usable
+// unit — an int64 conversion of an out-of-range float is undefined, and on
+// this platform produces the most negative value, so a negative unit marks
+// the overflow: such a price bills nothing and reads as cost unknown,
+// never a negative that would credit the key's spend.
+func microUnit(unitPrice float64) (unit int64, ok bool) {
+	unit = int64(math.Round(unitPrice * microsPerYuan))
+	return unit, unit >= 0
+}
+
+func perSecondBill(task *rows.VideoTask, unitPrice float64) videoBill {
+	ms := billableDurationMs(task)
+	if ms <= 0 {
+		return unknownBill(task)
+	}
+	unit, ok := microUnit(unitPrice)
+	if !ok {
+		return unknownBill(task)
+	}
+	seconds := int(math.Round(float64(ms) / 1000))
+	return videoBill{
+		costMicros:   int64(math.Round(float64(unit) * float64(ms) / 1000)),
+		costKnown:    true,
+		usageSeconds: seconds,
+		usageMs:      &ms,
+	}
+}
+
+// tokenBill prices a per-million-tokens row from the token count the
+// completion reported. The unit price converts to integer micros first,
+// and the product divides by a million with the half going up, so a
+// product landing exactly on a half-micro bills the micro above it
+// instead of drifting a float below the point; the product is bounded
+// before it multiplies so a huge-but-representable unit price cannot
+// overflow the counter. A completion that never stated a usable count
+// (missing, zero, negative — the wire layer's own gate) has no number to
+// bill: the charge stays zero and the cost unknown — and the row, its
+// shape's rule, writes no usage figures at all, observed duration
+// included.
+func tokenBill(task *rows.VideoTask, unitPrice float64) videoBill {
+	if task.UsageTokens == nil || *task.UsageTokens <= 0 {
+		return videoBill{}
+	}
+	unit, ok := microUnit(unitPrice)
+	if !ok {
+		return videoBill{}
+	}
+	tokens := *task.UsageTokens
+	if unit > 0 && tokens > (math.MaxInt64-microsPerYuan/2)/unit {
+		// No representable bill exists at this price; reading the cost as
+		// unknown is the honest degradation, not a zero or a wrapped one.
+		return videoBill{}
+	}
+	return videoBill{
+		costMicros:   (tokens*unit + microsPerYuan/2) / microsPerYuan,
+		costKnown:    true,
+		outputTokens: int(tokens),
+	}
+}
+
+// legacyBill is the pre-snapshot formula, to the micro: the observed whole
+// seconds at the rate the submit-time estimate implies (estimate ÷ seconds
+// asked). A row whose submit resolved no price reserves nothing, so the
+// formula has no rate to read — that is the unpriced row. And a row the
+// estimate did price still bills nothing when no duration was observed:
+// without a length there is nothing to bill on, and the cost reads
+// unknown — the same honesty a snapshot-priced row gets — rather than a
+// known zero booked against a delivered clip.
+func legacyBill(task *rows.VideoTask) videoBill {
+	bill := videoBill{usageSeconds: task.UsageSeconds, usageMs: task.UsageMs}
+	if task.EstimatedMicros > 0 && task.Seconds > 0 {
+		bill.costMicros = int64(task.UsageSeconds) * (task.EstimatedMicros / int64(task.Seconds))
+		bill.costKnown = bill.costMicros > 0
+	}
+	return bill
 }
 
 // terminalUpdate is the service-side spelling of a terminal transition's

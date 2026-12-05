@@ -428,6 +428,132 @@ func TestListRowsCarryUsageDigest(t *testing.T) {
 	}
 }
 
+// TestVideoTokenRowUsage: a video row billed per million tokens reads in
+// the token unit — output_tokens carries the completion's count, the
+// duration columns stay empty — while a per-second row carries both
+// duration forms; the list DTO and the detail expose the millisecond
+// column and the pricing snapshot on either kind of row.
+func TestVideoTokenRowUsage(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	svc := NewRequestLogService(db, "")
+	now := time.Now().UTC()
+
+	tokenRow := model.RequestLog{RequestID: "req-video-token", ModelName: "doubao-seedance-2-5", StatusCode: 200,
+		Attempts: 1, CreatedAt: now, CostMicros: 7_560_000, CostKnown: true, OutputTokens: 108000,
+		VideoPricingSnapshot: `{"billing_mode":"video_token","resolution":"720P","unit_price":70}`}
+	if err := repository.CreateRequestLog(db, &tokenRow); err != nil {
+		t.Fatalf("seed token video row: %v", err)
+	}
+	ms := int64(5500)
+	secondRow := model.RequestLog{RequestID: "req-video-seconds", ModelName: "wan3.0-video", StatusCode: 200,
+		Attempts: 1, CreatedAt: now, CostMicros: 6_600_000, CostKnown: true, UsageSeconds: 6, UsageMS: &ms,
+		VideoPricingSnapshot: `{"billing_mode":"video","resolution":"720P","unit_price":1.2}`}
+	if err := repository.CreateRequestLog(db, &secondRow); err != nil {
+		t.Fatalf("seed per-second video row: %v", err)
+	}
+
+	items, _, err := svc.ListRequestLogs(&repository.RequestLogFilter{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("ListRequestLogs: %v", err)
+	}
+	byID := map[string]RequestLogListItem{}
+	for _, it := range items {
+		byID[it.RequestID] = it
+	}
+	token := byID["req-video-token"]
+	if token.UsageSeconds != 0 || token.OutputTokens != 108000 {
+		t.Fatalf("the token row must read in tokens: seconds=%d output=%d", token.UsageSeconds, token.OutputTokens)
+	}
+	if token.UsageMS != nil {
+		t.Fatalf("the token row must carry no duration, got %v", token.UsageMS)
+	}
+	if token.VideoPricingSnapshot != tokenRow.VideoPricingSnapshot {
+		t.Fatalf("the token row snapshot = %q, want %q", token.VideoPricingSnapshot, tokenRow.VideoPricingSnapshot)
+	}
+	seconds := byID["req-video-seconds"]
+	if seconds.UsageSeconds != 6 || seconds.UsageMS == nil || *seconds.UsageMS != 5500 {
+		t.Fatalf("the per-second row must carry both duration forms, got %d/%v", seconds.UsageSeconds, seconds.UsageMS)
+	}
+	if seconds.VideoPricingSnapshot != secondRow.VideoPricingSnapshot {
+		t.Fatalf("the per-second row snapshot = %q, want %q", seconds.VideoPricingSnapshot, secondRow.VideoPricingSnapshot)
+	}
+
+	tokenDetail, err := svc.GetRequestLogDetail("req-video-token")
+	if err != nil {
+		t.Fatalf("GetRequestLogDetail(token): %v", err)
+	}
+	if tokenDetail.UsageSeconds != 0 || tokenDetail.OutputTokens != 108000 || tokenDetail.UsageMS != nil {
+		t.Fatalf("the token detail must read in tokens, got seconds=%d output=%d ms=%v",
+			tokenDetail.UsageSeconds, tokenDetail.OutputTokens, tokenDetail.UsageMS)
+	}
+	if tokenDetail.VideoPricingSnapshot != tokenRow.VideoPricingSnapshot {
+		t.Fatalf("the token detail snapshot = %q, want %q", tokenDetail.VideoPricingSnapshot, tokenRow.VideoPricingSnapshot)
+	}
+	secondsDetail, err := svc.GetRequestLogDetail("req-video-seconds")
+	if err != nil {
+		t.Fatalf("GetRequestLogDetail(seconds): %v", err)
+	}
+	if secondsDetail.UsageMS == nil || *secondsDetail.UsageMS != 5500 || secondsDetail.UsageSeconds != 6 {
+		t.Fatalf("the per-second detail must carry the exact duration, got %d/%v", secondsDetail.UsageSeconds, secondsDetail.UsageMS)
+	}
+}
+
+// TestCsvUnitsForVideoRows: the CSV reads one billing unit per row — the
+// per-million-tokens video row lands in the token branch (no duration to
+// write, its count riding the output_tokens column it already has) while
+// the per-second row keeps billing_unit=video with its seconds.
+func TestCsvUnitsForVideoRows(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	svc := NewRequestLogService(db, "")
+	now := time.Now().UTC()
+
+	tokenRow := model.RequestLog{RequestID: "req-csv-token", ModelName: "doubao-seedance-2-5", StatusCode: 200,
+		Attempts: 1, CreatedAt: now, CostMicros: 7_560_000, CostKnown: true, OutputTokens: 108000,
+		VideoPricingSnapshot: `{"billing_mode":"video_token","resolution":"720P","unit_price":70}`}
+	if err := repository.CreateRequestLog(db, &tokenRow); err != nil {
+		t.Fatalf("seed token video row: %v", err)
+	}
+	ms := int64(5500)
+	secondRow := model.RequestLog{RequestID: "req-csv-seconds", ModelName: "wan3.0-video", StatusCode: 200,
+		Attempts: 1, CreatedAt: now, CostMicros: 6_600_000, CostKnown: true, UsageSeconds: 6, UsageMS: &ms,
+		VideoPricingSnapshot: `{"billing_mode":"video","resolution":"720P","unit_price":1.2}`}
+	if err := repository.CreateRequestLog(db, &secondRow); err != nil {
+		t.Fatalf("seed per-second video row: %v", err)
+	}
+
+	rows, err := svc.BuildExportRows(&repository.RequestLogFilter{})
+	if err != nil {
+		t.Fatalf("BuildExportRows: %v", err)
+	}
+	header := csvHeaderRow()
+	col := func(name string) int {
+		for i, h := range header {
+			if h == name {
+				return i
+			}
+		}
+		t.Fatalf("csv header missing %q: %v", name, header)
+		return -1
+	}
+	unit, out, secs := col("billing_unit"), col("output_tokens"), col("usage_seconds")
+	for _, it := range rows {
+		rec := csvRowFromItem(it)
+		if len(rec) != len(header) {
+			t.Fatalf("csv record width %d != header width %d", len(rec), len(header))
+		}
+		switch it.RequestID {
+		case "req-csv-token":
+			if rec[unit] != "token" || rec[out] != "108000" || rec[secs] != "" {
+				t.Fatalf("token video csv cells: unit=%q out=%q secs=%q", rec[unit], rec[out], rec[secs])
+			}
+		case "req-csv-seconds":
+			if rec[unit] != "video" || rec[secs] != "6" || rec[out] != "0" {
+				t.Fatalf("per-second video csv cells: unit=%q secs=%q out=%q", rec[unit], rec[secs], rec[out])
+			}
+		}
+	}
+}
+
 // TestGetRequestLogDetailInlinesStreamBodyContent pins stream_body's two
 // content arms: a capture within the 1 MiB inline cap returns its exact
 // bytes; one past the cap is cut to the cap with the same human-readable

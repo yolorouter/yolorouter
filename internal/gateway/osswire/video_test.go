@@ -50,22 +50,36 @@ func TestQuerierAdapterCarriesUsage(t *testing.T) {
 		t.Fatalf("an answer without usage must carry none: %+v", empty)
 	}
 
-	// The task row conversions carry the same observation both ways.
+	// The task row conversions carry the same observation both ways —
+	// each direction asserted on its own, so a converter that drops a
+	// field on the way in cannot hide behind the one on the way out.
 	in := &rows.VideoTask{
 		ID: "vid_x", Status: rows.VideoTaskCompleted, Seconds: 5,
 		UsageSeconds: 5, UsageMs: &ms, UsageTokens: &tokens,
+		PricingSnapshot: `{"billing_mode":"video_token","resolution":"720P","unit_price":70}`,
 	}
-	round := rowsVideoFromModel(rowsVideoToModel(in))
+	stored := rowsVideoToModel(in)
+	if stored.PricingSnapshot != in.PricingSnapshot {
+		t.Fatalf("the pricing snapshot must reach the stored row, got %q", stored.PricingSnapshot)
+	}
+	round := rowsVideoFromModel(stored)
 	if round.ID != "vid_x" || round.UsageSeconds != 5 {
 		t.Fatalf("the plain columns must round-trip: %+v", round)
 	}
 	if round.UsageMs == nil || *round.UsageMs != 5500 || round.UsageTokens == nil || *round.UsageTokens != 585938 {
 		t.Fatalf("the row round trip must keep the usage observation: %+v", round)
 	}
+	if round.PricingSnapshot != in.PricingSnapshot {
+		t.Fatalf("the pricing snapshot must survive the round trip, got %q", round.PricingSnapshot)
+	}
 
-	// And an unobserved row stays unobserved through the same trip.
-	plain := rowsVideoFromModel(rowsVideoToModel(&rows.VideoTask{ID: "vid_y"}))
-	if plain.UsageMs != nil || plain.UsageTokens != nil {
-		t.Fatalf("unobserved usage must stay empty: %+v", plain)
+	// And an unobserved row stays unobserved through the same trip — an
+	// empty snapshot included: an empty one is the legacy mark, and a
+	// converter inventing a value (or an adapter dropping a real one into
+	// nothing) would re-price history.
+	plainRow := &rows.VideoTask{ID: "vid_y"}
+	plain := rowsVideoFromModel(rowsVideoToModel(plainRow))
+	if plain.UsageMs != nil || plain.UsageTokens != nil || plain.PricingSnapshot != "" {
+		t.Fatalf("unobserved usage and an empty snapshot must stay empty: %+v", plain)
 	}
 }

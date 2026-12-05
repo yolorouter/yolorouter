@@ -84,8 +84,8 @@ func (s *VideoStore) ChargeVideoTask(ctx context.Context, id string, micros int6
 	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, now)
 }
 
-func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, seconds int) error {
-	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, seconds)
+func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
+	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
 
 func (s *VideoStore) ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error) {
@@ -120,7 +120,7 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		RequestID: t.RequestID, Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage,
 		RequestSnapshot: t.RequestSnapshot, Size: t.Size, Seconds: t.Seconds,
 		ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
-		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens,
+		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
@@ -136,7 +136,7 @@ func rowsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 		RequestID: t.RequestID, Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage,
 		RequestSnapshot: t.RequestSnapshot, Size: t.Size, Seconds: t.Seconds,
 		ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
-		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens,
+		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
