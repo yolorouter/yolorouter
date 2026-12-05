@@ -85,7 +85,13 @@
       </n-tab-pane>
     </n-tabs>
 
-    <CandidateEditModal v-model:show="showAddCandidate" :model-id="modelData.id" :model-name="modelData.name" @saved="reload" />
+    <CandidateEditModal
+      v-model:show="showAddCandidate"
+      :model-id="modelData.id"
+      :model-name="modelData.name"
+      :output-modalities="modelData.output_modalities"
+      @saved="reload"
+    />
     <CandidateEditModal
       v-model:show="showEditCandidate"
       :model-id="modelData.id"

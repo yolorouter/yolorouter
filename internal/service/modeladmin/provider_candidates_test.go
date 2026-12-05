@@ -123,3 +123,66 @@ func TestListProviderCandidatesCarriesBillingDeclaration(t *testing.T) {
 		t.Fatalf("tier table not carried, got %+v", row.ImagePricingTiers)
 	}
 }
+
+// The provider-scoped view carries the tier price table both video billing
+// modes read, so the provider detail page's editor opens on the stored table
+// instead of an empty one; a row with no table reads as nil, not an empty
+// shell.
+func TestProviderCandidateViewCarriesVideoTiers(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "video-view-ark", arkBaseURL)
+
+	view, err := svc.CreateModel(modeladmin.CreateModelInput{Name: "video-view-model"}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed model: %v", err)
+	}
+	table := &model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+		{Resolution: "720P", PurchasePrice: 40, SellPrice: 70},
+	}}
+	priced, err := svc.CreateModelCandidate(t.Context(), view.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "video-view-model",
+		BillingMode: model.BillingModeVideoToken, VideoPricingTiers: table,
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed video_token candidate: %v", err)
+	}
+	// A provider holds one mapping per model, so the tableless row is a second
+	// model on the same provider — a plain token row stores no video table.
+	other, err := svc.CreateModel(modeladmin.CreateModelInput{Name: "video-view-other-model"}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed second model: %v", err)
+	}
+	unpriced, err := svc.CreateModelCandidate(t.Context(), other.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "video-view-other-model",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed token candidate: %v", err)
+	}
+
+	list, err := svc.ListProviderCandidatesWithQueueStates(ark.ID, nil)
+	if err != nil {
+		t.Fatalf("list candidates: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected both mappings, got %+v", list)
+	}
+	byID := map[uint]modeladmin.ProviderCandidateView{}
+	for _, v := range list {
+		byID[v.CandidateID] = v
+	}
+	got := byID[priced.ID]
+	if got.BillingMode != model.BillingModeVideoToken {
+		t.Fatalf("billing mode = %q, want video_token", got.BillingMode)
+	}
+	if got.VideoPricingTiers == nil || len(got.VideoPricingTiers.Tiers) != 1 {
+		t.Fatalf("video tier table not carried, got %+v", got.VideoPricingTiers)
+	}
+	row := got.VideoPricingTiers.Tiers[0]
+	if row.Resolution != "720P" || row.PurchasePrice != 40 || row.SellPrice != 70 {
+		t.Fatalf("carried tier = %+v, want the stored 720P row verbatim", row)
+	}
+	if byID[unpriced.ID].VideoPricingTiers != nil {
+		t.Fatalf("a token-mode row must read as tableless, got %+v", byID[unpriced.ID].VideoPricingTiers)
+	}
+}

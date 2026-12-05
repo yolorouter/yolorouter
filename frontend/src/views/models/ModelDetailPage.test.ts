@@ -68,6 +68,10 @@ vi.mock('../../api/providers', async (importOriginal) => {
     // component's own contract, so resolving an empty catalogue keeps the
     // open path deterministic.
     listModelsForProvider: vi.fn(),
+    // The edit modal also resolves the provider rows once, to judge the
+    // per-million-tokens video mode's availability by the upstream host;
+    // resolving an empty list keeps the open path deterministic the same way.
+    listProviders: vi.fn(async () => ({ list: [] })),
   }
 })
 

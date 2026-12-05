@@ -45,7 +45,10 @@ import {
 
 vi.mock('../../api/providers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/providers')>()
-  return { ...actual, getProvider: vi.fn(), listModelsForProvider: vi.fn() }
+  // listProviders: the candidate edit modal resolves the provider rows once
+  // to judge the per-million-tokens video mode's availability by the
+  // upstream host; an empty list keeps the edit path deterministic.
+  return { ...actual, getProvider: vi.fn(), listModelsForProvider: vi.fn(), listProviders: vi.fn(async () => ({ list: [] })) }
 })
 
 // The page header's proxy-warning icon resolves its stance from the global

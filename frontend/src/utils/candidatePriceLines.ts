@@ -4,7 +4,8 @@
 // page's price column and the model detail page's billing/price column: the
 // billing mode decides which slot means anything — an image-billed mapping
 // prices per delivered image out of its tier table, a video-billed one per
-// delivered second per resolution tier, and a token-billed one reads its
+// delivered unit per resolution tier (the unit follows the mode: a second,
+// or a million delivered tokens), and a token-billed one reads its
 // per-million prices with the cache pair as a quiet second line (the other
 // modes' token slots are inert). The mode tag itself stays per page: only
 // the provider page omits it.
@@ -57,17 +58,29 @@ export function candidatePriceLines(row: PricedCandidate, t: Translator): VNodeC
     }
     return [h('div', t('providers.candidateAudioPrice', { price: row.audio_unit_price }))]
   }
-  if (row.billing_mode === 'video') {
+  if (row.billing_mode === 'video' || row.billing_mode === 'video_token') {
+    // Both video billing modes read the one tier table; the wording carries
+    // the unit — per delivered second, or per million delivered tokens — so
+    // a per-million row never reads as a per-second price.
+    const perToken = row.billing_mode === 'video_token'
     const lines = videoPriceLines(row.video_pricing_tiers)
     if (lines.length === 0) {
-      return [h('div', { class: 'candidate-muted' }, t('providers.candidateVideoUnpriced'))]
+      return [
+        h(
+          'div',
+          { class: 'candidate-muted' },
+          t(perToken ? 'providers.candidateVideoTokenUnpriced' : 'providers.candidateVideoUnpriced'),
+        ),
+      ]
     }
+    const named = perToken ? 'providers.candidateVideoTokenPrice' : 'providers.candidateVideoPrice'
+    const generic = perToken ? 'providers.candidateVideoTokenPriceGeneric' : 'providers.candidateVideoPriceGeneric'
     return lines.map((line) =>
       h(
         'div',
         videoTierIsGeneric(line)
-          ? t('providers.candidateVideoPriceGeneric', { price: formatVideoPrice(line.price) })
-          : t('providers.candidateVideoPrice', { resolution: line.resolution, price: formatVideoPrice(line.price) }),
+          ? t(generic, { price: formatVideoPrice(line.price) })
+          : t(named, { resolution: line.resolution, price: formatVideoPrice(line.price) }),
       ),
     )
   }

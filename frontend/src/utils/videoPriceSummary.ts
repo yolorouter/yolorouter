@@ -3,13 +3,15 @@ import { formatYuan } from './format'
 
 // frontend/src/utils/videoPriceSummary.ts
 //
-// What a list column can show for a video-billed mapping's price: the
-// per-second tier table as display rows, one line per resolution (a video
-// table has no min..max compression worth reading — 720P and 1080P are
-// different products, not a range of one). Empty when no tier is
-// configured — the "unpriced" state for this billing mode, which the
-// per-M token prices on the row say nothing about (they are inert under
-// video settlement).
+// What a list column can show for a video-billed mapping's price: the tier
+// table as display rows, one line per resolution (a video table has no
+// min..max compression worth reading — 720P and 1080P are different
+// products, not a range of one). Both video billing modes read the same
+// table shape; the unit a row's price carries — per delivered second, or
+// per million delivered tokens — follows the mapping's billing mode and is
+// the caller's wording to state. Empty when no tier is configured — the
+// "unpriced" state for either video mode, which the per-M token prices on
+// the row say nothing about (they are inert under video settlement).
 
 export interface VideoPriceLine {
   // The tier's own resolution label; '' is the generic tier, rendered by

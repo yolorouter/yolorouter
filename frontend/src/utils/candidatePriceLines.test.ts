@@ -128,6 +128,31 @@ describe('candidatePriceLines', () => {
     expect(cell(lines[0]!).className).toBe('candidate-muted')
   })
 
+  it('renders per-million-token video lines with their own unit wording', () => {
+    // The same tier table the per-second mode reads; the wording is what
+    // states the unit, so a per-million row never reads as a per-second
+    // price.
+    const tiers = {
+      tiers: [
+        { resolution: '720P', purchase_price: 40, sell_price: 70 },
+        { resolution: '', purchase_price: 0, sell_price: 30 },
+      ],
+    }
+    const row = { ...videoRow(tiers), billing_mode: 'video_token' as BillingMode }
+    const lines = candidatePriceLines(row, t)
+    expect(lines).toHaveLength(2)
+    expect(cell(lines[0]!).text).toBe('providers.candidateVideoTokenPrice {"resolution":"720P","price":"70"}')
+    expect(cell(lines[1]!).text).toBe('providers.candidateVideoTokenPriceGeneric {"price":"30"}')
+  })
+
+  it('renders an unpriced per-million-token video row as its own muted note', () => {
+    const row = { ...videoRow(null), billing_mode: 'video_token' as BillingMode }
+    const lines = candidatePriceLines(row, t)
+    expect(lines).toHaveLength(1)
+    expect(cell(lines[0]!).text).toBe('providers.candidateVideoTokenUnpriced')
+    expect(cell(lines[0]!).className).toBe('candidate-muted')
+  })
+
   it('renders token prices with the cache pair as a quiet second line only when present', () => {
     const withCache = candidatePriceLines(tokenRow(0.5, 0.1), t)
     expect(withCache).toHaveLength(2)

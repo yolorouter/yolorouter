@@ -15,7 +15,8 @@ export interface ModelCandidate {
   billing_mode: BillingMode
   /** The per-image price table, null when the candidate does not bill per image. */
   image_pricing_tiers: ImagePricingTiers | null
-  /** The per-second video price table, null when the candidate does not bill per video. */
+  /** The tier video price table, null when the candidate does not bill per video. Both
+   *  video billing modes read it; the prices' unit follows the mode. */
   video_pricing_tiers: VideoPricingTiers | null
   /** The per-million-characters price, null when the candidate does not bill per character. */
   audio_unit_price: number | null
@@ -118,8 +119,9 @@ export interface ImagePricingTiers {
   default_price?: number | null
 }
 
-/** One row of a per-second video price table: what one delivered second
- *  costs at this resolution tier. An empty resolution is the generic tier
+/** One row of the tier video price table: what one delivered unit costs at
+ *  this resolution tier — the unit (a second, or a million delivered
+ *  tokens) follows the billing mode. An empty resolution is the generic tier
  *  that answers any resolution no named tier matches. */
 export interface VideoPricingTier {
   resolution: string
@@ -127,9 +129,9 @@ export interface VideoPricingTier {
   sell_price: number
 }
 
-/** A candidate's per-second video price table, when it bills per video.
- * The shape is exactly what the backend stores — no mode slot, no default
- * price: the generic tier's own row is the video table's default. */
+/** A candidate's tier video price table, when it bills per video (either
+ * video mode). The shape is exactly what the backend stores — no mode slot,
+ * no default price: the generic tier's own row is the video table's default. */
 export interface VideoPricingTiers {
   tiers: VideoPricingTier[]
 }
