@@ -43,7 +43,7 @@ cd yolorouter
 - **后端** —— 改完 Go 代码后 `./scripts/dev.sh --backend`（重新构建 + 重启，跳过前端）。
   要挂在调试器下或加额外参数，同一个入口直接可用：`go run ./cmd/yolorouter serve`。
 - **前端** —— 完全不用重新构建。`cd frontend && npm run dev` 会在 5173 端口以热更新
-  方式起控制台，并把 `/healthz`、`/api`、`/v1` 代理到后端（用 `VITE_BACKEND_TARGET`
+  方式起控制台，并把 `/healthz`、`/api`、`/v1`、`/oauth/callback` 代理到后端（用 `VITE_BACKEND_TARGET`
   可覆盖目标地址）。开发服务器监听所有网卡，可以用手机打开来验证移动端布局。
 
 要做请求级调试——协议转换、供应商故障切换、计费——在控制台打开请求日志的详情页：
@@ -69,7 +69,8 @@ make vet            # go vet（普通 + -tags release）
 ## 项目结构
 
 ```
-cmd/yolorouter/     CLI 入口（serve、db:migrate、update、version）
+cmd/yolorouter/     CLI 入口（serve、stop、db:migrate / rollback /
+                    status / backup / reset、update、version）
 internal/           后端：handler → service → repository、中间件
   gateway/          中转内核：准入、候选选择、分发、交付、结算。
                     不承载任何自身功能逻辑。
@@ -87,8 +88,8 @@ internal/           后端：handler → service → repository、中间件
                     已不存在的符号。触发即失败——在本地跑 `make gates`。
   loopback/         网关自调用所需的进程级密钥与头名称；内核和回调进来的
                     能力都 import 它，从而互不 import。
-  protocols/        线上格式（OpenAI chat、Anthropic、Gemini、Responses）
-                    及它们互相转换所经的中间表示。
+  protocols/        线上格式（OpenAI chat、Anthropic、Gemini、Responses、Images、
+                    Videos、Speech）及它们互相转换所经的中间表示。
   selfupdate/       二进制原地升级机制（release 查找、校验和验证、原子
                     替换），`update` CLI 命令与管理端更新接口共用。
 pkg/                可复用包（crypto、database、response……）
@@ -131,6 +132,7 @@ frontend/           Vue 3 + TypeScript 管理控制台（Vite）
 ## 提交与 Pull Request
 
 - 尽量使用清晰的约定式提交主题（如 `feat(gateway): ...`、`fix(auth): ...`）。
+- 提交主题用英文，只描述改动本身，与协作语言无关——公开的提交历史读起来是一份「改了什么」的记录。主题里不要夹带内部流程信息：工单轮次与评审循环（如 "loop-review round 3"、"R4 convergence"）写在 PR 描述里，不进提交历史。github 推送门禁（`.githooks/pre-push`）会拒绝已见过的违规类型——含中日韩文字的主题和已知的评审循环写法；其余部分靠评审把关。
 - PR 保持聚焦；一个 PR 一个逻辑变更最易评审。
 - 填写 pull request 模板——改了什么、为什么、怎么验证的。
 - 请求评审前确保 CI 全绿（test、lint、embedded build）。

@@ -47,10 +47,10 @@ The tightest loops per side of the codebase:
   restart, skips the frontend). To run under a debugger or with extra flags,
   the same entry point works directly: `go run ./cmd/yolorouter serve`.
 - **Frontend** — don't rebuild at all. `cd frontend && npm run dev` serves the
-  console with hot reload on port 5173 and proxies `/healthz`, `/api`, and
-  `/v1` to the backend (override the target with `VITE_BACKEND_TARGET`). The
-  dev server listens on all interfaces so you can open it from a phone to test
-  the mobile layout.
+  console with hot reload on port 5173 and proxies `/healthz`, `/api`,
+  `/v1`, and `/oauth/callback` to the backend (override the target with
+  `VITE_BACKEND_TARGET`). The dev server listens on all interfaces so you
+  can open it from a phone to test the mobile layout.
 
 For request-level debugging — protocol conversion, provider failover, billing —
 open the request log's detail page in the console: every relay stores the full
@@ -77,7 +77,8 @@ make vet            # go vet (plain and -tags release)
 ## Project layout
 
 ```
-cmd/yolorouter/     CLI entry point (serve, db:migrate, update, version)
+cmd/yolorouter/     CLI entry point (serve, stop, db:migrate / rollback /
+                    status / backup / reset, update, version)
 internal/           Backend: handler → service → repository, middleware
   gateway/          The relay kernel: admission, candidate selection, dispatch,
                     delivery, settlement. Holds no feature logic of its own.
@@ -101,8 +102,9 @@ internal/           Backend: handler → service → repository, middleware
   loopback/         The process-level secret and header names for gateway
                     self-calls; imported by both the kernel and the
                     capability that calls back in, so neither imports the other.
-  protocols/        Wire formats (OpenAI chat, Anthropic, Gemini, Responses)
-                    and the intermediate form they convert through.
+  protocols/        Wire formats (OpenAI chat, Anthropic, Gemini, Responses,
+                    Images, Videos, Speech) and the intermediate form they
+                    convert through.
   selfupdate/       In-place binary upgrade mechanics (release lookup,
                     checksum verification, atomic replacement), shared by the
                     `update` CLI command and the admin update endpoint.
