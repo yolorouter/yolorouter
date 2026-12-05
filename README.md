@@ -2,7 +2,7 @@
 
 # Yolorouter
 
-**Run Claude Code (or any AI CLI) on any provider — a free, self-hosted LLM gateway in one binary that speaks the four chat wire protocols plus the OpenAI Images and Videos APIs, fails over across providers, pools upstream keys, and ships with a multi-user admin console.**
+**Run Claude Code (or any AI CLI) on any provider — a free, self-hosted LLM gateway in one binary that speaks the four chat wire protocols plus the OpenAI Images, Videos, and Speech APIs, fails over across providers, pools upstream keys, and ships with a multi-user admin console.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/yolorouter/yolorouter/actions/workflows/ci.yml/badge.svg)](https://github.com/yolorouter/yolorouter/actions/workflows/ci.yml)
@@ -44,10 +44,10 @@ the box; switch to PostgreSQL when you want it.
 - **Multi-provider failover.** Map one public model name (e.g. `smart`) to an ordered list of provider candidates. When one is down, requests fail over to the next; the caller never sees a different model name.
 - **Per-model scheduling mode: failover / balanced.** Failover (the default) is primary-first — the top candidate takes all traffic. Switch a model to balanced and caller API keys are spread evenly across providers, each key sticking to one provider so upstream prompt caches stay warm. See [Scheduling modes](#scheduling-modes).
 - **Upstream key pool.** Give each provider a pool of upstream keys and load spreads across it round-robin. A rate-limited key is benched for its `Retry-After` window (later requests walk healthier keys first); unauthorized or quota-exhausted keys are taken out until a retest passes.
-- **One-click model import.** After you add a provider, the gateway fetches its live model catalogue — tick the models you want and import them all at once. Every imported mapping is verified against the real upstream in the background and auto-enabled when it passes; failures keep their diagnostic for a one-click retest. Suggested prices come from a community-maintained [price catalog](https://github.com/yolorouter/price-catalog) that refreshes daily, so most models arrive pre-priced.
+- **One-click model import.** After you add a provider, the gateway fetches its live model catalogue — tick the models you want and import them all at once. Every imported mapping is verified against the real upstream in the background and auto-enabled when it passes — unpriced mappings, and mappings whose model outputs images or video, wait for a price and a manual enable; failures keep their diagnostic for a one-click retest. Suggested prices come from a community-maintained [price catalog](https://github.com/yolorouter/price-catalog) that refreshes daily, so most models arrive pre-priced.
 - **Model pricing at a glance.** The models list carries the full pricing surface: a price column shows the lowest priced input across each model's provider mappings, with an unpriced count badge when mappings still carry no price and a filter switch that narrows the list to models with unpriced candidates. Expanding a row turns it into the comparison surface — candidates sorted by price with the cheapest one tagged. Edit a single row through the same editor the mapping tables use, or adjust in bulk: tick models, scale by a factor or reset to suggested prices, previewing every before/after before the server commits them in one audited transaction.
 - **Model aliasing.** Callers request a stable public name; each provider candidate maps it to whatever model id that provider actually expects. Candidate mappings are probed against the real upstream when you save them, so a typo is caught at configuration time, not at 3 a.m.
-- **Image & video generation.** The OpenAI Images and Videos APIs are served beside chat. Images bill per delivered image through a quality×size price table (or by tokens); videos are a job dialect — `POST /v1/videos` returns a pollable job, settlement charges per second against a resolution-tiered table when completion is observed, and a key's budget reserves every in-flight job's priced bound. Providers whose native media APIs are not OpenAI-shaped are spoken natively: DashScope (wan video, qwen-image), Volcengine Ark (Seedance video, Seedream images), Kling (`kling-3.0`-family video, `kling-v3` images, and the multi-reference Omni pair — caller-side kling-native fields like `image_list` ride through verbatim), and MiniMax (`MiniMax-H3` / `MiniMax-H3-Max` video through the V2 task API — text-to-video and first-frame image-to-video; note H3-Max generates 5-to-15-second clips, so a 4-second ask is refused for that model; the same host serves the chat dialect, so key verification falls back to the video probe when the chat probe cannot serve the model). Keys on media-only accounts are verified through real media probes when a chat probe cannot serve the model.
+- **Image & video generation.** The OpenAI Images and Videos APIs are served beside chat. Images bill per delivered image through a quality×size price table (or by tokens); videos are a job dialect — `POST /v1/videos` returns a pollable job, settlement charges per second against a resolution-tiered price table when completion is observed, and a key's budget reserves every in-flight job's priced bound. Providers whose native media APIs are not OpenAI-shaped are spoken natively: DashScope (wan video, qwen-image), Volcengine Ark (Seedance video), Kling (`kling-3.0`-family video, `kling-v3` images, and the multi-reference Omni pair — caller-side kling-native fields like `image_list` ride through verbatim), and MiniMax (`MiniMax-H3` / `MiniMax-H3-Max` video through the V2 task API — text-to-video and first-frame image-to-video; note H3-Max generates 5-to-15-second clips, so a 4-second ask is refused for that model; the same host serves the chat dialect, so key verification falls back to the video probe when the chat probe cannot serve the model). Keys on media-only accounts are verified through real media probes when a chat probe cannot serve the model.
 - **Vision fallback.** Let text-only models "see". Mark a model as unable to read images and pick a vision model in the console; images in incoming requests are described by the vision model and forwarded as text, transparently to the caller, on every ingress protocol. With no vision model configured, images degrade to a clear placeholder instead of an upstream error.
 - **Streaming done right.** Key rotation and failover happen *before* the first byte reaches the client; once streaming starts, the provider is locked in. Content from two providers is never stitched into one response.
 - **Timeouts tuned for reasoning models.** Seven independent, configurable phases instead of one wall clock, so a model that thinks for eight minutes before emitting a token isn't killed mid-thought.
@@ -190,7 +190,8 @@ applies migrations and starts the console on port 8080. Create the first admin
 account, then follow the guided flow: add a provider with its upstream key —
 the console then fetches that provider's model catalogue so you can import the
 models you want in one click. Each imported model is verified against the real
-upstream in the background and enabled automatically once it passes. Finally,
+upstream in the background and enabled automatically once it passes,
+unless it is unpriced or its model outputs images or video. Finally,
 issue an API key and start calling.
 
 → **Full installation guide for every platform, including building from source:**
@@ -264,8 +265,9 @@ The videos ingress is a job dialect: `POST /v1/videos` submits a generation and
 returns a job resource the caller polls at `GET /v1/videos/{id}`, downloading
 the finished clip from `GET /v1/videos/{id}/content`. The official OpenAI SDK
 works unchanged (`create_and_poll` drives the loop). Settlement happens once,
-when completion is first observed, charging the seconds the upstream actually
-delivered against the resolution tier the request's size maps to — failed,
+when completion is first observed, charging the seconds observed on the
+completed task (the duration the upstream reports) against the resolution
+tier for its size — failed,
 cancelled, and expired jobs bill nothing. Video upstreams are task dialects
 (DashScope wan, Ark Seedance, Kling new-design endpoints, MiniMax V2); submitted
 jobs are never re-submitted to another candidate, because an accepted task
@@ -313,8 +315,8 @@ name in the response.
 > **Media notes**: image `stream` is a `gpt-image-*` family capability — other
 > families answer a streaming ask with 400. Returned image and video URLs come
 > from the upstream and follow the upstream's expiry (Yolorouter proxies, never
-> rehosts); video jobs have no cancellation surface — none of the wired task
-> dialects exposes one.
+> rehosts); video jobs have no cancellation surface — this gateway exposes no
+> cancel endpoint.
 
 ### Point existing SDKs and tools at it
 
@@ -448,7 +450,8 @@ the console's request-log detail page shows every relay's full client and
 upstream bodies plus the per-attempt routing chain.
 
 For frontend work, skip the rebuild loop entirely. Vite serves the console
-with hot reload on port 5173 and proxies `/api` and `/v1` to the backend:
+with hot reload on port 5173 and proxies `/healthz`, `/api`, `/v1`, and
+`/oauth/callback` to the backend:
 
 ```bash
 cd frontend && npm run dev
