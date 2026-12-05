@@ -22,6 +22,7 @@ export default {
   clientDisconnected: 'Client disconnected',
   panicRecovered: 'Internal error (recovered)',
   allCandidatesFailed: 'All upstream candidates failed',
+  noRouteSupportsRequest: 'No enabled route for this model supports the request',
   requestBudgetExhausted: 'Request budget exhausted (time or retries)',
   upstreamRateLimited: 'Rate limited by upstream',
   contentInspectionRefused: 'Refused by upstream content inspection',

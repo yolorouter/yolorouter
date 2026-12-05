@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/yolorouter/yolorouter/internal/fact"
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/testutil"
 	ycrypto "github.com/yolorouter/yolorouter/pkg/crypto"
@@ -209,6 +211,9 @@ type videoRig struct {
 	upstream *wanUpstream
 	server   *httptest.Server
 	modelID  uint
+	// candidateSeq names the extra provider rows addVideoCandidate seeds,
+	// so a two-mapping fixture never collides on the provider's name.
+	candidateSeq int
 }
 
 func newVideoRig(t *testing.T, providerModel string) *videoRig {
@@ -229,6 +234,13 @@ func newVideoRig(t *testing.T, providerModel string) *videoRig {
 	p := createProvider(t, rig.db, "video-provider", rig.server.URL)
 	createProviderKey(t, rig.db, rig.svc.secrets, p.ID, "sk-video-up", "video-key", 1, true)
 	m := createModelAndCandidate(t, rig.db, p, "video-model", providerModel, false, false, 1)
+	// The billing gate skips a mapping that bills any other quantity, so a
+	// video rig's candidate is born per-second priced; priceVideo adds the
+	// tier table on top when a test needs real prices.
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", m.ID).
+		Update("billing_mode", BillingModeVideo).Error; err != nil {
+		t.Fatalf("seed video billing: %v", err)
+	}
 	setOutputModalities(t, rig.db, m.ID, `["video"]`)
 	rig.modelID = m.ID
 	rig.key = createAPIKey(t, rig.db, APIKeyStatusActive, []uint{m.ID})
@@ -612,12 +624,20 @@ func TestVideoContentBeforeCompletionIsNotFound(t *testing.T) {
 func TestVideoSubmitFailoverToSecondCandidate(t *testing.T) {
 	rig := newVideoRig(t, "wan2.7-t2v")
 	// A second provider whose submits fail; the candidate ordering puts it
-	// first, so the gateway must fail over to the healthy one.
+	// first, so the gateway must fail over to the healthy one. The rig's
+	// dialect detector matches only the healthy base, so this test widens
+	// it to the broken one too — otherwise the broken candidate would be
+	// skipped at the dialect gate and the failover would never be exercised.
+	var brokenHits atomic.Int32
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		brokenHits.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"code":"InternalError","message":"broken"}`))
 	}))
 	t.Cleanup(broken.Close)
+	prevDS := isDashScopeBase
+	isDashScopeBase = func(baseURL string) bool { return baseURL == rig.server.URL || baseURL == broken.URL }
+	t.Cleanup(func() { isDashScopeBase = prevDS })
 	brokenProvider := createProvider(t, rig.db, "video-broken", broken.URL)
 	createProviderKey(t, rig.db, rig.svc.secrets, brokenProvider.ID, "sk-video-broken", "broken-key", 1, true)
 	var healthy Provider
@@ -631,6 +651,10 @@ func TestVideoSubmitFailoverToSecondCandidate(t *testing.T) {
 	brokenCand := &ModelCandidate{
 		ModelID: rig.modelID, ProviderID: brokenProvider.ID, ProviderModelName: "wan2.7-t2v",
 		InputPrice: 1, OutputPrice: 2, MaxOutput: 4096,
+		// Per-second billing like the rig's own candidate: the billing gate
+		// skips anything else before the dial, which would turn this test
+		// into a local refusal instead of the failover it exists to pin.
+		BillingMode:      BillingModeVideo,
 		ManagementStatus: ModelCandidateStatusEnabled, SortOrder: 1,
 		VerificationStatus: ModelVerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
 	}
@@ -641,6 +665,9 @@ func TestVideoSubmitFailoverToSecondCandidate(t *testing.T) {
 	_, w := rig.submit(t, `{"model":"video-model","prompt":"failover me"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("submit must fail over to the healthy candidate, got %d %s", w.Code, w.Body.String())
+	}
+	if brokenHits.Load() != 1 {
+		t.Fatalf("the broken upstream must have been dialled exactly once, hits=%d", brokenHits.Load())
 	}
 	if rig.upstream.submitHits != 1 {
 		t.Fatalf("the healthy upstream must have received the submit, hits=%d", rig.upstream.submitHits)
@@ -663,9 +690,9 @@ func TestVideoBusinessRefusalIsAnsweredNotFailedOver(t *testing.T) {
 	}
 }
 
-// priceVideo switches the rig's candidate to per-second video billing
-// at one tier for every resolution, and optionally caps the caller key's
-// budget.
+// priceVideo gives the rig's candidate a one-tier price table covering
+// every resolution, and optionally caps the caller key's budget. The
+// candidate's billing mode itself is the rig's seed; this only prices it.
 func (r *videoRig) priceVideo(t *testing.T, sellPrice float64, limitMicros *int64) {
 	t.Helper()
 	tiers, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
@@ -675,7 +702,7 @@ func (r *videoRig) priceVideo(t *testing.T, sellPrice float64, limitMicros *int6
 		t.Fatalf("marshal tiers: %v", err)
 	}
 	if err := r.db.Model(&ModelCandidate{}).Where("model_id = ?", r.modelID).
-		Updates(map[string]any{"billing_mode": BillingModeVideo, "video_pricing_tiers": tiers}).Error; err != nil {
+		Update("video_pricing_tiers", tiers).Error; err != nil {
 		t.Fatalf("price candidate: %v", err)
 	}
 	if limitMicros != nil {
@@ -1229,47 +1256,98 @@ func TestMiniMaxReferenceDataURIIsNormalizedNotStripped(t *testing.T) {
 	}
 }
 
-// MiniMax-H3-Max documents no word for the large tier, so the large size
-// has nothing to map to: the candidate is skipped on the way to the wire
-// — no submit reaches the upstream, nothing is billed — and the
-// exhausted-chain answer of the day stands until the local-refusal
-// answer takes over.
-func TestMiniMaxH3MaxMapsLargeSizeToItsTop(t *testing.T) {
-	rig := newVideoMiniMaxRig(t, "MiniMax-H3-Max")
-	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1792x1024"}`)
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want the exhausted-chain 502; body = %s", w.Code, w.Body.String())
+// videoRequestLog reads the submit's request log row — every rig submit
+// carries the same request id, so there is exactly one to find.
+func videoRequestLog(t *testing.T, rig *videoRig) model.RequestLog {
+	t.Helper()
+	var log model.RequestLog
+	if err := rig.db.Where("request_id = ?", "req-video-e2e").First(&log).Error; err != nil {
+		t.Fatalf("the submit's request log row must exist: %v", err)
+	}
+	return log
+}
+
+// assertLocalRefusal checks the whole 400 shape a fully locally refused
+// submit answers with: no upstream contact, the error body's code and type,
+// the fixed prefix and the refusal sentence in the message, the request id
+// header, the answer's own bytes on the audit row, and the fail reason on
+// the log row.
+func assertLocalRefusal(t *testing.T, rig *videoRig, w *httptest.ResponseRecorder, wantWords string) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want the local-refusal 400; body = %s", w.Code, w.Body.String())
 	}
 	if rig.upstream.submitHits != 0 {
-		t.Fatalf("an unmapped size must skip the candidate before any submit, hits=%d", rig.upstream.submitHits)
+		t.Fatalf("a locally refused submit must never dial the upstream, hits=%d", rig.upstream.submitHits)
 	}
-	if spent := rig.keySpent(t); spent != 0 {
-		t.Fatalf("a skipped submit must bill nothing, spent=%d", spent)
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("the refusal must be an error body: %v (%s)", err, w.Body.String())
+	}
+	if body.Error.Code != failNoRouteSupportsRequest || body.Error.Type != errTypeInvalidRequest {
+		t.Fatalf("the refusal must carry the local code and an invalid-request type, got %+v", body.Error)
+	}
+	const prefix = "no enabled route for this model supports the request: "
+	if !strings.HasPrefix(body.Error.Message, prefix) {
+		t.Fatalf("the message must keep its fixed prefix, got %q", body.Error.Message)
+	}
+	if !strings.HasSuffix(body.Error.Message, " (request: req-video-e2e)") {
+		t.Fatalf("the message must end with the request id the way every local answer does, got %q", body.Error.Message)
+	}
+	if !strings.Contains(body.Error.Message, wantWords) {
+		t.Fatalf("the refusal must name the last reason %q, got %q", wantWords, body.Error.Message)
+	}
+	if got := w.Header().Get(requestIDHeader); got != "req-video-e2e" {
+		t.Fatalf("the answer must carry the request id header, got %q", got)
+	}
+	var bodyRow model.RequestLogBody
+	if err := rig.db.Where("request_id = ?", "req-video-e2e").First(&bodyRow).Error; err != nil {
+		t.Fatalf("the submit's log body row must exist: %v", err)
+	}
+	if !strings.Contains(bodyRow.ResponseBody, failNoRouteSupportsRequest) {
+		t.Fatalf("the audit row must keep the caller's answer body, got %.200s", bodyRow.ResponseBody)
+	}
+	log := videoRequestLog(t, rig)
+	if log.FailReason == nil || *log.FailReason != failNoRouteSupportsRequest {
+		t.Fatalf("the log row must carry the local fail reason, got %v", log.FailReason)
 	}
 }
 
-// The one model-dependent edge in the door's seconds vocabulary: a 4-second
-// ask on H3-Max is refused with the reason, before any upstream is dialled.
-// The refusal rides the candidate-gate channel — the same surface the kling
-// model gate answers through: the caller sees the exhausted-chain answer,
-// and the reason itself lands on the attempt record.
+// MiniMax-H3-Max documents no word for the large tier: the candidate is
+// refused by the tier gate on the way to the wire — no submit reaches the
+// upstream, nothing is billed — and the caller is answered 400 naming the
+// refusal, not a 502 that blames an upstream nobody talked to.
+func TestMiniMaxH3MaxSkips1080p(t *testing.T) {
+	rig := newVideoMiniMaxRig(t, "MiniMax-H3-Max")
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1920x1080"}`)
+	assertLocalRefusal(t, rig, w, "MiniMax-H3-Max does not generate 1080P video")
+	if spent := rig.keySpent(t); spent != 0 {
+		t.Fatalf("a skipped submit must bill nothing, spent=%d", spent)
+	}
+	log := videoRequestLog(t, rig)
+	if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, "does not generate 1080P video") {
+		t.Fatalf("the tier reason must land on the attempt record, got %v", log.AttemptsDetail)
+	}
+}
+
+// A 4-second ask on H3-Max sits below the model's documented minimum: the
+// seconds gate refuses with the configured model name verbatim, before any
+// upstream is dialled, and the caller gets the refusal as a 400.
 func TestMiniMaxH3MaxRefusesFourSeconds(t *testing.T) {
 	rig := newVideoMiniMaxRig(t, "MiniMax-H3-Max")
 	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4}`)
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want the exhausted-chain 502; body = %s", w.Code, w.Body.String())
-	}
-	if rig.upstream.submitHits != 0 {
-		t.Fatalf("the gate must refuse before any upstream submit, hits=%d", rig.upstream.submitHits)
-	}
+	assertLocalRefusal(t, rig, w, "MiniMax-H3-Max generates 5 to 15 second clips")
 	if spent := rig.keySpent(t); spent != 0 {
 		t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
 	}
-	var log model.RequestLog
-	if err := rig.db.Where("request_id = ?", "req-video-e2e").First(&log).Error; err != nil {
-		t.Fatalf("the refused submit still writes its log row: %v", err)
-	}
-	if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, "h3-max generates 5 to 15 second clips") {
+	log := videoRequestLog(t, rig)
+	if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, "MiniMax-H3-Max generates 5 to 15 second clips") {
 		t.Fatalf("the duration reason must land on the attempt record, got %v", log.AttemptsDetail)
 	}
 }
@@ -1398,4 +1476,528 @@ func TestMiniMaxFailedAndCancelledTasksRenderUnbilled(t *testing.T) {
 			}
 		})
 	}
+}
+
+// addCandidateOnProvider seeds an extra mapping on the rig's model with its
+// own provider, provider model name, billing mode, and walk order — the
+// multi-mapping fixtures the gate and terminal tests walk.
+func (r *videoRig) addCandidateOnProvider(t *testing.T, providerID uint, providerModel, billingMode string, order int) uint {
+	t.Helper()
+	now := time.Now().UTC()
+	cand := &ModelCandidate{
+		ModelID: r.modelID, ProviderID: providerID, ProviderModelName: providerModel,
+		InputPrice: 1, OutputPrice: 2, MaxOutput: 4096,
+		BillingMode:      billingMode,
+		ManagementStatus: ModelCandidateStatusEnabled, SortOrder: order,
+		VerificationStatus: ModelVerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := r.db.Create(cand).Error; err != nil {
+		t.Fatalf("seed candidate: %v", err)
+	}
+	return cand.ID
+}
+
+// addVideoCandidate seeds an extra mapping on a fresh provider pointed at
+// the rig's upstream: the schema allows one mapping per provider and model,
+// so a second mapping is a second provider row.
+func (r *videoRig) addVideoCandidate(t *testing.T, providerModel, billingMode string, order int) uint {
+	t.Helper()
+	r.candidateSeq++
+	name := fmt.Sprintf("video-provider-%d", r.candidateSeq)
+	p := createProvider(t, r.db, name, r.server.URL)
+	createProviderKey(t, r.db, r.svc.secrets, p.ID, "sk-video-up-"+name, "video-key-"+name, 1, true)
+	return r.addCandidateOnProvider(t, p.ID, providerModel, billingMode, order)
+}
+
+// The tier gate judges per mapping, not per model: two mappings of one ark
+// model, the flash row without a large tier walked first, must skip the
+// flash row with its own refusal and land the 1080P ask on the full row.
+func TestVideoTierGateSkipsFlashAt1080p(t *testing.T) {
+	rig := newVideoArkRig(t, "doubao-seedance-2-5-flash-260128")
+	rig.addVideoCandidate(t, "doubao-seedance-2-5-260128", BillingModeVideo, 2)
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1792x1024"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("the full mapping must serve the 1080P ask, got %d %s", w.Code, w.Body.String())
+	}
+	if rig.upstream.submitHits != 1 {
+		t.Fatalf("exactly one mapping must be submitted, hits=%d", rig.upstream.submitHits)
+	}
+	var sent struct {
+		Model      string `json:"model"`
+		Resolution string `json:"resolution"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body: %v", err)
+	}
+	if sent.Model != "doubao-seedance-2-5-260128" || sent.Resolution != "1080p" {
+		t.Fatalf("the full mapping must carry the 1080P ask, got %+v", sent)
+	}
+	log := videoRequestLog(t, rig)
+	if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, "doubao-seedance-2-5-flash-260128 does not generate 1080P video") {
+		t.Fatalf("the flash refusal must land on its attempt record, got %v", log.AttemptsDetail)
+	}
+}
+
+// A request whose seconds sit outside the routed model's documented range
+// is refused locally: nothing dials, the caller is answered 400 with the
+// model's own range, and the log row carries the stable fail reason.
+func TestVideoLocalRefusalAnswers400(t *testing.T) {
+	t.Run("ark seconds outside the model's range", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":20}`)
+		assertLocalRefusal(t, rig, w, "generates 4 to 15 second clips; 20 seconds is not one it can make")
+	})
+	t.Run("minimax seconds below the model's range", func(t *testing.T) {
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3-Max")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4}`)
+		assertLocalRefusal(t, rig, w, "MiniMax-H3-Max generates 5 to 15 second clips")
+	})
+}
+
+// H3 carries the large tier its Max sibling lacks, so the same ask rides
+// the vendor's own 2K word with the landscape ratio stated.
+func TestMiniMaxH3Maps1080pTo2K(t *testing.T) {
+	rig := newVideoMiniMaxRig(t, "MiniMax-H3")
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1920x1080"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		Model      string `json:"model"`
+		Resolution string `json:"resolution"`
+		Ratio      string `json:"ratio"`
+		Duration   int    `json:"duration"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+	}
+	if sent.Model != "MiniMax-H3" || sent.Resolution != "2K" || sent.Ratio != "16:9" || sent.Duration != 8 {
+		t.Fatalf("knobs wrong: %s", rig.upstream.lastSubmitBody)
+	}
+}
+
+// A model name outside the capability tables — an inference endpoint id on
+// ark, a preview spelling on dashscope — is judged by no gate: the 4K,
+// 20-second ask rides the dialect's own casing verbatim for the upstream
+// to answer.
+func TestUnknownEnvelopeNotJudged(t *testing.T) {
+	t.Run("ark endpoint id", func(t *testing.T) {
+		rig := newVideoArkRig(t, "ep-20260105-123456")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":20,"size":"3840x2160"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Resolution string `json:"resolution"`
+			Duration   int    `json:"duration"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Resolution != "4k" || sent.Duration != 20 {
+			t.Fatalf("an unlisted name must ride ark's own casing unjudged, got %+v", sent)
+		}
+	})
+	t.Run("dashscope preview spelling", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.5-t2v-preview")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":20,"size":"3840x2160"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Parameters struct {
+				Resolution string `json:"resolution"`
+				Duration   int    `json:"duration"`
+			} `json:"parameters"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Parameters.Resolution != "4K" || sent.Parameters.Duration != 20 {
+			t.Fatalf("an unlisted family must ride dashscope's own casing unjudged, got %+v", sent)
+		}
+	})
+}
+
+// The aspect fold reads each listed model's own vocabulary: a 21:9 ask
+// folds to 16:9 on the wan text-to-video model, whose vocabulary has no
+// 21:9, and rides 21:9 on the ark row that has it; kling, whose vocabulary
+// is only 16:9 and 1:1, folds a 4:3-shaped ask onto 1:1.
+func TestRatioNearestPerModel(t *testing.T) {
+	t.Run("wan text-to-video has no 21:9", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4,"size":"2100x900"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Parameters struct {
+				Ratio      string `json:"ratio"`
+				Resolution string `json:"resolution"`
+			} `json:"parameters"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Parameters.Ratio != "16:9" || sent.Parameters.Resolution != "1080P" {
+			t.Fatalf("the 21:9 ask must fold to the nearest wan word, got %+v", sent.Parameters)
+		}
+	})
+	t.Run("ark keeps 21:9", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-5-260128")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4,"size":"2100x900"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Ratio string `json:"ratio"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Ratio != "21:9" {
+			t.Fatalf("the ark row has the 21:9 word, got %q", sent.Ratio)
+		}
+	})
+	t.Run("kling folds 4:3 onto 1:1", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-3.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4,"size":"1112x834"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Settings struct {
+				AspectRatio string `json:"aspect_ratio"`
+				Resolution  string `json:"resolution"`
+			} `json:"settings"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Settings.AspectRatio != "1:1" || sent.Settings.Resolution != "720p" {
+			t.Fatalf("a 4:3-shaped ask must fold onto the nearest kling word, got %+v", sent.Settings)
+		}
+	})
+}
+
+// Both video billing modes route: the mapping's mode only decides how the
+// task will be priced, not whether the request can be served.
+func TestVideoTokenCandidateIsRoutable(t *testing.T) {
+	t.Run("per-second mapping", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
+		rig.priceVideo(t, 0.5, nil)
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobIDOf(t, w)).First(&task).Error; err != nil {
+			t.Fatalf("the accepted task must land as a row: %v", err)
+		}
+	})
+	t.Run("per-million-tokens mapping", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-5-260128")
+		// The token-priced table stays empty here: pricing per million
+		// tokens is its own work, and until it lands the mapping simply
+		// prices nothing — which routes all the same.
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeVideoToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobIDOf(t, w)).First(&task).Error; err != nil {
+			t.Fatalf("the accepted task must land as a row: %v", err)
+		}
+	})
+}
+
+// The billing gate skips a mapping that prices some other quantity, with
+// the reason on its attempt record; the request then lands on the
+// per-second mapping. Left alone, that same mapping is a local refusal.
+func TestVideoBillingModeGate(t *testing.T) {
+	const wantReason = "candidate bills token; a video model's candidate must bill per second or per million tokens of video"
+	t.Run("the token-priced mapping is skipped, the video one serves", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		rig.addVideoCandidate(t, "wan2.7-t2v", BillingModeVideo, 2)
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("the per-second mapping must serve, got %d %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("exactly one mapping must be submitted, hits=%d", rig.upstream.submitHits)
+		}
+		log := videoRequestLog(t, rig)
+		if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, wantReason) {
+			t.Fatalf("the billing refusal must land on its attempt record, got %v", log.AttemptsDetail)
+		}
+	})
+	t.Run("only a token-priced mapping is refused locally", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		assertLocalRefusal(t, rig, w, wantReason)
+	})
+	t.Run("only an empty-mode mapping is refused locally as token", func(t *testing.T) {
+		// The stored mode is left empty — the shape an unmigrated mapping
+		// has — and the gate must read it as the token billing it settles
+		// with, refusing with the same sentence an explicit token spells.
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", "").Error; err != nil {
+			t.Fatalf("clear billing mode: %v", err)
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		assertLocalRefusal(t, rig, w, wantReason)
+	})
+}
+
+// The ways a candidate chain can end with nothing served, and the one
+// answer each gets: an upstream failure, a provider-level skip, or any
+// other non-gate abandonment keeps the standing 502, a walk refused only by
+// the gates gets the request-shaped 400, and a request budget spent first
+// is still the budget answer.
+func TestVideoChainTerminalPriority(t *testing.T) {
+	t.Run("a refused candidate ahead of a failed upstream keeps the 502", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		// The rig's own mapping bills token, so the billing gate refuses it
+		// without a dial; the broken upstream sits behind it.
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		var brokenHits atomic.Int32
+		broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			brokenHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":"InternalError","message":"broken"}`))
+		}))
+		t.Cleanup(broken.Close)
+		prevDS := isDashScopeBase
+		isDashScopeBase = func(baseURL string) bool { return baseURL == rig.server.URL || baseURL == broken.URL }
+		t.Cleanup(func() { isDashScopeBase = prevDS })
+		brokenProvider := createProvider(t, rig.db, "video-broken", broken.URL)
+		createProviderKey(t, rig.db, rig.svc.secrets, brokenProvider.ID, "sk-video-broken", "broken-key", 1, true)
+		rig.addCandidateOnProvider(t, brokenProvider.ID, "wan2.7-t2v", BillingModeVideo, 2)
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("an upstream that was really tried must keep the 502, got %d %s", w.Code, w.Body.String())
+		}
+		if brokenHits.Load() != 1 {
+			t.Fatalf("the broken upstream must have been dialled once, hits=%d", brokenHits.Load())
+		}
+		if log := videoRequestLog(t, rig); log.FailReason == nil || *log.FailReason != "all_candidates_failed" {
+			t.Fatalf("the log row must keep the exhausted-chain reason, got %v", log.FailReason)
+		}
+	})
+	t.Run("a refused candidate ahead of a provider dead end keeps the 502", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		// A provider without any key rows: the walk's dead end, behind the
+		// refused mapping.
+		keyless := createProvider(t, rig.db, "video-keyless", rig.server.URL)
+		rig.addCandidateOnProvider(t, keyless.ID, "wan2.7-t2v", BillingModeVideo, 2)
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("a provider-level skip must keep the 502, got %d %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 0 {
+			t.Fatalf("nothing may reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if log := videoRequestLog(t, rig); log.FailReason == nil || *log.FailReason != "all_candidates_failed" {
+			t.Fatalf("the log row must keep the exhausted-chain reason, got %v", log.FailReason)
+		}
+	})
+	t.Run("a walk refused only by the gates answers 400", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		// A base none of the four dialects claim: the first gate refuses,
+		// and with nothing dispatched and no provider skipped, the walk
+		// ends as the caller's own request-shaped answer.
+		prevDS := isDashScopeBase
+		prevArk := isArkBase
+		prevKling := isKlingBase
+		prevMM := isMiniMaxBase
+		isDashScopeBase = func(string) bool { return false }
+		isArkBase = func(string) bool { return false }
+		isKlingBase = func(string) bool { return false }
+		isMiniMaxBase = func(string) bool { return false }
+		t.Cleanup(func() {
+			isDashScopeBase = prevDS
+			isArkBase = prevArk
+			isKlingBase = prevKling
+			isMiniMaxBase = prevMM
+		})
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		assertLocalRefusal(t, rig, w, "video tasks are served through the dashscope, ark, kling, and minimax native dialects in this build")
+	})
+	t.Run("a request budget spent first keeps the budget answer", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		rig.addVideoCandidate(t, "wan2.7-t2v", BillingModeVideo, 2)
+		// One probe of walk budget: the first refusal spends it, and the
+		// walk stops at the next candidate's gate with nothing dispatched.
+		cfg := testGatewayConfig()
+		cfg.MaxCandidateProbes = 1
+		rig.svc = newSvcWithGateway(t, rig.db, cfg)
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusGatewayTimeout {
+			t.Fatalf("a budget spent first must keep the budget answer, got %d %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 0 {
+			t.Fatalf("nothing may reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if log := videoRequestLog(t, rig); log.FailReason == nil || *log.FailReason != "request_budget_exhausted" {
+			t.Fatalf("the log row must keep the budget reason, got %v", log.FailReason)
+		}
+	})
+	// The request-shaped 400 needs the counts to vouch for the walk's whole
+	// story. A candidate entered and abandoned for anything but a payload
+	// refusal — a request that will not build, a provider whose breaker is
+	// open, a wire the provider will not negotiate — leaves the counts
+	// unequal, and that walk keeps the standing 502.
+	t.Run("a refused candidate ahead of an unbuildable request keeps the 502", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		// A provider whose base URL cannot join into a dispatchable URL: the
+		// candidate passes every gate and dies in the request build, before
+		// anything is sent.
+		badBase := "http://ba d"
+		bad := createProvider(t, rig.db, "video-badurl", badBase)
+		createProviderKey(t, rig.db, rig.svc.secrets, bad.ID, "sk-video-bad", "bad-key", 1, true)
+		prevDS := isDashScopeBase
+		isDashScopeBase = func(baseURL string) bool { return baseURL == rig.server.URL || baseURL == badBase }
+		t.Cleanup(func() { isDashScopeBase = prevDS })
+		rig.addCandidateOnProvider(t, bad.ID, "wan2.7-t2v", BillingModeVideo, 2)
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("a walk that tripped over an unbuildable request must keep the 502, got %d %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 0 {
+			t.Fatalf("nothing may reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		log := videoRequestLog(t, rig)
+		if log.FailReason == nil || *log.FailReason != "all_candidates_failed" {
+			t.Fatalf("the log row must keep the exhausted-chain reason, got %v", log.FailReason)
+		}
+		if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, "build request") {
+			t.Fatalf("the second candidate must have been skipped in the request build, got %v", log.AttemptsDetail)
+		}
+	})
+	t.Run("a refused candidate ahead of an open circuit keeps the 502", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		p2 := createProvider(t, rig.db, "video-open", rig.server.URL)
+		createProviderKey(t, rig.db, rig.svc.secrets, p2.ID, "sk-video-open", "open-key", 1, true)
+		rig.addCandidateOnProvider(t, p2.ID, "wan2.7-t2v", BillingModeVideo, 2)
+		// Open the provider's breaker before the request: the configured
+		// threshold of consecutive booked faults, then the read-back that
+		// says the record really is refusing.
+		for i := 0; i < rig.svc.gateway.CircuitFailureThreshold; i++ {
+			_, gen := rig.svc.breaker.Allow(p2.ID, 1)
+			rig.svc.breaker.RecordFailure(p2.ID, gen)
+		}
+		if !rig.svc.breaker.IsOpen(p2.ID, 1) {
+			t.Fatal("fixture bug: the breaker never opened, the walk would dispatch")
+		}
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("a walk a provider's circuit refused must keep the 502, got %d %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 0 {
+			t.Fatalf("nothing may reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if log := videoRequestLog(t, rig); log.FailReason == nil || *log.FailReason != "all_candidates_failed" {
+			t.Fatalf("the log row must keep the exhausted-chain reason, got %v", log.FailReason)
+		}
+	})
+	t.Run("the message quotes the last refusal, not the first", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		// First walked mapping: refused by the billing gate. Second: billed
+		// per second but outside its seconds range — refused by the seconds
+		// gate. The answer quotes the walk's last refusal, and the refusal
+		// is the gateway's judgment, not an upstream fault.
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("seed token billing: %v", err)
+		}
+		rig.addVideoCandidate(t, "wan2.7-t2v", BillingModeVideo, 2)
+		var captured *Exchange
+		prevHook := testHookHandleDone
+		testHookHandleDone = func(rc *Exchange) { captured = rc }
+		t.Cleanup(func() { testHookHandleDone = prevHook })
+
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":20}`)
+		assertLocalRefusal(t, rig, w, "wan2.7-t2v generates 2 to 15 second clips; 20 seconds is not one it can make")
+		if strings.Contains(w.Body.String(), "candidate bills token") {
+			t.Fatalf("the first candidate's refusal must not be the one quoted: %s", w.Body.String())
+		}
+		if captured == nil {
+			t.Fatal("the end-of-handle hook never ran")
+		}
+		quoted := false
+		for _, e := range captured.timeline.All() {
+			if obs, ok := e.Record.(fact.DeliveryObserved); ok {
+				quoted = true
+				if obs.Fault != "gateway" {
+					t.Fatalf("the local refusal must be faulted to the gateway side, got %q", obs.Fault)
+				}
+			}
+		}
+		if !quoted {
+			t.Fatal("no delivery observation on the timeline; the request never settled")
+		}
+	})
+}
+
+// The reference gate: a first-frame model refuses a frameless ask, and a
+// text-only model refuses a carried frame — both before anything is
+// dialled, both answered as the request-shaped 400.
+func TestVideoReferenceGate(t *testing.T) {
+	t.Run("a first-frame model refuses a frameless ask", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-i2v")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		assertLocalRefusal(t, rig, w, "wan2.7-i2v generates video from a first frame image; the request carries none")
+	})
+	t.Run("a text-only model refuses a carried frame", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","input_reference":{"image_url":"https://example.test/first.png"}}`)
+		assertLocalRefusal(t, rig, w, "wan2.7-t2v generates video from text only; the request carries a reference image")
+	})
+	t.Run("an empty reference object is no reference", func(t *testing.T) {
+		// A reference that arrived carrying no image is the text generation
+		// it is on every dialect's wire, so the first-frame model refuses it
+		// exactly like a frameless ask.
+		rig := newVideoRig(t, "wan2.7-i2v")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","input_reference":{}}`)
+		assertLocalRefusal(t, rig, w, "wan2.7-i2v generates video from a first frame image; the request carries none")
+	})
 }

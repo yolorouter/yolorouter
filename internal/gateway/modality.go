@@ -202,6 +202,15 @@ type Candidate struct {
 	SupportsFunctionCalling bool
 	MaxOutput               int
 
+	// BillingMode is how this candidate's settlement prices the model, as
+	// the mapping row stores it. It rides the offer because whether a
+	// candidate's pricing even applies to this request is a per-candidate
+	// fact: a payload whose requests are priced per second or per million
+	// tokens must skip a candidate that bills some other quantity, before
+	// anything is built for it. Normalizing the stored spelling is the
+	// quoting payload's job: this field carries the row verbatim.
+	BillingMode string
+
 	// DeclaredTemperature is the addressed model's admin-declared default
 	// temperature, nil = undeclared. It is a model-row fact every candidate
 	// of the request carries identically — not a per-provider one — but it
@@ -239,6 +248,16 @@ type Candidate struct {
 type CandidateVerdict struct {
 	OK     bool
 	Reason string
+	// LocalRefusal marks a refusal the modality decided itself, from the
+	// request's shape against what this candidate can serve — not from
+	// anything an upstream said. The kernel counts marked refusals against
+	// the candidates the walk entered: equal at the exhausted-chain
+	// terminal, the walk's every candidate was refused this way, and the
+	// caller is answered with a request-shaped 400 naming the last refusal;
+	// anything short of equal keeps the upstream-failure 502. Only a
+	// modality whose gates judge the request against per-candidate
+	// capability — the video modality's — sets it today.
+	LocalRefusal bool
 }
 
 // UpstreamCall is one request to one candidate, built by the modality and sent

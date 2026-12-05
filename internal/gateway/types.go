@@ -258,6 +258,30 @@ type Exchange struct {
 	// does not survive a change of provider, so an error beats a silently
 	// different answer.
 	noCrossProviderFailover bool
+
+	// localRefusal is the last refusal a payload marked as its own on this
+	// walk (the verdict's LocalRefusal mark; the video modality's
+	// per-candidate gates are the only writer today). The exhausted-chain
+	// terminal reads it as the reason to quote when the walk's every
+	// candidate was refused this way — a judgment on the request, answered
+	// 400 — rather than the upstream-failure 502.
+	localRefusal string
+
+	// candidatesWalked counts the candidates the walk actually entered:
+	// past the request budget gate, attempt state begun. Every way a
+	// walked candidate can be abandoned without a payload refusal — a
+	// provider dead end, an open circuit, keys that will not load or
+	// decrypt, a request that will not build — leaves this ahead of
+	// payloadRefusals, which is how the exhausted-chain terminal tells a
+	// fully refused walk from one that tripped over anything else.
+	candidatesWalked int
+
+	// payloadRefusals counts the walked candidates the payload refused
+	// itself (the verdict's LocalRefusal mark). Equal to candidatesWalked
+	// at the exhausted-chain terminal, the refusal is the walk's whole
+	// story and the request-shaped 400 answers it; anything short of equal
+	// keeps the standing 502.
+	payloadRefusals int
 }
 
 // CandidateProviderModelName is the provider's own name for the model the

@@ -34,6 +34,7 @@ const FAIL_REASON_CODES: Record<string, string> = {
   client_disconnected: 'failReason.clientDisconnected',
   panic_recovered: 'failReason.panicRecovered',
   all_candidates_failed: 'failReason.allCandidatesFailed',
+  no_route_supports_request: 'failReason.noRouteSupportsRequest',
   request_budget_exhausted: 'failReason.requestBudgetExhausted',
   upstream_rate_limited: 'failReason.upstreamRateLimited',
   content_inspection_refused: 'failReason.contentInspectionRefused',

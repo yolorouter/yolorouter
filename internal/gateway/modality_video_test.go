@@ -254,7 +254,7 @@ func TestVideoPayloadSupportsVerdicts(t *testing.T) {
 	}
 	// An OpenAI-dialect candidate is refused: this build wires the wan
 	// task dialect only.
-	if v := payload.Supports(Candidate{ProviderModelName: "sora-2", BaseURL: "https://api.openai.com/v1"}); v.OK {
+	if v := payload.Supports(Candidate{ProviderModelName: "sora-2", BillingMode: BillingModeVideo, BaseURL: "https://api.openai.com/v1"}); v.OK {
 		t.Fatalf("openai-dialect candidate must be refused, got %+v", v)
 	}
 	// A DashScope candidate of a family the dialect does not encode is
@@ -262,14 +262,30 @@ func TestVideoPayloadSupportsVerdicts(t *testing.T) {
 	prev := isDashScopeBase
 	isDashScopeBase = func(string) bool { return true }
 	t.Cleanup(func() { isDashScopeBase = prev })
-	if v := payload.Supports(Candidate{ProviderModelName: "qwen-video-9", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); v.OK {
+	if v := payload.Supports(Candidate{ProviderModelName: "qwen-video-9", BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); v.OK {
 		t.Fatalf("non-wan family must be refused, got %+v", v)
 	}
-	// A wan family on a DashScope base is the one shape served.
-	for _, name := range []string{"wan2.7-t2v", "wan2.7-i2v", "wan3.0-video", "wan2.6-t2v", "wan2.1-t2v-plus"} {
-		if v := payload.Supports(Candidate{ProviderModelName: name, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); !v.OK {
+	// The frameless ask is served by every wan family except the
+	// first-frame model, whose gate refuses it.
+	for _, name := range []string{"wan2.7-t2v", "wan3.0-video", "wan2.6-t2v", "wan2.1-t2v-plus"} {
+		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); !v.OK {
 			t.Fatalf("wan family %q must be supported, got %+v", name, v)
 		}
+	}
+	if v := payload.Supports(Candidate{ProviderModelName: "wan2.7-i2v", BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); v.OK || !strings.Contains(v.Reason, "generates video from a first frame image") {
+		t.Fatalf("a first-frame model must refuse a frameless ask, got %+v", v)
+	}
+	// The same model serves the ask once it carries the frame it renders
+	// from.
+	referenced, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model": "m", "prompt": "p",
+		"input_reference": map[string]any{"image_url": "https://example.test/first.png"},
+	}))
+	if rej != nil {
+		t.Fatalf("admit refused: %+v", rej)
+	}
+	if v := referenced.Supports(Candidate{ProviderModelName: "wan2.7-i2v", BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); !v.OK {
+		t.Fatalf("a first-frame model must serve a carried frame, got %+v", v)
 	}
 }
 
@@ -405,13 +421,107 @@ func TestVideoPayloadKlingWhitelistVerdicts(t *testing.T) {
 	// The model name rides in the submit path, so a name without an
 	// endpoint would dial a route that does not exist — refused per
 	// candidate, the same shape the wan family gate takes.
-	v := payload.Supports(Candidate{ProviderModelName: "kling-2.6", BaseURL: "https://api-beijing.klingai.com"})
+	v := payload.Supports(Candidate{ProviderModelName: "kling-2.6", BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"})
 	if v.OK || v.Reason != klingModelUnsupported {
 		t.Fatalf("a model off the endpoint list must be refused with its own reason, got %+v", v)
 	}
 	for _, name := range []string{"kling-3.0", "kling-3.0-turbo"} {
-		if v := payload.Supports(Candidate{ProviderModelName: name, BaseURL: "https://api-beijing.klingai.com"}); !v.OK {
+		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"}); !v.OK {
 			t.Fatalf("endpoint-listed model %q must be supported, got %+v", name, v)
 		}
 	}
+}
+
+// The gates judge in order, and a candidate that breaks several reports the
+// outermost one: dialect before billing, reference before tier, tier before
+// seconds. An empty billing mode reads as the token billing it would settle
+// with, and an empty reference object is the text generation it is.
+func TestVideoGateOrder(t *testing.T) {
+	dashScopeCandidate := func(name, billingMode string) Candidate {
+		return Candidate{
+			ProviderModelName: name, BillingMode: billingMode,
+			BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		}
+	}
+	admit := func(t *testing.T, fields map[string]any) Payload {
+		t.Helper()
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, fields))
+		if rej != nil {
+			t.Fatalf("admit refused: %+v", rej)
+		}
+		return payload
+	}
+
+	t.Run("the dialect gate precedes the billing gate", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p"})
+		v := payload.Supports(Candidate{ProviderModelName: "sora-2", BillingMode: BillingModeToken, BaseURL: "https://api.openai.com/v1"})
+		if v.OK || v.Reason != openAIVideoUnsupported {
+			t.Fatalf("a base no dialect speaks must refuse at the first gate, got %+v", v)
+		}
+	})
+
+	t.Run("the reference gate precedes the tier gate", func(t *testing.T) {
+		// The first-frame model with a 480P ask — a tier its row lacks — and
+		// no frame: the reference refusal is the one reported.
+		prev := isDashScopeBase
+		isDashScopeBase = func(string) bool { return true }
+		t.Cleanup(func() { isDashScopeBase = prev })
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p", "size": "640x640"})
+		v := payload.Supports(dashScopeCandidate("wan2.7-i2v", BillingModeVideo))
+		if v.OK || !strings.Contains(v.Reason, "generates video from a first frame image") {
+			t.Fatalf("the reference gate must fire before the tier gate, got %+v", v)
+		}
+	})
+
+	t.Run("the tier gate precedes the seconds gate", func(t *testing.T) {
+		// A flash row with a 4K ask — a tier it does not generate — for three
+		// seconds, below its documented minimum: the tier refusal is the one
+		// reported.
+		prev := isArkBase
+		isArkBase = func(string) bool { return true }
+		t.Cleanup(func() { isArkBase = prev })
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p", "seconds": 3, "size": "3840x2160"})
+		if v := payload.Supports(Candidate{ProviderModelName: "doubao-seedance-2-5-flash-260128", BillingMode: BillingModeVideo, BaseURL: "https://ark.cn-beijing.volces.com/api/v3"}); v.OK || !strings.Contains(v.Reason, "does not generate 4K video") {
+			t.Fatalf("the tier gate must fire before the seconds gate, got %+v", v)
+		}
+	})
+
+	t.Run("the billing gate precedes the capability gates", func(t *testing.T) {
+		// A listed model billed token with an ask its range would also
+		// refuse: the billing refusal is the one reported, because whether
+		// the mapping even prices this request is the outermost question.
+		prev := isDashScopeBase
+		isDashScopeBase = func(string) bool { return true }
+		t.Cleanup(func() { isDashScopeBase = prev })
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p", "seconds": 20})
+		v := payload.Supports(dashScopeCandidate("wan2.7-t2v", BillingModeToken))
+		if v.OK || !strings.Contains(v.Reason, "candidate bills token") {
+			t.Fatalf("the billing gate must fire before the capability gates, got %+v", v)
+		}
+	})
+
+	t.Run("an empty billing mode reads as token", func(t *testing.T) {
+		prev := isDashScopeBase
+		isDashScopeBase = func(string) bool { return true }
+		t.Cleanup(func() { isDashScopeBase = prev })
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p"})
+		v := payload.Supports(dashScopeCandidate("wan2.7-t2v", ""))
+		want := "candidate bills token; a video model's candidate must bill per second or per million tokens of video"
+		if v.OK || v.Reason != want {
+			t.Fatalf("an empty billing mode must be refused as token, got %+v", v)
+		}
+	})
+
+	t.Run("an empty reference object is no reference", func(t *testing.T) {
+		prev := isDashScopeBase
+		isDashScopeBase = func(string) bool { return true }
+		t.Cleanup(func() { isDashScopeBase = prev })
+		payload := admit(t, map[string]any{
+			"model": "m", "prompt": "p", "input_reference": map[string]any{},
+		})
+		v := payload.Supports(dashScopeCandidate("wan2.7-i2v", BillingModeVideo))
+		if v.OK || !strings.Contains(v.Reason, "generates video from a first frame image") {
+			t.Fatalf("a present-but-empty reference must count as none, got %+v", v)
+		}
+	})
 }

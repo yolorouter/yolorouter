@@ -2,13 +2,16 @@ package gateway
 
 // The video modality: the caller-facing half of the OpenAI Videos job
 // dialect over the wan task dialect. The door parses and judges the
-// caller's ask (ticket 01); here the payload picks candidates that can
-// speak a video task upstream, submits on the kernel's wire, and turns an
-// accepted task into a durable row plus the queued job resource the
-// caller polls. Settlement is permanently absent from the submit request:
-// a video bill is decided when a completed job is observed, not when the
-// job is accepted, so FinalizeUsage is nil on this path by design rather
-// than by omission.
+// caller's ask against the API's own vocabulary; here the payload picks
+// candidates through five per-candidate gates — the dialect and model a
+// base speaks, how the mapping bills, whether the request's reference
+// image matches what the model generates from, and whether the requested
+// resolution tier and clip length sit inside the model's documented range
+// — submits on the kernel's wire, and turns an accepted task into a
+// durable row plus the queued job resource the caller polls. Settlement is
+// permanently absent from the submit request: a video bill is decided when
+// a completed job is observed, not when the job is accepted, so
+// FinalizeUsage is nil on this path by design rather than by omission.
 
 import (
 	"context"
@@ -149,6 +152,12 @@ func (p *videoPayload) EstimateCost(PricingView) CostEstimate { return CostEstim
 // so analytics keeps one spelling however a caller hit the ceiling.
 const failVideoBudgetExceeded = "video_budget_exceeded"
 
+// failNoRouteSupportsRequest is the fail reason and error code of the
+// exhausted-chain answer when every candidate was refused by this
+// modality's gates: a stable code the request log, the caller's error body,
+// and the console's reason mapping all spell the same way.
+const failNoRouteSupportsRequest = "no_route_supports_request"
+
 const (
 	// openAIVideoUnsupported is the verdict for a candidate on a base
 	// neither task dialect speaks: proxying an OpenAI-shaped video
@@ -166,11 +175,30 @@ const (
 	// provider model is outside the V2 endpoints' body enum — the upstream
 	// would refuse the name, so the gate keeps that answer local.
 	minimaxModelUnsupported = "model not on the minimax v2 endpoint enum this dialect encodes"
-	// minimaxDurationUnsupported is the verdict for the one model-dependent
-	// edge in the door's seconds vocabulary: MiniMax-H3-Max generates
-	// 5-to-15-second clips, so a 4-second ask is refused with the reason
-	// rather than rewritten into a clip the caller never chose.
-	minimaxDurationUnsupported = "h3-max generates 5 to 15 second clips; 4 seconds is not one it can make"
+	// billingModeUnsupported is the billing gate's verdict: a candidate
+	// whose mapping prices some other quantity would settle this request on
+	// numbers that mean something else, so it is skipped rather than
+	// submitted and mispriced.
+	billingModeUnsupported = "candidate bills %s; a video model's candidate must bill per second or per million tokens of video"
+	// referenceRequiredAbsent is the reference gate's verdict for a model
+	// that generates from a first frame: a submit without one has nothing
+	// for it to render, so the candidate is skipped rather than let the
+	// upstream refuse after it accepted the task.
+	referenceRequiredAbsent = "%s generates video from a first frame image; the request carries none"
+	// referenceForbiddenPresent is the reference gate's verdict for a model
+	// that generates from text only: its request shape has no slot a
+	// reference could ride in, so a carried one is a shape the candidate
+	// cannot submit.
+	referenceForbiddenPresent = "%s generates video from text only; the request carries a reference image"
+	// tierUnsupported is the tier gate's verdict: the model's documented
+	// range has no row for the requested resolution tier, so submitting
+	// would either fail upstream or silently degrade to a tier the caller
+	// never chose.
+	tierUnsupported = "%s does not generate %s video"
+	// secondsUnsupported is the seconds gate's verdict: the requested clip
+	// length sits outside the model's documented range, and rewriting it
+	// would bill the caller for a clip they did not ask for.
+	secondsUnsupported = "%s generates %d to %d second clips; %d seconds is not one it can make"
 )
 
 // isArkBase is videos.IsArkBase, overridable in tests for the same
@@ -205,35 +233,112 @@ func ReplaceArkBaseDetectorForTest(detector func(string) bool) (restore func()) 
 	return func() { isArkBase = prev }
 }
 
+// videoRefusal is the verdict shape every gate refusal of this modality
+// returns: not OK, carrying the reason the attempt record quotes, and
+// marked as the modality's own judgment — the mark is what lets the
+// exhausted-chain terminal answer a fully refused walk with the
+// request-shaped 400 instead of the upstream-failure 502.
+func videoRefusal(reason string) CandidateVerdict {
+	return CandidateVerdict{OK: false, Reason: reason, LocalRefusal: true}
+}
+
+// carriesReference answers whether the parsed request actually carries a
+// reference image a submit would hold: a reference that arrived
+// present-but-empty is the text generation it is on every dialect's wire,
+// so the reference gate judges content, not the key's presence. (A file_id
+// reference never reaches here — the door refuses it first.)
+func carriesReference(ref *videos.InputRef) bool {
+	if ref == nil {
+		return false
+	}
+	return ref.ImageURL != "" || (ref.File != nil && len(ref.File.Data) > 0)
+}
+
+// Supports judges one candidate against the request, gate by gate, and
+// stops at the first gate the candidate fails — its reason is the one the
+// attempt record keeps, and the last one a fully refused walk answers
+// with. The gates order from "is this even a candidate of ours" to the
+// finest capability facts, so a refusal names the outermost problem first.
+//
+// The capability gates (reference, tier, seconds) judge only a model the
+// capability tables list: a name no row covers — an inference endpoint id,
+// an older family — passes through unjudged for the upstream to answer,
+// exactly as it always has.
 func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
+	// Gate 1 — dialect and model: the request must be submittable in a task
+	// dialect this build speaks, to a model that dialect can encode.
+	var capability videos.ModelCapability
+	listed := false
 	switch {
 	case isArkBase(cand.BaseURL):
 		// One uniform endpoint family serves every Ark video model, and
 		// the model field also accepts inference endpoint ids — a name
 		// gate would refuse spellings the endpoint answers to, so the
 		// probe judges the mapping instead.
+		capability, listed = videos.ArkModelCapability(cand.ProviderModelName)
 	case isDashScopeBase(cand.BaseURL):
 		if videos.DashScopeModelFamily(cand.ProviderModelName) == videos.DashScopeFamilyNone {
-			return CandidateVerdict{OK: false, Reason: wanFamilyUnsupported}
+			return videoRefusal(wanFamilyUnsupported)
 		}
+		capability, listed = videos.DashScopeModelCapability(cand.ProviderModelName)
 	case isKlingBase(cand.BaseURL):
 		if !videos.KlingModelSupported(cand.ProviderModelName) {
-			return CandidateVerdict{OK: false, Reason: klingModelUnsupported}
+			return videoRefusal(klingModelUnsupported)
 		}
+		capability, listed = videos.KlingModelCapability(cand.ProviderModelName)
 	case isMiniMaxBase(cand.BaseURL):
 		if !videos.MiniMaxModelSupported(cand.ProviderModelName) {
-			return CandidateVerdict{OK: false, Reason: minimaxModelUnsupported}
+			return videoRefusal(minimaxModelUnsupported)
 		}
-		// The door judged the seconds vocabulary once for every dialect;
-		// this judge is the one model-dependent edge in it — refused with
-		// a reason, never rewritten (a compat clamp would bill the caller
-		// for a clip they did not ask for, or deliver one they cannot
-		// predict).
-		if !videos.MiniMaxDurationSupported(cand.ProviderModelName, p.effectiveSeconds()) {
-			return CandidateVerdict{OK: false, Reason: minimaxDurationUnsupported}
-		}
+		capability, listed = videos.MiniMaxModelCapability(cand.ProviderModelName)
 	default:
-		return CandidateVerdict{OK: false, Reason: openAIVideoUnsupported}
+		return videoRefusal(openAIVideoUnsupported)
+	}
+	// Gate 2 — billing mode: the mapping row's stored spelling is
+	// normalized here, at the point the verdict is worded, so an unset mode
+	// reads as the token billing it would settle with. A token-priced (or
+	// otherwise mispriced) mapping would settle this request on numbers
+	// that mean something else — skipped, never reinterpreted.
+	switch mode := NormalizeBillingMode(cand.BillingMode); mode {
+	case BillingModeVideo, BillingModeVideoToken:
+	default:
+		return videoRefusal(fmt.Sprintf(billingModeUnsupported, mode))
+	}
+	// Gates 3 to 5 read the model's documented range; a model the tables do
+	// not list has no range to read and is not judged.
+	if listed {
+		// Gate 3 — reference image: the submit must match how the model
+		// generates. A first-frame model with no frame, or a text-only
+		// model handed one, is a shape the upstream would refuse after
+		// accepting the task — refused here instead.
+		referenced := carriesReference(p.req.InputReference)
+		switch capability.References {
+		case videos.ReferenceRequired:
+			if !referenced {
+				return videoRefusal(fmt.Sprintf(referenceRequiredAbsent, cand.ProviderModelName))
+			}
+		case videos.ReferenceForbidden:
+			if referenced {
+				return videoRefusal(fmt.Sprintf(referenceForbiddenPresent, cand.ProviderModelName))
+			}
+		}
+		// Gate 4 — resolution tier: the size folds onto the shared tier
+		// spelling (the door validated the size, and the dialect default
+		// parses, so the fold always answers); a tier the model's row
+		// lacks is a clip it does not make — skipped rather than silently
+		// degraded to the nearest one it does.
+		if tier, ok := videos.TierForSize(p.effectiveSize()); ok {
+			if _, has := capability.ResolutionWord(tier); !has {
+				return videoRefusal(fmt.Sprintf(tierUnsupported, cand.ProviderModelName, tier))
+			}
+		}
+		// Gate 5 — clip length: outside the model's documented range is a
+		// clip it cannot make, and clamping would bill the caller for a
+		// length they did not ask for.
+		if !capability.SupportsSeconds(p.effectiveSeconds()) {
+			return videoRefusal(fmt.Sprintf(secondsUnsupported,
+				cand.ProviderModelName, capability.MinSeconds, capability.MaxSeconds, p.effectiveSeconds()))
+		}
 	}
 	// Memoize the winner so PrepareUpstream builds the same submit this
 	// verdict approved — the coupling the call-order contract sanctions.

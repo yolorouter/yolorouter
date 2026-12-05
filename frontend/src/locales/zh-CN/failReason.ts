@@ -22,6 +22,7 @@ export default {
   clientDisconnected: '客户端已断开连接',
   panicRecovered: '内部错误（已恢复）',
   allCandidatesFailed: '所有上游候选均失败',
+  noRouteSupportsRequest: '该模型没有已启用的候选能服务此请求',
   requestBudgetExhausted: '请求预算耗尽（时间或重试次数）',
   upstreamRateLimited: '被上游限流',
   contentInspectionRefused: '被上游内容审查拒绝',

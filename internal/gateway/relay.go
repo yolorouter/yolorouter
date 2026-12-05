@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -886,7 +887,10 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 	// plain skipCandidate: request-shaped refusals (capability, build,
 	// egress verdicts) and transient errors say nothing about the
 	// provider's health, and the breaker's own refusal is the recovery path
-	// working, not a dead end.
+	// working, not a dead end. The walked/payload-refused counts need no
+	// provider-level mark here: a dead-end candidate was entered and not
+	// refused by the payload, which is exactly the mismatch the
+	// exhausted-chain terminal answers with the standing 502.
 	skipDeadEndCandidate := func(cand ModelCandidate, provider *Provider, outcome, note string) {
 		skipCandidate(cand, provider, outcome, note)
 		s.st().Bindings().Quarantine(cand.ProviderID)
@@ -935,6 +939,12 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 		// the dispatch URL. Deliberately AFTER the budget gate above: an
 		// iteration that exits there keeps the previous attempt's identity,
 		// which is what the audit row is supposed to show.
+		// The candidate is entered from here on: counted beside BeginCandidate
+		// so the exhausted-chain terminal can tell a walk whose every entered
+		// candidate the payload refused from one that tripped over anything
+		// else — any abandonment below that is not a payload refusal leaves
+		// the counts unequal, and that is the standing 502's whole case.
+		rc.candidatesWalked++
 		rc.attempt.BeginCandidate(&cand)
 
 		// Guard, not gate: filterCandidates already keeps candidates without a
@@ -958,6 +968,10 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 		// window, Allow admits a bounded number of requests as the probes.
 		allowed, circuitGen := s.st().Breaker().Allow(provider.ID, provider.DestinationVersion)
 		if !allowed {
+			// The breaker's refusal is provider-level state, not a judgment
+			// on the request. No special mark: the candidate was entered and
+			// not refused by the payload, and that mismatch is what keeps
+			// the exhausted-chain terminal on the standing 502.
 			skipCandidate(cand, provider, AttemptBadStatus, skipReasonCircuitRefused)
 			continue
 		}
@@ -1044,6 +1058,10 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 		// encodes back from.
 		egress, err := Negotiate(ingress, provider)
 		if err != nil {
+			// The provider rejected the wire this request speaks — a
+			// provider-level answer. No special mark: the candidate was
+			// entered and not refused by the payload, and that mismatch is
+			// what keeps the exhausted-chain terminal on the standing 502.
 			skipCandidate(cand, provider, AttemptBadStatus, "negotiate egress: "+err.Error())
 			continue // mapping failure -> skip candidate
 		}
@@ -1070,6 +1088,10 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 			SupportsStreaming:       cand.SupportsStreaming != nil && *cand.SupportsStreaming,
 			SupportsFunctionCalling: cand.SupportsFunctionCalling != nil && *cand.SupportsFunctionCalling,
 			MaxOutput:               cand.MaxOutput,
+			// How this mapping prices the model, as the row stores it: a
+			// payload whose requests only fit certain billing modes reads
+			// it per candidate and does its own normalizing.
+			BillingMode: cand.BillingMode,
 			// The addressed model's declared default temperature, the same
 			// value on every candidate of the walk — model-row fact, captured
 			// once in Handle.
@@ -1080,6 +1102,16 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 			DeclaredReasoning: rc.declaredReasoning,
 		}
 		if v := adm.payload.Supports(offer); !v.OK {
+			// A refusal the modality marked as its own is counted and
+			// remembered for the exhausted-chain terminal: when the counts
+			// say the walk's every candidate ended this way, the caller is
+			// answered with the request-shaped 400 naming the last refusal,
+			// not the 502 that blames providers nobody talked to. The last
+			// one wins, because the terminal quotes exactly one refusal.
+			if v.LocalRefusal {
+				rc.localRefusal = v.Reason
+				rc.payloadRefusals++
+			}
 			skipCandidate(cand, provider, AttemptBadStatus, v.Reason)
 			continue
 		}
@@ -2038,6 +2070,39 @@ func (s *Service) allCandidatesFailed(c *gin.Context, rc *Exchange, start time.T
 		status, errType := v.CallerFacing(0, "")
 		s.rejectRequest(c, rc, status, errType,
 			"request budget exhausted", v.FailReason(), fact.FaultUpstream, start)
+		return
+	}
+	// Every candidate the walk entered was refused by the payload itself —
+	// the counts match, and a refusal mark exists — so nothing was ever
+	// dispatched and nothing but the request shape stood in the way. The
+	// last refusal is the walk's whole story: answered 400, faulted to the
+	// gateway side. The standing 502 would send the caller to debug
+	// providers that never saw the request, and the refusals each candidate
+	// produced stay on their own attempt records. Anything the counts cannot
+	// vouch for — a provider dead end, a skipped key load, an unbuildable
+	// request, an unmarked payload refusal — leaves the counts unequal, and
+	// that case keeps the 502 below.
+	//
+	// The mark only ever rides a video refusal today, and a video request's
+	// ingress speaks the OpenAI-shaped envelope, so the body carries the
+	// stable code in the envelope's code slot — the one structural place a
+	// dashboard can group this answer by, and the same shape the video
+	// surface's business refusals already write — while the message keeps
+	// the dialect's request-id convention every local OpenAI-shaped error
+	// follows.
+	if rc.localRefusal != "" && rc.attemptsSpent == 0 &&
+		rc.payloadRefusals == rc.candidatesWalked {
+		message := protocols.AppendRequestID(
+			"no enabled route for this model supports the request: "+rc.localRefusal, rc.requestID)
+		body, _ := json.Marshal(map[string]any{"error": map[string]string{
+			"message": message, "type": errTypeInvalidRequest, "code": failNoRouteSupportsRequest,
+		}})
+		setRequestIDHeader(c, rc.requestID)
+		rc.bodies.SetResponse(body)
+		c.Data(http.StatusBadRequest, "application/json; charset=utf-8", body)
+		c.Abort()
+		s.settle(rc, fact.Rejected(http.StatusBadRequest, fact.FaultGateway,
+			failNoRouteSupportsRequest, nil), start, settleOptions{})
 		return
 	}
 	s.rejectRequest(c, rc, http.StatusBadGateway, errTypeUpstream,
