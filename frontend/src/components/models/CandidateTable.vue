@@ -112,10 +112,10 @@ import ResponsiveDataTable from '../common/ResponsiveDataTable.vue'
 import ResponsiveDropdown from '../common/ResponsiveDropdown.vue'
 import CandidateUnpricedTag from './CandidateUnpricedTag.vue'
 import { columnTitle, STATUS_COL_WIDTH } from '../../utils/columnTitle'
+import { billingModeDisplay } from '../../utils/billingModeDisplay'
 import { candidatePriceLines } from '../../utils/candidatePriceLines'
 import { renderProbeStateTag } from '../../utils/probeStateTag'
 import { capabilityState } from '../../utils/modelStatusDisplay'
-import type { BillingMode } from '../../api/models'
 import { candidateVerificationFilterOptions, useCandidateTableFilter } from '../../composables/useCandidateTableFilter'
 import type { ClientPagination } from '../../composables/useClientPagination'
 
@@ -257,19 +257,6 @@ function onCheckedKeys(keys: Array<string | number>) {
   emit('update:checkedRowKeys', keys)
 }
 
-// The mode tag the model page's price column leads with: label and tag color
-// keyed to the same billing-mode vocabulary, one table instead of two parallel
-// ternary cascades drifting apart. Image and both video modes carry their own
-// tier tables; token reads the per-million slots — colors keep the families
-// distinct at a glance.
-function billingModeTag(mode: BillingMode): { labelKey: string; tagType: 'info' | 'success' | 'default' } {
-  if (mode === 'image') return { labelKey: 'models.billingPerImage', tagType: 'info' }
-  if (mode === 'video') return { labelKey: 'models.billingPerVideo', tagType: 'success' }
-  if (mode === 'video_token') return { labelKey: 'models.billingModeVideoToken', tagType: 'success' }
-  if (mode === 'audio') return { labelKey: 'models.billingModeAudio', tagType: 'info' }
-  return { labelKey: 'models.billingPerToken', tagType: 'default' }
-}
-
 // Capability cells render each state distinctly. An unconfirmed capability is
 // not a failure — routing ignores these flags entirely — it just means no
 // probe has confirmed it yet, so the tag is clickable to retest rather than
@@ -355,7 +342,7 @@ const columns = computed<DataTableColumns<Row>>(() => {
     minWidth: price.minWidth ?? 120,
     render: (row) => {
       if (!price.showBillingModeTag) return h('div', candidatePriceLines(row, t))
-      const tag = billingModeTag(row.billing_mode)
+      const tag = billingModeDisplay(row.billing_mode)
       const modeTag = h(NTag, { size: 'tiny', bordered: false, type: tag.tagType }, { default: () => t(tag.labelKey) })
       return h('div', { style: 'display:flex;flex-direction:column;align-items:flex-start;gap:2px;' }, [
         modeTag,

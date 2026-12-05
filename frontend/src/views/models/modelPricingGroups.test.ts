@@ -10,7 +10,7 @@
 // page suites.
 import { describe, expect, it } from 'vitest'
 import type { Model, ModelCandidate } from '../../api/models'
-import { billingModeDisplay, buildPricingGroups } from './modelPricingGroups'
+import { buildPricingGroups } from './modelPricingGroups'
 
 // A minimal model fixture (the group builder reads id / name / candidates).
 function modelFixture(id: number, name: string, candidates: ModelCandidate[]): Model {
@@ -135,11 +135,5 @@ describe('modelPricingGroups video_token rows', () => {
       'beta-video-token',
       'zeta-video-token',
     ])
-  })
-
-  it('names the per-million-token video mode its own tag instead of the token default', () => {
-    expect(billingModeDisplay('video_token')).toEqual({ labelKey: 'models.billingModeVideoToken', tagType: 'success' })
-    expect(billingModeDisplay('token')).toEqual({ labelKey: 'models.billingPerToken', tagType: 'default' })
-    expect(billingModeDisplay('video')).toEqual({ labelKey: 'models.billingPerVideo', tagType: 'success' })
   })
 })

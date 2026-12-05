@@ -16,7 +16,7 @@
 // on a header.
 
 import { candidateUnpriced } from '../../utils/imagePriceSummary'
-import type { BillingMode, Model, ModelCandidate } from '../../api/models'
+import type { Model, ModelCandidate } from '../../api/models'
 
 /** One mapping row inside a group: the candidate plus the model it belongs
  * to (the group context every row filter and edit action needs). */
@@ -156,14 +156,4 @@ export function filterPricingGroups(groups: PricingGroup[], applied: PricingFilt
     visible.push({ ...group, rows, ...groupMetrics(rows) })
   }
   return visible
-}
-
-/** The billing-mode tag the row renders (label key + tag color), keyed to
- * the same billing-mode vocabulary the mapping tables use. */
-export function billingModeDisplay(mode: BillingMode): { labelKey: string; tagType: 'info' | 'success' | 'default' } {
-  if (mode === 'image') return { labelKey: 'models.billingPerImage', tagType: 'info' }
-  if (mode === 'video') return { labelKey: 'models.billingPerVideo', tagType: 'success' }
-  if (mode === 'video_token') return { labelKey: 'models.billingModeVideoToken', tagType: 'success' }
-  if (mode === 'audio') return { labelKey: 'models.billingModeAudio', tagType: 'info' }
-  return { labelKey: 'models.billingPerToken', tagType: 'default' }
 }
