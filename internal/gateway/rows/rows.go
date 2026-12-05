@@ -206,10 +206,11 @@ const (
 	ModelStatusDisabled             = 2
 	ModelCandidateStatusDisabled    = 2
 
-	BillingModeToken = "token"
-	BillingModeImage = "image"
-	BillingModeVideo = "video"
-	BillingModeAudio = "audio"
+	BillingModeToken      = "token"
+	BillingModeImage      = "image"
+	BillingModeVideo      = "video"
+	BillingModeAudio      = "audio"
+	BillingModeVideoToken = "video_token"
 
 	MeterRequests = "requests"
 	MeterTokens   = "tokens"
@@ -304,14 +305,30 @@ func ParseImagePricingTiers(raw string) *ImagePricingTiers {
 	return &tiers
 }
 
-// VideoPricingTier is one rung of the per-second price table.
+// normalizeVideoTierName folds a tier name (or a request's resolution)
+// into the comparison form: surrounding whitespace stripped, case
+// folded, so a table written in a vendor's lowercase dialect still
+// prices what it names. The stored spelling is never rewritten by this —
+// it is only the matching key. The names it can produce are the closed
+// set the save-time vocabulary admits (480P, 720P, 1080P, 4K), written
+// once there and matched by shape here.
+func normalizeVideoTierName(name string) string {
+	return strings.ToUpper(strings.TrimSpace(name))
+}
+
+// VideoPricingTier is one rung of the tier price table, shared by the
+// per-second and per-million-tokens video billing modes. An empty
+// Resolution is the generic tier: what a request prices at when its
+// resolution matches no named tier. A non-empty Resolution must spell a
+// standard tier name (case- and whitespace-insensitive at save time,
+// stored as written).
 type VideoPricingTier struct {
 	Resolution    string  `json:"resolution"`
 	PurchasePrice float64 `json:"purchase_price"`
 	SellPrice     float64 `json:"sell_price"`
 }
 
-// VideoPricingTiers is a candidate's per-second video price table.
+// VideoPricingTiers is a candidate's tier video price table.
 type VideoPricingTiers struct {
 	Tiers []VideoPricingTier `json:"tiers"`
 }
@@ -332,7 +349,7 @@ func ParseVideoPricingTiers(raw string) *VideoPricingTiers {
 // vocabulary: empty and unknown become token, the historical default.
 func NormalizeBillingMode(mode string) string {
 	switch mode {
-	case BillingModeImage, BillingModeVideo, BillingModeAudio:
+	case BillingModeImage, BillingModeVideo, BillingModeAudio, BillingModeVideoToken:
 		return mode
 	default:
 		return BillingModeToken
@@ -379,14 +396,21 @@ func normalizeSizeAxis(size string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(size, "x", "*"), "X", "*")
 }
 
-// ResolveSellPrice matches a resolution against the per-second table;
-// an empty tier resolution is the wildcard.
+// ResolveSellPrice matches a resolution against the tier table under the
+// same fold the save-time check applies — surrounding whitespace trimmed,
+// case insensitive — so a table spelled in a vendor dialect prices what
+// it names; the stored spelling itself is never rewritten. An empty tier
+// resolution is the wildcard. First match wins, so a table that lists the
+// wildcard before a named tier has decided what it wants.
 func (t *VideoPricingTiers) ResolveSellPrice(resolution string) (price float64, ok bool) {
 	if t == nil {
 		return 0, false
 	}
 	for _, tier := range t.Tiers {
-		if tier.Resolution == "" || tier.Resolution == resolution {
+		if tier.Resolution == "" {
+			return tier.SellPrice, true
+		}
+		if normalizeVideoTierName(tier.Resolution) == normalizeVideoTierName(resolution) {
 			return tier.SellPrice, true
 		}
 	}

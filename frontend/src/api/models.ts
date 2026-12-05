@@ -56,10 +56,12 @@ export interface ModelCandidate {
 export type SchedulingMode = 'failover' | 'balanced'
 
 /** What settlement prices a row in: token prices, the per-image tier table,
- * or the per-second video tier table. Mirrors the Go vocabulary
- * (model.BillingModeToken / BillingModeImage / BillingModeVideo) — the
- * backend normalizes every stored value onto it. */
-export type BillingMode = 'token' | 'image' | 'video' | 'audio'
+ * or the tier video table under either unit — per delivered second ('video')
+ * or per million delivered tokens ('video_token'). Mirrors the Go vocabulary
+ * (model.BillingModeToken / BillingModeImage / BillingModeVideo /
+ * BillingModeAudio / BillingModeVideoToken) — the backend normalizes every
+ * stored value onto it. */
+export type BillingMode = 'token' | 'image' | 'video' | 'audio' | 'video_token'
 
 export interface Model {
   id: number

@@ -1,10 +1,13 @@
 package modeladmin
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient"
+	"github.com/yolorouter/yolorouter/internal/testutil"
+	"github.com/yolorouter/yolorouter/pkg/errcode"
 )
 
 // These tests exercise unexported classification internals directly; the
@@ -125,3 +128,36 @@ func TestRoutableIsExactlyTheAbsenceOfAReason(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// A failed provider lookup that is not a missing row is a database
+// problem, not a billing refusal: it must reach the caller as itself, so
+// an infra failure answers as an internal error instead of the 400 an
+// admin would try to fix by re-editing the declaration. Driven directly
+// against the unexported resolver with this test's own database closed
+// underneath — a failure the lookup cannot classify as "row absent", and
+// one no other test in either package shares.
+func TestBillingDeclarationUpstreamKeepsDatabaseFailuresUnwrapped(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	svc := NewModelService(db, testutil.ProviderSecrets(), nil)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("open underlying sql.DB: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close underlying sql.DB: %v", err)
+	}
+
+	// A mode that never reads the upstream stays independent of the
+	// database: the lookup is skipped, not failed.
+	if got, err := svc.billingDeclarationUpstream(1, model.BillingModeVideo); err != nil || got != "" {
+		t.Fatalf("a mode without an upstream rule must skip the lookup, got %q, %v", got, err)
+	}
+
+	_, err = svc.billingDeclarationUpstream(1, model.BillingModeVideoToken)
+	if err == nil {
+		t.Fatal("a lookup over a closed database must fail")
+	}
+	if errors.Is(err, errcode.ErrModelBillingInvalid) {
+		t.Fatalf("a database failure must not masquerade as the billing sentinel, got: %v", err)
+	}
+}

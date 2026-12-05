@@ -20,6 +20,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/pricecatalog"
 	"github.com/yolorouter/yolorouter/internal/protocols"
+	"github.com/yolorouter/yolorouter/internal/protocols/videos"
 	"github.com/yolorouter/yolorouter/internal/providerproto"
 	"github.com/yolorouter/yolorouter/internal/repository"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient"
@@ -595,8 +596,8 @@ type CreateCandidateInput struct {
 	// the create default is the token mode every candidate had before.
 	BillingMode       string
 	ImagePricingTiers *model.ImagePricingTiers
-	// VideoPricingTiers is the per-second table a video-mode create
-	// requires, in the shared frontend editor's shape.
+	// VideoPricingTiers is the tier table a video-billed create requires
+	// (either video unit reads it), in the shared frontend editor's shape.
 	VideoPricingTiers *model.VideoPricingTiers
 	// AudioUnitPrice is the per-million-characters price an audio-mode
 	// create carries. Nil is a legal unpriced declaration (the row bills as
@@ -1045,7 +1046,11 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 	// though a failing probe would have left nothing stored. Resolving the
 	// billing declaration here also surfaces its own rejections before the
 	// probe rather than after it.
-	billingMode, tiersJSON, _, _, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice)
+	upstreamBaseURL, err := s.billingDeclarationUpstream(input.ProviderID, input.BillingMode)
+	if err != nil {
+		return nil, err
+	}
+	billingMode, tiersJSON, _, _, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice, upstreamBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1096,7 +1101,11 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 func (s *ModelService) createCandidateWithProbeResults(
 	modelID uint, input CreateCandidateInput, providerModelName string, report CandidateTestReport, now time.Time,
 ) (*CandidateView, error) {
-	billingMode, tiersJSON, videoTiersJSON, audioPrice, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice)
+	upstreamBaseURL, err := s.billingDeclarationUpstream(input.ProviderID, input.BillingMode)
+	if err != nil {
+		return nil, err
+	}
+	billingMode, tiersJSON, videoTiersJSON, audioPrice, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice, upstreamBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1193,15 +1202,54 @@ func (s *ModelService) insertCandidateWithSortOrder(candidate *model.ModelCandid
 	return lastErr
 }
 
+// videoTokenUpstreamSentence is the save-time refusal reason for a
+// per-million-tokens video declaration on an upstream outside the one
+// vendor family whose task query reports token usage: any other base
+// would sell a mode it can never settle.
+const videoTokenUpstreamSentence = "per-million-tokens video billing needs an upstream that reports token usage (Volcengine Ark)"
+
+// videoTokenUpstreamError wraps that reason in the billing sentinel the
+// admin API maps to its 400 / 12109 envelope.
+func videoTokenUpstreamError() error {
+	return fmt.Errorf("%w: %s", errcode.ErrModelBillingInvalid, videoTokenUpstreamSentence)
+}
+
+// billingDeclarationUpstream resolves the provider fact a billing
+// declaration is judged against: the upstream base URL, which only the
+// per-million-tokens video mode reads — it must point at the one vendor
+// whose task query reports token usage, or the mode could never settle.
+// Every other mode ignores it, so the lookup is skipped rather than
+// spent. A missing provider row is judged the same as a non-matching
+// one — no provider row means no token-reporting upstream. Any other
+// lookup failure is a database problem, not a declaration problem, and
+// travels as itself rather than disguised as a billing refusal.
+func (s *ModelService) billingDeclarationUpstream(providerID uint, mode string) (string, error) {
+	if mode != model.BillingModeVideoToken {
+		return "", nil
+	}
+	p, err := repository.FindProviderByID(s.db, providerID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", videoTokenUpstreamError()
+		}
+		return "", err
+	}
+	return p.BaseURL, nil
+}
+
 // resolveBillingDeclaration validates a candidate's billing declaration
 // and returns its stored form. An empty mode is the token default; image
 // mode must carry a table that prices (validated, then serialized), because
 // an image-mode candidate without a table prices nothing and the write path
-// is where that mistake should stop — and video mode carries the same rule
-// for its per-second table. Audio mode prices off one column, so its only
-// check is the sign: nil is a legal unpriced declaration, a negative is a
-// typo that would bill backwards.
-func resolveBillingDeclaration(mode string, tiers *model.ImagePricingTiers, videoTiers *model.VideoPricingTiers, audioPrice *float64) (string, string, string, *float64, error) {
+// is where that mistake should stop — and both video modes carry the same
+// rule for their shared tier table, the per-second and per-million-tokens
+// readers around one shape. The per-million-tokens mode additionally
+// demands an upstream that reports token usage, judged by upstreamBaseURL
+// (see billingDeclarationUpstream): its money can only be observed there.
+// Audio mode prices off one column, so its only check is the sign: nil is
+// a legal unpriced declaration, a negative is a typo that would bill
+// backwards.
+func resolveBillingDeclaration(mode string, tiers *model.ImagePricingTiers, videoTiers *model.VideoPricingTiers, audioPrice *float64, upstreamBaseURL string) (string, string, string, *float64, error) {
 	if mode == "" {
 		mode = model.BillingModeToken
 	}
@@ -1220,7 +1268,10 @@ func resolveBillingDeclaration(mode string, tiers *model.ImagePricingTiers, vide
 			return "", "", "", nil, fmt.Errorf("%w: %v", errcode.ErrModelBillingInvalid, err)
 		}
 		tiersJSON = out
-	case model.BillingModeVideo:
+	case model.BillingModeVideo, model.BillingModeVideoToken:
+		if mode == model.BillingModeVideoToken && !videos.IsArkBase(upstreamBaseURL) {
+			return "", "", "", nil, videoTokenUpstreamError()
+		}
 		if videoTiers == nil {
 			return "", "", "", nil, fmt.Errorf("%w: video billing mode needs a pricing table", errcode.ErrModelBillingInvalid)
 		}
@@ -1251,7 +1302,11 @@ func (s *ModelService) CreateModelCandidate(ctx context.Context, modelID uint, i
 	if providerModelName == "" {
 		providerModelName = m.Name
 	}
-	billingMode, tiersJSON, videoTiersJSON, audioPrice, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice)
+	upstreamBaseURL, err := s.billingDeclarationUpstream(input.ProviderID, input.BillingMode)
+	if err != nil {
+		return nil, err
+	}
+	billingMode, tiersJSON, videoTiersJSON, audioPrice, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice, upstreamBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1749,6 +1804,19 @@ func (s *ModelService) UpdateModelCandidate(ctx context.Context, id uint, input 
 		if input.BillingMode != nil {
 			mode = *input.BillingMode
 		}
+		// Switching between the two video modes must carry the table in the
+		// same edit: the stored numbers share their field names across the
+		// modes but not their unit — per-second and per-million-tokens — so
+		// inheriting the old table across the switch would read a 0.6/second
+		// rate as 0.6 per million tokens. Every other mode switch keeps the
+		// documented inherit-or-replace behavior.
+		oldMode := model.NormalizeBillingMode(candidate.BillingMode)
+		newMode := model.NormalizeBillingMode(mode)
+		switchesVideoUnit := (oldMode == model.BillingModeVideo && newMode == model.BillingModeVideoToken) ||
+			(oldMode == model.BillingModeVideoToken && newMode == model.BillingModeVideo)
+		if switchesVideoUnit && input.VideoPricingTiers == nil {
+			return nil, fmt.Errorf("%w: switching between per-second and per-million-tokens video billing requires a new price table", errcode.ErrModelBillingInvalid)
+		}
 		tiers := model.ParseImagePricingTiers(candidate.ImagePricingTiers)
 		if input.ImagePricingTiers != nil {
 			tiers = input.ImagePricingTiers
@@ -1760,7 +1828,11 @@ func (s *ModelService) UpdateModelCandidate(ctx context.Context, id uint, input 
 		if input.AudioUnitPrice != nil {
 			audioPrice = input.AudioUnitPrice
 		}
-		resolvedMode, resolvedTiers, resolvedVideoTiers, resolvedAudioPrice, err := resolveBillingDeclaration(mode, tiers, videoTiers, audioPrice)
+		upstreamBaseURL, err := s.billingDeclarationUpstream(candidate.ProviderID, mode)
+		if err != nil {
+			return nil, err
+		}
+		resolvedMode, resolvedTiers, resolvedVideoTiers, resolvedAudioPrice, err := resolveBillingDeclaration(mode, tiers, videoTiers, audioPrice, upstreamBaseURL)
 		if err != nil {
 			return nil, err
 		}
@@ -1790,7 +1862,7 @@ func (s *ModelService) UpdateModelCandidate(ctx context.Context, id uint, input 
 		declaredSameMode := candidate.PricesDeclared &&
 			model.NormalizeBillingMode(billingMode) == model.NormalizeBillingMode(candidate.BillingMode)
 		switch model.NormalizeBillingMode(billingMode) {
-		case model.BillingModeImage, model.BillingModeVideo:
+		case model.BillingModeImage, model.BillingModeVideo, model.BillingModeVideoToken:
 			// A resolved tier mode always carries a pricing table —
 			// resolveBillingDeclaration refuses the mode without one — so
 			// the table's presence is the whole verdict and there is

@@ -63,6 +63,24 @@ type VideoTask struct {
 	// UsageSeconds is the observed billable duration the upstream
 	// reported (normalized by the querier); zero until completion.
 	UsageSeconds int `gorm:"not null;default:0" json:"usage_seconds"`
+	// UsageMS is that same observation at its native precision,
+	// milliseconds, so a job the upstream reports as 5.5 seconds settles
+	// on 5500 rather than a pre-rounded 5 or 6. NULL means the duration
+	// was never observed — the row predates the column, or the upstream
+	// reported none — which is a different fact from a zero-length job.
+	// The rounded UsageSeconds stays the statistics/CSV projection; this
+	// column is what money is computed from.
+	UsageMS *int64 `gorm:"column:usage_ms" json:"usage_ms"`
+	// UsageTokens is the token count a per-million-tokens video job
+	// consumed, as the upstream's task query reported. NULL on per-second
+	// rows and on rows whose usage was never observed.
+	UsageTokens *int64 `gorm:"column:usage_tokens" json:"usage_tokens"`
+	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON
+	// the task was priced with when it was submitted. Empty on unpriced
+	// rows and rows created before the column — and empty reads as the
+	// legacy "seconds × stored rate" settlement, never as a zero unit
+	// price, so history settles the same way no matter when it completes.
+	PricingSnapshot string `gorm:"column:pricing_snapshot;type:text;not null;default:''" json:"pricing_snapshot"`
 
 	// EstimatedMicros is the exact upper bound known at submit time
 	// (seconds × snapshot sell price): the budget gate sums it over

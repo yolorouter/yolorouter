@@ -129,8 +129,9 @@ type createCandidateRequest struct {
 	// here would be a second copy of it.
 	BillingMode       string                 `json:"billing_mode"`
 	ImagePricingTiers *imagePricingTiersBody `json:"image_pricing_tiers"`
-	// VideoPricingTiers is the per-second table a video-mode candidate
-	// requires; same validation-home rule as the image table.
+	// VideoPricingTiers is the tier table a video-billed candidate
+	// requires (either video unit reads it); same validation-home rule as
+	// the image table.
 	VideoPricingTiers *videoPricingTiersBody `json:"video_pricing_tiers"`
 	// AudioUnitPrice is the per-million-characters price an audio-mode
 	// candidate carries; nil is a legal unpriced declaration.

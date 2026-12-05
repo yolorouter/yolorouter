@@ -885,16 +885,20 @@ func priceOrDefault(p *float64) float64 {
 // pricesDeclaredForBilling derives the stored prices_declared fact from the
 // price slots a write actually carries, judged per the row's billing mode —
 // which every caller has already resolved from the same source the row will
-// store. An image- or video-billed row is declared outright: its price lives
-// in a tier table that is validated (or deliberately left pending) on the
-// billing declaration itself, never in these slots. An audio-billed row
+// store. A tier-table row (image, or either video unit) is declared
+// outright: its price lives in a tier table, never in these slots. For
+// image that verdict is about intent, not completeness — an imported image
+// row arrives with its table still empty and counts as declared, the tiers
+// pending an admin's fill-in. A video row today can only come from the
+// manual saves, whose billing resolver refuses a video mode without a
+// table, so a stored video row always carries one. An audio-billed row
 // declares by its character price, absent meaning unpriced. A token-billed
 // row declares when both token slots are present — "present" is
 // submission-shaped, not numeric, because an explicit 0 is a free-price
 // claim: storage 0 counts as filled, and only an absent slot is unpriced.
 func pricesDeclaredForBilling(billingMode string, inputPresent, outputPresent bool, audioPrice *float64) bool {
 	switch model.NormalizeBillingMode(billingMode) {
-	case model.BillingModeImage, model.BillingModeVideo:
+	case model.BillingModeImage, model.BillingModeVideo, model.BillingModeVideoToken:
 		return true
 	case model.BillingModeAudio:
 		return audioPrice != nil

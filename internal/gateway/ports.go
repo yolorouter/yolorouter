@@ -46,6 +46,7 @@ const (
 	BillingModeImage                = rows.BillingModeImage
 	BillingModeVideo                = rows.BillingModeVideo
 	BillingModeAudio                = rows.BillingModeAudio
+	BillingModeVideoToken           = rows.BillingModeVideoToken
 	MeterRequests                   = rows.MeterRequests
 	MeterTokens                     = rows.MeterTokens
 	VideoTaskPending                = rows.VideoTaskPending

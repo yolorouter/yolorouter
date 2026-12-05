@@ -359,17 +359,19 @@ type ModelCandidate struct {
 	// BillingMode says which quantities settlement prices this candidate
 	// in: token (the default every row had before the column), image (per
 	// delivered image, through ImagePricingTiers), video (per delivered
-	// second, through VideoPricingTiers), or audio (per million counted
-	// characters, through AudioUnitPrice).
+	// second, through VideoPricingTiers), audio (per million counted
+	// characters, through AudioUnitPrice), or video_token (per million
+	// delivered video tokens, through the same VideoPricingTiers shape —
+	// the mode around the table says which unit a row sells).
 	BillingMode string `gorm:"column:billing_mode" json:"billing_mode"`
 	// ImagePricingTiers is the per-image price table, stored as the JSON
 	// form model.ImagePricingTiers defines. Only read when BillingMode is
 	// image; parsed leniently on the hot path and validated at save time.
 	ImagePricingTiers string `gorm:"column:image_pricing_tiers" json:"image_pricing_tiers"`
-	// VideoPricingTiers is the per-second price table, stored as the JSON
-	// form model.VideoPricingTiers defines (the shared admin frontend's
-	// editor shape). Only read when BillingMode is video; parsed leniently
-	// on the hot path and validated at save time.
+	// VideoPricingTiers is the tier price table, stored as the JSON form
+	// model.VideoPricingTiers defines (the shared admin frontend's editor
+	// shape). Only read when BillingMode is video or video_token; parsed
+	// leniently on the hot path and validated at save time.
 	VideoPricingTiers string `gorm:"column:video_pricing_tiers" json:"video_pricing_tiers"`
 	// AudioUnitPrice is the per-million-characters price, the single price
 	// an audio-mode candidate bills by (speech has no input/output or tier

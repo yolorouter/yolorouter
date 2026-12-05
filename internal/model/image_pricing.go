@@ -21,10 +21,16 @@ const (
 	// AudioUnitPrice. Speech has no input/output or tier axes, so the mode
 	// carries one number rather than a table.
 	BillingModeAudio = "audio"
+	// BillingModeVideoToken is per-million-tokens video pricing, through
+	// the same VideoPricingTiers shape as the per-second mode: the tier
+	// table carries the unit in the mode around it, so one editor shape
+	// serves both. Only an upstream whose task query reports token usage
+	// can ever settle in this mode, which the save path enforces.
+	BillingModeVideoToken = "video_token"
 )
 
 // ValidBillingModes is the write-path vocabulary.
-var ValidBillingModes = []string{BillingModeToken, BillingModeImage, BillingModeVideo, BillingModeAudio}
+var ValidBillingModes = []string{BillingModeToken, BillingModeImage, BillingModeVideo, BillingModeAudio, BillingModeVideoToken}
 
 // NormalizeBillingMode maps a stored billing_mode onto the vocabulary: the
 // empty pre-migration value reads as the token default, and an unknown value
@@ -33,7 +39,7 @@ var ValidBillingModes = []string{BillingModeToken, BillingModeImage, BillingMode
 // guessing at a table that was never parsed.
 func NormalizeBillingMode(mode string) string {
 	switch mode {
-	case BillingModeImage, BillingModeVideo, BillingModeAudio:
+	case BillingModeImage, BillingModeVideo, BillingModeAudio, BillingModeVideoToken:
 		return mode
 	}
 	return BillingModeToken

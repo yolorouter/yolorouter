@@ -121,6 +121,13 @@ type RequestLog struct {
 	// rows, and pre-column rows — the usage figures then stay the token
 	// counts, so one row always reads in a single billing unit.
 	UsageSeconds int `gorm:"column:usage_seconds" json:"usage_seconds"`
+	// UsageMS is the millisecond-precision form of that same observation,
+	// so a row priced per second with a fractional duration (5.5s) keeps
+	// the exact value its money was computed from rather than the rounded
+	// second. NULL means the duration was never observed: pre-column rows,
+	// per-million-tokens rows (which carry no duration at all), and jobs
+	// whose upstream reported none.
+	UsageMS *int64 `gorm:"column:usage_ms" json:"usage_ms"`
 	// UsageCharacters is how many billable characters a speech request
 	// counted, written whenever the usage report carried a character unit
 	// — priced or not, and in the settling candidate's own billing meter
@@ -133,6 +140,14 @@ type RequestLog struct {
 	// computed from, so a billed row can always explain itself. Empty on
 	// every row not billed per character.
 	AudioPricingSnapshot string `gorm:"column:audio_pricing_snapshot" json:"audio_pricing_snapshot"`
+	// VideoPricingSnapshot is what a video settlement priced by: the
+	// billing mode (per second or per million tokens), the resolution
+	// tier, and the unit price. Written from the same numbers the cost
+	// was computed from, so a billed row can always explain itself — and
+	// so a re-computation anywhere reaches the same number — even after
+	// the candidate's table changes. Empty on every row not billed as a
+	// video.
+	VideoPricingSnapshot string `gorm:"column:video_pricing_snapshot" json:"video_pricing_snapshot"`
 	// Source marks who initiated the request: "" = a normal caller request,
 	// "vision_fallback" = an image-description sub-call the gateway made on
 	// behalf of the request named by ParentRequestID, "playground" = a relay
