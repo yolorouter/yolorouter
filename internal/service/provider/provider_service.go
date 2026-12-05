@@ -1701,6 +1701,10 @@ func (s *ProviderService) GetProviderImpact(id uint, now time.Time) (*ProviderIm
 	// model is already unavailable and loses nothing), this provider currently
 	// gives it a routable candidate, and no other provider does. Anything less
 	// dresses a harmless disable up as an outage.
+	modelsByID := make(map[uint]model.Model, len(models))
+	for _, m := range models {
+		modelsByID[m.ID] = m
+	}
 	servedElsewhere := make(map[uint]bool, len(modelIDs))
 	servedByThis := make(map[uint]bool, len(modelIDs))
 	for _, c := range allCandidates {
@@ -1709,7 +1713,11 @@ func (s *ProviderService) GetProviderImpact(id uint, now time.Time) (*ProviderIm
 		}
 		providerEnabled := c.Provider.ManagementStatus == model.ProviderStatusEnabled
 		hasKey := modeladmin.ProviderHasAvailableKey(keysByProvider[c.ProviderID], c.Provider.DestinationVersion)
-		if modeladmin.CandidateBlockedBy(c, providerEnabled, hasKey) != "" {
+		// The blocked-reason check runs with the model's own output
+		// declaration, so a video-only model's mapping that bills nothing
+		// video-shaped does not count as a source here — the gateway skips
+		// it, exactly as it skips a disabled or unverified row.
+		if modeladmin.CandidateBlockedBy(modelsByID[c.ModelID], c, providerEnabled, hasKey) != "" {
 			continue
 		}
 		if c.ProviderID == id {

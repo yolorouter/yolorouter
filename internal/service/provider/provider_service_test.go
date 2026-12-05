@@ -3173,6 +3173,75 @@ func TestProviderImpactIgnoresUnroutableFallbackCandidates(t *testing.T) {
 	}
 }
 
+// A video-only model whose mapping bills token serves nothing: video requests
+// skip it, so disabling the provider takes no live source away and the impact
+// view must stay quiet. Repricing the same mapping onto a tabled video billing
+// mode is the contrast — from then on it IS the model's source, and the flag
+// must appear.
+func TestProviderImpactSkipsVideoBillingMismatchCandidates(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	now := time.Now().UTC()
+	// video_token may only bill on the ark host, so the provider carries that
+	// base URL for the contrast arm below.
+	providerA, err := providerService.CreateProvider(context.Background(), CreateProviderInput{
+		Name: "video-impact-a", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", KeyLabel: "k1",
+		KeyPlaintext: "sk-abcdefghijklmnopqrstuvwxyz1234", TestModel: "wan-video",
+		ManagementStatus: model.ProviderStatusEnabled,
+	}, now)
+	if err != nil {
+		t.Fatalf("CreateProvider failed: %v", err)
+	}
+
+	modelSvc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+	videoModel, err := modelSvc.CreateModel(modeladmin.CreateModelInput{
+		Name: "video-impact-model", OutputModalities: []string{model.OutputModalityVideo},
+	}, now)
+	if err != nil {
+		t.Fatalf("CreateModel failed: %v", err)
+	}
+	// The legacy shape no save path can produce any more: enabled and verified
+	// but token-billed on a model that only serves video.
+	row := model.ModelCandidate{
+		ModelID: videoModel.ID, ProviderID: providerA.ID, ProviderModelName: "wan-video",
+		BillingMode:        model.BillingModeToken,
+		ManagementStatus:   model.ModelCandidateStatusEnabled,
+		VerificationStatus: model.ModelVerificationStatusPassed,
+		CreatedAt:          now, UpdatedAt: now, PriceUpdatedAt: now,
+	}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatalf("seed legacy candidate: %v", err)
+	}
+
+	impact, err := providerService.GetProviderImpact(providerA.ID, now)
+	if err != nil {
+		t.Fatalf("GetProviderImpact failed: %v", err)
+	}
+	if len(impact.Models) != 1 {
+		t.Fatalf("impact models = %+v, want the one model referencing this provider", impact.Models)
+	}
+	if impact.Models[0].NoOtherRoutableSource {
+		t.Fatal("a token-billed mapping on a video-only model is not a live source; disabling this provider takes nothing away")
+	}
+
+	vt := model.BillingModeVideoToken
+	tabled := &model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+		{Resolution: "720P", PurchasePrice: 40, SellPrice: 70},
+	}}
+	if _, err := modelSvc.UpdateModelCandidate(context.Background(), row.ID, modeladmin.UpdateCandidateInput{
+		BillingMode: &vt, VideoPricingTiers: tabled,
+	}, now); err != nil {
+		t.Fatalf("reprice onto video_token: %v", err)
+	}
+	repaired, err := providerService.GetProviderImpact(providerA.ID, now)
+	if err != nil {
+		t.Fatalf("GetProviderImpact after the repair failed: %v", err)
+	}
+	if len(repaired.Models) != 1 || !repaired.Models[0].NoOtherRoutableSource {
+		t.Fatalf("impact = %+v, want the model flagged once its only mapping really serves video", repaired.Models)
+	}
+}
+
 func TestProviderImpactUnknownProvider(t *testing.T) {
 	providerService, _, _ := newTestProviderService(t)
 	if _, err := providerService.GetProviderImpact(9999, time.Now().UTC()); !errors.Is(err, errcode.ErrProviderNotFound) {

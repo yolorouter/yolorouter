@@ -50,6 +50,7 @@
         :loading="loading"
         :scroll-x="scrollX"
         :row-key="rowKey"
+        :row-props="candidateRowProps"
         :pagination="pagination"
         @update:checked-row-keys="onCheckedKeys"
       >
@@ -124,6 +125,27 @@ import type { ClientPagination } from '../../composables/useClientPagination'
 // one page's rows satisfy the shape.
 type ProbeStateSource = Parameters<typeof renderProbeStateTag>[1]
 type CapabilitySource = { supports_streaming: boolean | null; supports_function_calling: boolean | null }
+
+// The routability fields only the model page's rows carry (the provider
+// page's mapping rows have no routable flag of their own). Read defensively:
+// a row shape without them simply never matches, which is exactly right —
+// only the model page can know a row is unroutable.
+type RoutabilitySource = { routable?: boolean; blocked_by?: string }
+
+// A mapping whose billing cannot price a delivered video (on a model that
+// serves video alone) is the one blocked reason the table renders itself:
+// the row dims and names the repair inline, because the fix is a reprice in
+// this table's own edit dialog — not the provider/key/probe work the status
+// column's hover reasons cover. Both reads key on the server's blocked_by so
+// the display and the enable gate cannot drift apart.
+function isVideoBillingBlocked(row: Row): boolean {
+	const r = row as RoutabilitySource
+	return r.routable === false && r.blocked_by === 'video_billing_mismatch'
+}
+
+function candidateRowProps(row: Row): Record<string, unknown> {
+	return isVideoBillingBlocked(row) ? { style: 'opacity: 0.55;' } : {}
+}
 
 const props = withDefaults(
   defineProps<{
@@ -310,7 +332,13 @@ const columns = computed<DataTableColumns<Row>>(() => {
     // pricing page cannot drift apart again.
     render: (row) => {
       const parts = [h('span', row.provider_model_name || '-'), h(CandidateUnpricedTag, { candidate: row })]
-      return h(NSpace, { size: 6, align: 'center', wrapItem: false }, { default: () => parts })
+      const name = h(NSpace, { size: 6, align: 'center', wrapItem: false }, { default: () => parts })
+      if (!isVideoBillingBlocked(row)) return name
+      const reason = t('models.blockedBy.video_billing_mismatch')
+      return h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+        name,
+        h('span', { style: 'font-size:var(--text-xs); color:var(--color-text-secondary);' }, reason),
+      ])
     },
   })
 

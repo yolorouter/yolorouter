@@ -32,6 +32,14 @@ func TestVideoModelProbesThroughTaskDialect(t *testing.T) {
 
 	report, err := svc.TestAndCreateCandidate(t.Context(), videoModel.ID, modeladmin.CreateCandidateInput{
 		ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+		// A video-only model's enabled mapping must bill video with a price
+		// table — the enable gate refuses a token-billed one before any probe
+		// is spent, so the fixture declares the per-second mode it asks to
+		// enable.
+		BillingMode: model.BillingModeVideo,
+		VideoPricingTiers: &model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+			{Resolution: "720P", PurchasePrice: 0.4, SellPrice: 0.6},
+		}},
 		ManagementStatus: model.ModelCandidateStatusEnabled,
 	}, now)
 	if err != nil {

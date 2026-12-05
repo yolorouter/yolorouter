@@ -100,13 +100,17 @@ const (
 	ModelOutputModalityInvalid = 12108 // output_modalities is not a list of known modality ids
 	ModelBillingInvalid        = 12109 // billing_mode/image_pricing_tiers is not a valid billing declaration
 	ModelInputModalityInvalid  = 12110 // input_modalities is not a list of known modality ids
-	// The three save-time consistency rejections below each name a pair — the
-	// model's capability declaration against its candidate set — that
-	// contradicts itself. They are asserted on both the model save and the
-	// candidate save paths, so neither side can drift the pair apart alone.
+	// The save-time consistency rejections below each name a rule between the
+	// model's capability declaration and its candidate set that contradicts
+	// itself. They are asserted on both the model save and the candidate save
+	// paths, so neither side can drift the pair apart alone; the video rule
+	// additionally binds the two non-save enable paths (the status toggle and
+	// a retest's first-pass auto-enable), where the pair re-assertion itself
+	// does not run.
 	ModelImageBillingMismatch    = 12111 // an image-output model's enabled candidate does not bill per image with a pricing table
 	ModelMaxOutputExceedsContext = 12112 // an enabled candidate's max_output exceeds the model's declared context_length
 	ModelTemperatureInvalid      = 12113 // model temperature is declared outside the [0, 2] closed interval
+	ModelVideoBillingMismatch    = 12114 // a video-output model's enabled candidate does not bill per second or per million tokens of video with a pricing table
 
 	// === User group errors (13xxx) — user group serving three roles at once ===
 	UserGroupNotFound       = 13001
@@ -243,6 +247,7 @@ var ErrorMessages = map[int]string{
 	ModelImageBillingMismatch:    "an image-output model's enabled candidates must bill per image with a pricing table",
 	ModelMaxOutputExceedsContext: "an enabled candidate's max_output must not exceed the model's declared context_length",
 	ModelTemperatureInvalid:      "temperature must be within [0, 2]",
+	ModelVideoBillingMismatch:    "a video-output model's enabled candidates must bill per second or per million tokens of video with a pricing table",
 
 	UserGroupNotFound:       "user group not found",
 	UserGroupNameTaken:      "user group name already taken",
@@ -351,6 +356,7 @@ var (
 	ErrModelImageBillingMismatch    = errors.New(ErrorMessages[ModelImageBillingMismatch])
 	ErrModelMaxOutputExceedsContext = errors.New(ErrorMessages[ModelMaxOutputExceedsContext])
 	ErrModelTemperatureInvalid      = errors.New(ErrorMessages[ModelTemperatureInvalid])
+	ErrModelVideoBillingMismatch    = errors.New(ErrorMessages[ModelVideoBillingMismatch])
 
 	ErrUserGroupNotFound       = errors.New(ErrorMessages[UserGroupNotFound])
 	ErrUserGroupNameTaken      = errors.New(ErrorMessages[UserGroupNameTaken])

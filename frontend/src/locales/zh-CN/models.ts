@@ -222,6 +222,7 @@ export default {
     no_usable_key: '这个供应商没有可用的 Key——新增一个、启用一个，或者重测现有的',
     no_provider_model_name: '还没填这个供应商对该模型的名字',
     not_verified: '还没有测试确认过这个候选——在本行操作菜单里点「重新测试」',
+    video_billing_mismatch: '计费方式需为按秒（视频）或按 token（视频）',
     unknown: '不可路由',
   },
   supportsStreaming_tip: '最近一次测试是否确认该候选支持流式输出。仅作参考，不参与路由判断——未确认也照常接收请求',

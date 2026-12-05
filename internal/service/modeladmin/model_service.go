@@ -173,16 +173,18 @@ type ModelView struct {
 
 // Why a candidate cannot be routed to. Each value names a different repair, and
 // which one applies is the whole question an operator has when a model will not
-// serve: turning a provider back on, adding a key, filling in a name, and
-// running a probe are four unrelated pieces of work.
+// serve: turning a provider back on, adding a key, filling in a name, running
+// a probe, and repricing a video-only model's mapping are unrelated pieces of
+// work.
 //
 // Empty means routable.
 const (
-	CandidateBlockedByOwnStatus   = "candidate_disabled"
-	CandidateBlockedByProvider    = "provider_disabled"
-	CandidateBlockedByNoUsableKey = "no_usable_key"
-	CandidateBlockedByMissingName = "no_provider_model_name"
-	CandidateBlockedByUnverified  = "not_verified"
+	CandidateBlockedByOwnStatus    = "candidate_disabled"
+	CandidateBlockedByProvider     = "provider_disabled"
+	CandidateBlockedByNoUsableKey  = "no_usable_key"
+	CandidateBlockedByMissingName  = "no_provider_model_name"
+	CandidateBlockedByUnverified   = "not_verified"
+	CandidateBlockedByVideoBilling = "video_billing_mismatch"
 )
 
 // CandidateBlockedBy implements the exhaustive routable-candidate list,
@@ -195,10 +197,14 @@ const (
 // The order is the order an operator fixes things in, and it is why only one
 // reason is reported rather than all of them: each step is a precondition of
 // the next. A probe needs an enabled provider with a usable key and a name to
-// probe under, and SetCandidateStatus refuses to enable a candidate that has
-// not passed a probe — so the candidate's own switch comes last, because until
-// everything before it is cleared, flipping it cannot succeed.
-func CandidateBlockedBy(c model.ModelCandidate, providerEnabled, providerHasAvailableKey bool) string {
+// probe under, and the candidate's own switch refuses a candidate that has
+// neither passed a probe nor — on a model that only serves video — carries a
+// video billing declaration able to price a delivered video (the enable gate
+// and this view read the same predicate, so the reason shown here is exactly
+// the gate that would refuse the flip). The candidate's own switch therefore
+// comes last: until everything before it is cleared, flipping it cannot
+// succeed.
+func CandidateBlockedBy(m model.Model, c model.ModelCandidate, providerEnabled, providerHasAvailableKey bool) string {
 	switch {
 	case !providerEnabled:
 		return CandidateBlockedByProvider
@@ -208,6 +214,8 @@ func CandidateBlockedBy(c model.ModelCandidate, providerEnabled, providerHasAvai
 		return CandidateBlockedByMissingName
 	case c.VerificationStatus != model.ModelVerificationStatusPassed:
 		return CandidateBlockedByUnverified
+	case m.OutputVideoExclusive() && !billsDeliverableVideo(c.BillingMode, c.VideoPricingTiers):
+		return CandidateBlockedByVideoBilling
 	case c.ManagementStatus != model.ModelCandidateStatusEnabled:
 		return CandidateBlockedByOwnStatus
 	default:
@@ -292,7 +300,7 @@ func buildCandidateView(c model.ModelCandidate, providerName string, blockedBy s
 // the caller via repository.ListProviderKeysByProviderIDs) so that listing
 // many models doesn't turn into one key query per candidate.
 func (s *ModelService) toModelView(m model.Model, candidates []model.ModelCandidate, keysByProvider map[uint][]model.ProviderKey) ModelView {
-	views := s.buildCandidateViews(candidates, keysByProvider)
+	views := s.buildCandidateViews(m, candidates, keysByProvider)
 	return ModelView{
 		//nolint:staticcheck // SA1019: the API keeps exposing the deprecated
 		// column through the transition; the console reads it until it moves
@@ -329,7 +337,12 @@ func (s *ModelService) toModelDetailView(m model.Model, candidates []model.Model
 	return view
 }
 
-func (s *ModelService) buildCandidateViews(candidates []model.ModelCandidate, keysByProvider map[uint][]model.ProviderKey) []CandidateView {
+// buildCandidateViews maps one model's candidates into their API views. The
+// model rides along because the blocked-reason list needs its output
+// declaration (the video billing reason only applies to a model that serves
+// video alone) — the same model the caller is already building the view for,
+// so both views of one model cannot disagree about a candidate's routability.
+func (s *ModelService) buildCandidateViews(m model.Model, candidates []model.ModelCandidate, keysByProvider map[uint][]model.ProviderKey) []CandidateView {
 	views := make([]CandidateView, 0, len(candidates))
 	for _, c := range candidates {
 		providerEnabled := false
@@ -340,7 +353,7 @@ func (s *ModelService) buildCandidateViews(candidates []model.ModelCandidate, ke
 			providerName = c.Provider.Name
 			hasAvailableKey = ProviderHasAvailableKey(keysByProvider[c.ProviderID], c.Provider.DestinationVersion)
 		}
-		blockedBy := CandidateBlockedBy(c, providerEnabled, hasAvailableKey)
+		blockedBy := CandidateBlockedBy(m, c, providerEnabled, hasAvailableKey)
 		views = append(views, buildCandidateView(c, providerName, blockedBy))
 	}
 	return views
@@ -1050,7 +1063,7 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 	if err != nil {
 		return nil, err
 	}
-	billingMode, tiersJSON, _, _, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice, upstreamBaseURL)
+	billingMode, tiersJSON, videoTiersJSON, _, err := resolveBillingDeclaration(input.BillingMode, input.ImagePricingTiers, input.VideoPricingTiers, input.AudioUnitPrice, upstreamBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,6 +1072,7 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 		enabled:        requestedEnable,
 		billingMode:    billingMode,
 		imageTiersJSON: tiersJSON,
+		videoTiersJSON: videoTiersJSON,
 		maxOutput:      input.MaxOutput,
 	}); err != nil {
 		return nil, err
@@ -1319,6 +1333,7 @@ func (s *ModelService) CreateModelCandidate(ctx context.Context, modelID uint, i
 		enabled:        input.ManagementStatus == model.ModelCandidateStatusEnabled,
 		billingMode:    billingMode,
 		imageTiersJSON: tiersJSON,
+		videoTiersJSON: videoTiersJSON,
 		maxOutput:      input.MaxOutput,
 	}); err != nil {
 		return nil, err
@@ -1643,6 +1658,14 @@ func (s *ModelService) probeAndCommitExistingCandidate(
 }
 
 func (s *ModelService) toCandidateView(c model.ModelCandidate) (*CandidateView, error) {
+	// The single-candidate view must agree with the list views about the same
+	// row, and the blocked-reason list needs the model's output declaration
+	// (the video billing reason keys off a video-only model) — so the model is
+	// fetched here, exactly the row the caller's model view would pass.
+	m, err := repository.FindModelByID(s.db, c.ModelID)
+	if err != nil {
+		return nil, err
+	}
 	provider, err := repository.FindProviderByID(s.db, c.ProviderID)
 	if err != nil {
 		return nil, err
@@ -1652,7 +1675,7 @@ func (s *ModelService) toCandidateView(c model.ModelCandidate) (*CandidateView, 
 		return nil, err
 	}
 	hasAvailableKey := ProviderHasAvailableKey(keys, provider.DestinationVersion)
-	blockedBy := CandidateBlockedBy(c, provider.ManagementStatus == model.ProviderStatusEnabled, hasAvailableKey)
+	blockedBy := CandidateBlockedBy(*m, c, provider.ManagementStatus == model.ProviderStatusEnabled, hasAvailableKey)
 	view := buildCandidateView(c, provider.Name, blockedBy)
 	return &view, nil
 }
@@ -1886,6 +1909,7 @@ func (s *ModelService) UpdateModelCandidate(ctx context.Context, id uint, input 
 		enabled:        targetEnabled,
 		billingMode:    billingMode,
 		imageTiersJSON: imageTiersJSON,
+		videoTiersJSON: videoTiersJSON,
 		maxOutput:      maxOutput,
 	}); err != nil {
 		return nil, err
@@ -2076,6 +2100,20 @@ func (s *ModelService) SetCandidateStatus(id uint, enabled bool, now time.Time) 
 	if err := verifyCandidateEnableAllowed(candidate); err != nil {
 		return err
 	}
+	// The video billing rule is the flip's other precondition, checked after
+	// the verified gate so the refusals surface in the repair order the
+	// blocked-reason list shows (probe first, billing second) — an unverified
+	// row keeps answering with the verification error even when its billing
+	// would also be refused. Only this candidate's declaration is judged: the
+	// toggle is not a candidate save, so the sibling re-assertion does not
+	// run here.
+	m, err := repository.FindModelByID(s.db, candidate.ModelID)
+	if err != nil {
+		return err
+	}
+	if err := validateVideoEnableBilling(*m, *candidate); err != nil {
+		return err
+	}
 	// CAS-guarded on the same verification_status just checked above — a
 	// max-effort-review-style fix applied from day one instead of needing
 	// its own round to discover (the same class of check-then-act race
@@ -2100,13 +2138,15 @@ func (s *ModelService) SetCandidateStatus(id uint, enabled bool, now time.Time) 
 // Enablement follows the verdict in one direction each way. A retest that lands
 // the mapping's FIRST pass enables it — imported and failed mappings sit
 // disabled only because no probe had proven them, and the one-click retest
-// carries the import queue's promise that pass means routable. A mapping whose
-// verification was ALREADY Passed is different: it can only be disabled by an
-// admin's explicit choice, so a re-confirming retest leaves that choice alone.
-// A decisive failure demotes an enabled mapping, because verification_status
-// not being Passed already stops the gateway routing to it; leaving
-// management_status enabled would only make the admin list claim it is serving
-// traffic when it is not.
+// carries the import queue's promise that pass means routable. One exception:
+// on a model that only serves video, a first pass whose billing cannot price a
+// delivered video records the pass but leaves the mapping disabled, because
+// routable means priced here too. A mapping whose verification was ALREADY
+// Passed is different: it can only be disabled by an admin's explicit choice,
+// so a re-confirming retest leaves that choice alone. A decisive failure
+// demotes an enabled mapping, because verification_status not being Passed
+// already stops the gateway routing to it; leaving management_status enabled
+// would only make the admin list claim it is serving traffic when it is not.
 //
 // applied reports whether THIS retest's verdict is the one that was recorded.
 // It is false when a concurrent probe or edit won the commit race — the
@@ -2148,6 +2188,22 @@ func (s *ModelService) RetestModelCandidate(ctx context.Context, id uint, now ti
 		commit.EnableOnPassWhenArmed = true
 	} else {
 		commit.EnableOnPass = candidate.VerificationStatus != model.ModelVerificationStatusPassed
+		// The first pass carries the enable, but only past the video billing
+		// rule: on a video-only model, a mapping whose billing cannot price a
+		// delivered video stays disabled while the verdict records as usual —
+		// re-probing proves the mapping works, never that the price table
+		// exists, so the verdict lands and the admin's repair is the edit.
+		// Only this candidate's declaration is judged; the retest is not a
+		// candidate save, so the sibling re-assertion does not run here.
+		if commit.EnableOnPass {
+			m, err := repository.FindModelByID(s.db, candidate.ModelID)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := validateVideoEnableBilling(*m, *candidate); err != nil {
+				commit.EnableOnPass = false
+			}
+		}
 	}
 	commit.ExpectedManagementStatus = candidate.ManagementStatus
 	// Unconditional, not gated on the status read before probing: a

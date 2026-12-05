@@ -224,6 +224,7 @@ export default {
     no_usable_key: 'The provider has no key that can be used — add one, enable one, or re-test the existing ones',
     no_provider_model_name: "The provider's own name for this model has not been filled in",
     not_verified: "No test has confirmed this candidate yet — use Retest in this row's actions menu",
+    video_billing_mismatch: 'Billing mode must be per second (video) or per million tokens (video)',
     unknown: 'Not routable',
   },
   supportsStreaming_tip: 'Whether the last test confirmed this candidate can stream. Informational only — it does not affect routing, and an unconfirmed capability still receives requests',

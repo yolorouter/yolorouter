@@ -2582,7 +2582,7 @@ func TestACandidateSaysWhatStopsItBeingRoutedTo(t *testing.T) {
 		{"nothing has probed it", unverified, true, true, modeladmin.CandidateBlockedByUnverified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := modeladmin.CandidateBlockedBy(tc.candidate, tc.providerEnabled, tc.providerHasKey)
+			got := modeladmin.CandidateBlockedBy(model.Model{}, tc.candidate, tc.providerEnabled, tc.providerHasKey)
 			if got != tc.want {
 				t.Fatalf("blocked by %q, want %q", got, tc.want)
 			}
@@ -2600,7 +2600,7 @@ func TestADisabledUnverifiedCandidateReportsTheProbeItNeedsFirst(t *testing.T) {
 		ProviderModelName:  "gpt-4o",
 		VerificationStatus: model.ModelVerificationStatusUntested,
 	}
-	if got := modeladmin.CandidateBlockedBy(c, true, true); got != modeladmin.CandidateBlockedByUnverified {
+	if got := modeladmin.CandidateBlockedBy(model.Model{}, c, true, true); got != modeladmin.CandidateBlockedByUnverified {
 		t.Fatalf("blocked by %q, want the missing probe — enabling is refused until it passes", got)
 	}
 }
@@ -2615,7 +2615,7 @@ func TestTheReasonReportedIsTheOneToFixFirst(t *testing.T) {
 		ProviderModelName:  "",
 		VerificationStatus: model.ModelVerificationStatusUntested,
 	}
-	if got := modeladmin.CandidateBlockedBy(everythingWrong, false, false); got != modeladmin.CandidateBlockedByProvider {
+	if got := modeladmin.CandidateBlockedBy(model.Model{}, everythingWrong, false, false); got != modeladmin.CandidateBlockedByProvider {
 		t.Fatalf("blocked by %q, want the provider being switched off — the one that has to be fixed before any of the others can be", got)
 	}
 }
