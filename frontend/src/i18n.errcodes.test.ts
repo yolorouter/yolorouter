@@ -2,9 +2,9 @@
 //
 // The console's error-code dictionary for 12114: the video enable rule's
 // refusal must surface as the explanation sentence in BOTH locales, never as
-// the dictionary-miss fallback "error 12114" (that is exactly what the first
-// browser walkthrough showed). The zh copy is asserted through codepoint
-// escapes so this file stays free of CJK literals.
+// the dictionary-miss fallback "error 12114" — the console reads the numeric
+// code off the envelope and never the response message. The zh copy is
+// asserted through codepoint escapes so this file stays free of CJK literals.
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { errcodeMessage, setLocale } from './i18n'

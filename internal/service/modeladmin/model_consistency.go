@@ -13,10 +13,15 @@ package modeladmin
 // every flow that can honor a row's standing auto-enable promise — the
 // background queue's probe commit and its already-passed fulfill, a retest's
 // armed mode, a discarded verdict's recommit, and the probe an edit
-// triggers. The save-time rules re-assert the siblings; the enable-path
-// gates judge only the row being flipped, because nothing else changed.
+// triggers. A probe's enable legs are judged once more after the probe, the
+// moment before its verdict commits: a probe is seconds upstream, and the
+// model's declaration may have moved while it ran. The save-time rules
+// re-assert the siblings; the enable-path gates judge only the row being
+// flipped, because nothing else changed.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -109,7 +114,8 @@ func videoBillingRefusal(providerID uint, billingMode, videoTiersJSON string) er
 // validateVideoEnableBilling is the video rule's enable-path form, applied by
 // the transitions that flip a row to enabled outside a save: the status
 // toggle (as another precondition of the flip, after the existing verified
-// check) and a retest deciding whether a first pass may auto-enable (a
+// check), a retest deciding whether a first pass may auto-enable, the gate on
+// a standing auto-enable promise, and the re-judgment after a probe (a
 // refusal suppresses the flip while the verdict still records). Only the
 // flipping candidate's own declaration is judged — these are not candidate
 // saves, so the sibling re-assertion does not run there. A model that serves
@@ -122,27 +128,17 @@ func validateVideoEnableBilling(m model.Model, c model.ModelCandidate) error {
 	return videoBillingRefusal(c.ProviderID, c.BillingMode, c.VideoPricingTiers)
 }
 
-// videoBillingRefusesArmedEnable reports whether the video rule refuses to
-// HONOR a row's standing auto-enable promise. The promise is judged against
-// the model's output declaration as it stands NOW, not the one the import
-// saw: the import only arms rows whose model serves neither image nor video,
-// but the declaration can change afterwards, and a promise left armed on a
-// model that has since become video-only would enable a mapping this rule
-// refuses — the same gate the enable itself would face, applied before the
-// promise is delivered.
-func videoBillingRefusesArmedEnable(m model.Model, c model.ModelCandidate) bool {
-	return c.AutoEnableOnPass && m.OutputVideoExclusive() &&
-		!billsDeliverableVideo(c.BillingMode, c.VideoPricingTiers)
-}
-
 // gateArmedEnable is the single gate every armed-promise enable flows
-// through: it judges the promise against the video rule and, on a refusal,
-// revokes the promise outright (repository.RevokeArmedEnableIfArmed — the
-// verdict, the token, armed_at and management status are untouched). It
-// reports whether the caller may still arm its commit or fulfill the
-// promise; false means the promise has been (or concurrently was) cleared
-// and the caller must send its commit without an enable. The model is
-// fetched only for rows that actually carry the promise.
+// through: it judges the promise against the video rule — the model's output
+// declaration as it stands NOW, not the one the import saw, because the
+// import only arms rows whose model serves neither image nor video and the
+// declaration can change afterwards — and, on a refusal, revokes the promise
+// outright (repository.RevokeArmedEnableIfArmed — the verdict, the token,
+// armed_at and management status are untouched). It reports whether the
+// caller may still arm its commit or fulfill the promise; false means the
+// promise has been (or concurrently was) cleared and the caller must send
+// its commit without an enable. The model is fetched only for rows that
+// actually carry the promise.
 func (s *ModelService) gateArmedEnable(c model.ModelCandidate, now time.Time) (bool, error) {
 	if !c.AutoEnableOnPass {
 		return true, nil
@@ -151,13 +147,62 @@ func (s *ModelService) gateArmedEnable(c model.ModelCandidate, now time.Time) (b
 	if err != nil {
 		return false, err
 	}
-	if !videoBillingRefusesArmedEnable(*m, c) {
+	if validateVideoEnableBilling(*m, c) == nil {
 		return true, nil
 	}
 	if _, err := repository.RevokeArmedEnableIfArmed(s.db, c.ID, now); err != nil {
 		return false, err
 	}
 	return false, nil
+}
+
+// rejudgeEnableAfterProbe is the video rule's last word on a probe run's
+// enable legs. The legs are decided before the probe goes upstream, and a
+// probe is seconds of round trips: the model's declaration may have moved to
+// video-only meanwhile, and a commit still carrying them would enable a
+// token-billed mapping this rule refuses — the very row the rule exists to
+// keep out. The row and its model are read again once the verdict is in,
+// inside the same read-to-commit window every other guard of that write
+// uses. A row that cannot price a delivered video lands its verdict with
+// neither leg, and a promise it still carries is revoked on the spot; every
+// other row keeps the legs its caller decided. A row (or its model) deleted
+// while probing keeps its legs too: nothing is left to enable, and the
+// commit misses on its own.
+func (s *ModelService) rejudgeEnableAfterProbe(ctx context.Context, candidateID uint, enableOnPass, enableWhenArmed bool, now time.Time) (bool, bool, error) {
+	if !enableOnPass && !enableWhenArmed {
+		return enableOnPass, enableWhenArmed, nil
+	}
+	row, err := retryProbePersist(ctx, func() (*model.ModelCandidate, error) {
+		stored, err := repository.FindModelCandidateByID(s.db, candidateID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return stored, err
+	})
+	if err != nil || row == nil {
+		return enableOnPass, enableWhenArmed, err
+	}
+	m, err := retryProbePersist(ctx, func() (*model.Model, error) {
+		stored, err := repository.FindModelByID(s.db, row.ModelID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return stored, err
+	})
+	if err != nil || m == nil {
+		return enableOnPass, enableWhenArmed, err
+	}
+	if validateVideoEnableBilling(*m, *row) == nil {
+		return enableOnPass, enableWhenArmed, nil
+	}
+	if row.AutoEnableOnPass {
+		if _, err := retryProbePersist(ctx, func() (bool, error) {
+			return repository.RevokeArmedEnableIfArmed(s.db, row.ID, now)
+		}); err != nil {
+			return false, false, err
+		}
+	}
+	return false, false, nil
 }
 
 // validateModelCandidateConsistency applies the cross-entity invariants

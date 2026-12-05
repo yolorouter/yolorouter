@@ -43,8 +43,15 @@ func TestVideoBillingMismatchAnswers400(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d, body: %s", w.Code, w.Body.String())
 	}
-	if env.Code != errcode.ModelVideoBillingMismatch {
-		t.Fatalf("code = %d, want %d (body: %s)", env.Code, errcode.ModelVideoBillingMismatch, w.Body.String())
+	// Pinned as a literal, not read back through the constant: the console
+	// looks the number up in its own dictionary, so the VALUE is the wire
+	// contract — renumbering the constant would turn every refusal in the
+	// console into a bare "error <code>".
+	if env.Code != 12114 {
+		t.Fatalf("code = %d, want 12114 (body: %s)", env.Code, w.Body.String())
+	}
+	if errcode.ModelVideoBillingMismatch != 12114 {
+		t.Fatalf("ModelVideoBillingMismatch = %d, want the wire value 12114", errcode.ModelVideoBillingMismatch)
 	}
 	want := fmt.Sprintf("%s: enabled candidate of provider %d bills %q",
 		errcode.GetMessage(errcode.ModelVideoBillingMismatch), providerID, "token")

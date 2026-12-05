@@ -573,14 +573,10 @@ func (s *ModelService) ProbeQueuedCandidate(ctx context.Context, candidateID uin
 			var retryApplied bool
 			lastReadRunID = fresh.LastProbeRunID
 			lastReadName = fresh.ProviderModelName
-			retryArmed, gerr := s.gateArmedEnable(*fresh, now)
-			if gerr != nil {
-				if ctx.Err() == nil {
-					gerr = errors.Join(ErrProbeOutcomeUnrecorded, gerr)
-				}
-				return gerr
-			}
-			_, retryApplied, ran, err = s.probeAndCommitExistingCandidate(ctx, fresh.ID, fresh.ProviderID, fresh.ProviderModelName, fresh.ManagementStatus, fresh.LastProbeRunID, newProbeRunID(), false, retryArmed, fresh.UpdatedAt, now)
+			// The retry's armed mode needs no gate of its own: the rule
+			// re-judges it after the retry's probe, against the row and the
+			// model as they stand then.
+			_, retryApplied, ran, err = s.probeAndCommitExistingCandidate(ctx, fresh.ID, fresh.ProviderID, fresh.ProviderModelName, fresh.ManagementStatus, fresh.LastProbeRunID, newProbeRunID(), false, true, fresh.UpdatedAt, now)
 			if err == nil && ran && !retryApplied && ctx.Err() == nil {
 				// Discarded AGAIN: back-to-back admin writes advanced the token
 				// under both attempts. Silently returning would drop the job

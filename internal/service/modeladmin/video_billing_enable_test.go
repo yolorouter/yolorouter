@@ -7,7 +7,9 @@ package modeladmin_test
 // as its own precondition, and every flow that can honor an enable outside a
 // save: a retest's first-pass auto-enable and its armed mode, the queue's
 // probe commit and its already-passed fulfill, a discarded verdict's
-// recommit, and the probe an edit triggers. A refused armed promise is
+// recommit, and the probe an edit triggers — and once more after a probe,
+// before its verdict commits, for a model that turned video-only while the
+// probe was upstream. A refused armed promise is
 // revoked outright while the verdict still records; a refused plain enable
 // leaves the row untouched. A model that also serves other outputs is exempt:
 // its token-billed mappings price that other traffic.
@@ -265,6 +267,73 @@ func TestVideoBillingConsistencyRule(t *testing.T) {
 		}
 		if cand.ManagementStatus != model.ModelCandidateStatusEnabled {
 			t.Fatalf("status = %d, want enabled", cand.ManagementStatus)
+		}
+	})
+}
+
+// TestVideoBillingEmptyTableLegacyRow pins the rule's reading of a stored
+// table that parses but prices nothing — the empty tier list. No save path
+// stores that shape any more (a video mode is saved only with at least one
+// tier), so it can only be old data or a direct database edit; the rule
+// reads the stored table exactly as every reader will, so such a row is "no
+// price table" on the toggle, in the view, and for its model's save.
+func TestVideoBillingEmptyTableLegacyRow(t *testing.T) {
+	svc, db, _, _, ark, plain := videoBillingFixture(t, "vidempty")
+	now := time.Now().UTC()
+	// seedEmptyTable stores a video-mode row through the normal save, then
+	// swaps its table for the empty list the way only a direct write can.
+	seedEmptyTable := func(t *testing.T, modelID uint, providerID uint, upstream, billingMode string, management int) model.ModelCandidate {
+		t.Helper()
+		row, err := svc.CreateModelCandidate(t.Context(), modelID, modeladmin.CreateCandidateInput{
+			ProviderID: providerID, ProviderModelName: upstream,
+			BillingMode:       billingMode,
+			VideoPricingTiers: perSecondVideoTable(),
+		}, now)
+		if err != nil {
+			t.Fatalf("seed a video-mode row: %v", err)
+		}
+		// Passed, so the toggle's verified gate lets the billing rule speak.
+		if err := db.Model(&model.ModelCandidate{}).Where("id = ?", row.ID).
+			UpdateColumns(map[string]interface{}{
+				"video_pricing_tiers": `{"tiers":[]}`,
+				"management_status":   management,
+				"verification_status": model.ModelVerificationStatusPassed,
+			}).Error; err != nil {
+			t.Fatalf("swap in the empty table: %v", err)
+		}
+		return loadCandidate(t, db, row.ID)
+	}
+
+	t.Run("the toggle refuses it as having no price table and the view names the reason", func(t *testing.T) {
+		id := videoBillingModel(t, svc, "vidempty-toggle")
+		row := seedEmptyTable(t, id, ark.ID, "vidempty-toggle-real", model.BillingModeVideoToken, model.ModelCandidateStatusDisabled)
+		err := svc.SetCandidateStatus(row.ID, true, now)
+		if !errors.Is(err, errcode.ErrModelVideoBillingMismatch) || !strings.Contains(err.Error(), "has no price table") {
+			t.Fatalf("error = %v, want the video billing sentinel naming the missing table", err)
+		}
+		if stored := loadCandidate(t, db, row.ID); stored.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("a refused enable must not persist, got status %d", stored.ManagementStatus)
+		}
+		detail, err := svc.GetModelDetail(id)
+		if err != nil {
+			t.Fatalf("GetModelDetail: %v", err)
+		}
+		if cand := detail.Candidates[0]; cand.Routable || cand.BlockedBy != modeladmin.CandidateBlockedByVideoBilling {
+			t.Fatalf("routable = %v / blocked_by = %q, want unroutable with the video billing reason", cand.Routable, cand.BlockedBy)
+		}
+	})
+
+	t.Run("an enabled one blocks its model's save until it is disabled", func(t *testing.T) {
+		id := videoBillingModel(t, svc, "vidempty-save")
+		row := seedEmptyTable(t, id, plain.ID, "vidempty-save-real", model.BillingModeVideo, model.ModelCandidateStatusEnabled)
+		if _, err := svc.UpdateModel(id, modeladmin.UpdateModelInput{Name: "vidempty-save-renamed"}, now); !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
+			t.Fatalf("model save = %v, want the video billing sentinel", err)
+		}
+		if err := svc.SetCandidateStatus(row.ID, false, now); err != nil {
+			t.Fatalf("disable the row: %v", err)
+		}
+		if _, err := svc.UpdateModel(id, modeladmin.UpdateModelInput{Name: "vidempty-save-renamed"}, now); err != nil {
+			t.Fatalf("model save after the disable: %v", err)
 		}
 	})
 }
@@ -652,7 +721,7 @@ func TestUnroutableVideoCandidateOperations(t *testing.T) {
 // re-dispatch the row on every restart and let it flip itself on the moment
 // an admin fixes the price table.
 func TestVideoBillingArmedEnable(t *testing.T) {
-	svc, db, client, _, ark, plain := videoBillingFixture(t, "vidarm")
+	svc, db, client, providerService, ark, plain := videoBillingFixture(t, "vidarm")
 	now := time.Now().UTC()
 
 	// armByTextImport imports a text model with token prices — the exact
@@ -689,11 +758,11 @@ func TestVideoBillingArmedEnable(t *testing.T) {
 	}
 
 	t.Run("an armed retest records the pass and revokes the promise", func(t *testing.T) {
-		item := armByTextImport(t, "vidarm-reviewer")
-		// The walkthrough's order: the chat probe fails first, and the
-		// promise survives a failed round (an auth failure is an
-		// inconclusive verdict — no evidence either way — so the row stays
-		// untested with the promise intact).
+		item := armByTextImport(t, "vidarm-failed-round")
+		// A failed round comes first: the chat probe fails, and the promise
+		// survives it (an auth failure is an inconclusive verdict — no
+		// evidence either way — so the row stays untested with the promise
+		// intact).
 		client.Result = providerclient.TestResult{Outcome: providerclient.TestAuthFailed}
 		defer func() { client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess} }()
 		if err := svc.ProbeQueuedCandidate(t.Context(), item.CandidateID, now); err != nil {
@@ -747,6 +816,91 @@ func TestVideoBillingArmedEnable(t *testing.T) {
 		}
 		if !stored.ArmedAt.Equal(*armedAtBefore) {
 			t.Fatal("a rule revocation must not touch armed_at")
+		}
+	})
+
+	// A model can turn video-only WHILE a probe is upstream. Every path that
+	// commits an enable with a verdict judges the declaration after the probe,
+	// not only when the run starts — the retest's gates sit after its probe,
+	// and the shared probe-and-commit path re-judges its enable legs once the
+	// verdict is in — and each expects the outcome a refusal seen up front
+	// produces: the verdict records, the row stays disabled, and a promise is
+	// revoked.
+	t.Run("the model turning video-only during the queue's probe withholds the enable", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		item := armByTextImport(t, "vidarm-midprobe-queue")
+		client.SideEffect = func() { modelToVideoOnly(t, item.ModelID) }
+		defer func() { client.SideEffect = nil }()
+		if err := svc.ProbeQueuedCandidate(t.Context(), item.CandidateID, now); err != nil {
+			t.Fatalf("queue probe: %v", err)
+		}
+		stored := loadCandidate(t, db, item.CandidateID)
+		if stored.VerificationStatus != model.ModelVerificationStatusPassed || stored.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				stored.VerificationStatus, stored.ManagementStatus)
+		}
+		if stored.AutoEnableOnPass {
+			t.Fatal("the promise the probe outran must be revoked, not left armed")
+		}
+	})
+
+	t.Run("the model turning video-only during an armed retest withholds the enable", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		item := armByTextImport(t, "vidarm-midprobe-retest")
+		client.SideEffect = func() { modelToVideoOnly(t, item.ModelID) }
+		defer func() { client.SideEffect = nil }()
+		view, applied, err := svc.RetestModelCandidate(t.Context(), item.CandidateID, now)
+		if err != nil || !applied {
+			t.Fatalf("armed retest: applied=%v err=%v", applied, err)
+		}
+		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				view.VerificationStatus, view.ManagementStatus)
+		}
+		if stored := loadCandidate(t, db, item.CandidateID); stored.AutoEnableOnPass {
+			t.Fatal("the promise the probe outran must be revoked, not left armed")
+		}
+	})
+
+	t.Run("the model turning video-only during a first-pass retest withholds the auto-enable", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		// An unarmed, never-proven token-billed row on a text model: its
+		// first pass would enable it through the explicit leg.
+		textID := consistencyCreateModel(t, svc, modeladmin.CreateModelInput{Name: "vidarm-midprobe-first"})
+		row := seedVideoCandidate(t, db, textID, videoCandidateSeed{
+			providerID: plain.ID, upstream: "vidarm-midprobe-first-real",
+			billingMode: model.BillingModeToken,
+			management:  model.ModelCandidateStatusDisabled, verification: model.ModelVerificationStatusUntested,
+		}, now)
+		client.SideEffect = func() { modelToVideoOnly(t, textID) }
+		defer func() { client.SideEffect = nil }()
+		view, applied, err := svc.RetestModelCandidate(t.Context(), row.ID, now)
+		if err != nil || !applied {
+			t.Fatalf("first-pass retest: applied=%v err=%v", applied, err)
+		}
+		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				view.VerificationStatus, view.ManagementStatus)
+		}
+	})
+
+	t.Run("the model turning video-only during a create's probe withholds the requested enable", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		textID := consistencyCreateModel(t, svc, modeladmin.CreateModelInput{Name: "vidarm-midprobe-create"})
+		client.SideEffect = func() { modelToVideoOnly(t, textID) }
+		defer func() { client.SideEffect = nil }()
+		res, err := svc.CreateModelCandidate(t.Context(), textID, modeladmin.CreateCandidateInput{
+			ProviderID: plain.ID, ProviderModelName: "vidarm-midprobe-create-real",
+			BillingMode:      model.BillingModeToken,
+			ManagementStatus: model.ModelCandidateStatusEnabled,
+		}, now)
+		if err != nil {
+			t.Fatalf("create with enable: %v", err)
+		}
+		stored := loadCandidate(t, db, res.ID)
+		if stored.VerificationStatus != model.ModelVerificationStatusPassed || stored.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				stored.VerificationStatus, stored.ManagementStatus)
 		}
 	})
 
@@ -892,6 +1046,36 @@ func TestVideoBillingArmedEnable(t *testing.T) {
 		if stored := loadCandidate(t, db, violating.ID); stored.ManagementStatus != model.ModelCandidateStatusDisabled || !stored.AutoEnableOnPass {
 			t.Fatalf("after the refused edit = status %d / armed %v, want the row untouched",
 				stored.ManagementStatus, stored.AutoEnableOnPass)
+		}
+	})
+
+	// The queue's gate runs before its probe on purpose: a promise the rule
+	// already refuses is revoked even when the probe never starts, instead of
+	// being re-dispatched by startup recovery until some round happens to
+	// return a verdict.
+	t.Run("the queue revokes the promise even when its probe cannot start", func(t *testing.T) {
+		// A provider of its own: removing its keys must leave the fixture's
+		// providers usable.
+		keyless := seedEnabledProviderForModelTest(t, providerService, "vidarm-nokey-provider")
+		item := importRow(t, svc, keyless.ID, modeladmin.ImportModelItem{
+			ProviderModelName: "vidarm-nokey", InputPrice: ptrFloat(1), OutputPrice: ptrFloat(2),
+		})
+		if item.Status != modeladmin.ImportStatusCreated || !loadCandidate(t, db, item.CandidateID).AutoEnableOnPass {
+			t.Fatalf("import status = %q, want an armed created row", item.Status)
+		}
+		modelToVideoOnly(t, item.ModelID)
+		if err := db.Where("provider_id = ?", keyless.ID).Delete(&model.ProviderKey{}).Error; err != nil {
+			t.Fatalf("remove the provider's keys: %v", err)
+		}
+		if err := svc.ProbeQueuedCandidate(t.Context(), item.CandidateID, now); err == nil {
+			t.Fatal("a probe with no key to use cannot run")
+		}
+		stored := loadCandidate(t, db, item.CandidateID)
+		if stored.VerificationStatus == model.ModelVerificationStatusPassed {
+			t.Fatal("no probe ran, so no pass can have been recorded")
+		}
+		if stored.AutoEnableOnPass {
+			t.Fatal("a promise the rule refuses must be revoked even without a verdict")
 		}
 	})
 }

@@ -715,20 +715,21 @@ func FulfillArmedEnableIfVerified(db *gorm.DB, id uint, now time.Time) (bool, er
 }
 
 // RevokeArmedEnableIfArmed clears a row's standing auto-enable promise and
-// NOTHING else: management status, verification, armed_at, the probe token
-// and the probe debt are all left exactly as they were. This is the
+// moves nothing but the row clock: management status, verification, armed_at,
+// the probe token and the probe debt are all left exactly as they were (every
+// writer of a row bumps updated_at, and this one is no exception). This is the
 // rule-driven revocation — the enable the promise asks for is no longer
 // legal for this row (the model's output declaration moved after the promise
 // was made) — and it must be distinguished from the explicit disable's
 // revoke inside SetModelCandidateManagementStatusAdvancingProbeToken: a
 // disable means "never probe or enable this row again", so it advances the
-// token, cancels the probe debt and bumps the clock; a rule revocation only
-// decides the PROMISE is unfulfillable, so an in-flight or queued probe must
-// still deliver its verdict — the commit's guards read the name and the
-// token, neither of which this write touches, and its in-statement enable
-// reads the flag this write clears. Keyed on the row still carrying the
-// promise: a concurrent writer that already revoked or renewed it makes this
-// a no-op, reported through applied.
+// token and cancels the probe debt; a rule revocation only decides the
+// PROMISE is unfulfillable, so an in-flight or queued probe must still
+// deliver its verdict — the commit's guards read the name and the token,
+// neither of which this write touches, and its in-statement enable reads the
+// flag this write clears. Keyed on the row still carrying the promise: a
+// concurrent writer that already revoked or renewed it makes this a no-op,
+// reported through applied.
 func RevokeArmedEnableIfArmed(db *gorm.DB, id uint, now time.Time) (bool, error) {
 	result := db.Model(&model.ModelCandidate{}).
 		Where("id = ? AND auto_enable_on_pass", id).

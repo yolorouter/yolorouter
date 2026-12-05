@@ -1533,21 +1533,20 @@ func (s *ModelService) recommitDiscardedVerdict(
 ) (bool, error) {
 	commit.EnableOnPass = false
 	// The armed COMMIT MODE (not the enable itself) stays on for a row that
-	// was armed at this run's read: the token that discarded the first commit
-	// was advanced by a write that also bumped the row clock, so the enable
-	// leg's alignment check cannot fire — what the mode contributes here is
-	// the armed settlement rules, so a promise the row still carries is
-	// consumed or revoked by its misalignment instead of surviving as a dead
-	// flag a later same-name edit could re-align and resurrect.
-	commit.EnableOnPassWhenArmed = baseline.AutoEnableOnPass
-	// The armed mode is gated on the video billing rule like every other
-	// armed-promise enable: on a refusal the promise is revoked and the mode
-	// stays off, so the re-landed verdict settles the row without an enable.
+	// was armed at this run's read AND whose promise the video rule still
+	// honors: the token that discarded the first commit was advanced by a
+	// write that also bumped the row clock, so the enable leg's alignment
+	// check cannot fire — what the mode contributes here is the armed
+	// settlement rules, so a promise the row still carries is consumed or
+	// revoked by its misalignment instead of surviving as a dead flag a later
+	// same-name edit could re-align and resurrect. A promise the rule refuses
+	// is revoked here and its mode stays off, so the re-landed verdict settles
+	// the row without an enable.
 	allowed, err := s.gateArmedEnable(*baseline, now)
 	if err != nil {
 		return false, err
 	}
-	commit.EnableOnPassWhenArmed = allowed
+	commit.EnableOnPassWhenArmed = baseline.AutoEnableOnPass && allowed
 	// Forced here rather than trusted from the caller: a re-landed decisive
 	// failure needs its demote in the SAME statement exactly like a first
 	// landing — a caller that rebuilt the commit from the report would
@@ -1618,6 +1617,11 @@ func timePtrEqual(a, b *time.Time) bool {
 // mapping: demoting a live candidate because of a local concurrency limit would
 // take it out of service for a reason that has nothing to do with the upstream.
 //
+// enableIfPassed and enableWhenArmed are the enable legs the caller decided
+// BEFORE the probe; the video billing rule re-judges them once the verdict is
+// in (rejudgeEnableAfterProbe), so a row that stopped billing video while the
+// probe ran lands its verdict without the enable.
+//
 // Probing runs outside any transaction so a slow upstream never holds one open.
 func (s *ModelService) probeAndCommitExistingCandidate(
 	ctx context.Context, candidateID, providerID uint, providerModelName string,
@@ -1648,6 +1652,15 @@ func (s *ModelService) probeAndCommitExistingCandidate(
 	// report describes an outcome the row does not hold, and callers showing
 	// the report to a user must say so instead of presenting it as current.
 	commit := toProbeCommit(report)
+	// The enable legs were gated before the probe went upstream; they are
+	// judged once more against the row and its model as they stand now,
+	// because the declaration may have moved to video-only while the probe
+	// ran. ran stays true on a failure here: the verdict was obtained, it just
+	// could not be persisted.
+	enableIfPassed, enableWhenArmed, err = s.rejudgeEnableAfterProbe(ctx, candidateID, enableIfPassed, enableWhenArmed, now)
+	if err != nil {
+		return report, false, true, err
+	}
 	commit.EnableOnPass = enableIfPassed
 	commit.EnableOnPassWhenArmed = enableWhenArmed
 	commit.ExpectedManagementStatus = expectedManagementStatus
@@ -2209,7 +2222,10 @@ func (s *ModelService) RetestModelCandidate(ctx context.Context, id uint, now ti
 	// with the clock it just bumped. The explicit mode would bump the clock
 	// without realigning, so the next queue pass would refuse the enable and
 	// revoke the promise — stranding the mapping Passed+Disabled because
-	// someone once clicked retest.
+	// someone once clicked retest. The retest probes first and judges afterwards,
+	// so both gates below read the model's declaration as it stands once the
+	// verdict is in: a model turned video-only while the probe was upstream is
+	// caught here.
 	if candidate.AutoEnableOnPass {
 		// The armed mode is also gated on the video billing rule: the promise
 		// was made under the model's output declaration at import time, and a

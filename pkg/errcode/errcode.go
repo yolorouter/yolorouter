@@ -104,9 +104,10 @@ const (
 	// model's capability declaration and its candidate set that contradicts
 	// itself. They are asserted on both the model save and the candidate save
 	// paths, so neither side can drift the pair apart alone; the video rule
-	// additionally binds the two non-save enable paths (the status toggle and
-	// a retest's first-pass auto-enable), where the pair re-assertion itself
-	// does not run.
+	// additionally binds every transition that flips a row to enabled outside
+	// a save (the status toggle, a retest's first-pass auto-enable and the
+	// flows that honor a standing auto-enable promise), where the pair
+	// re-assertion itself does not run.
 	ModelImageBillingMismatch    = 12111 // an image-output model's enabled candidate does not bill per image with a pricing table
 	ModelMaxOutputExceedsContext = 12112 // an enabled candidate's max_output exceeds the model's declared context_length
 	ModelTemperatureInvalid      = 12113 // model temperature is declared outside the [0, 2] closed interval
