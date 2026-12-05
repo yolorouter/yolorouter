@@ -1714,9 +1714,11 @@ func (s *ProviderService) GetProviderImpact(id uint, now time.Time) (*ProviderIm
 		providerEnabled := c.Provider.ManagementStatus == model.ProviderStatusEnabled
 		hasKey := modeladmin.ProviderHasAvailableKey(keysByProvider[c.ProviderID], c.Provider.DestinationVersion)
 		// The blocked-reason check runs with the model's own output
-		// declaration, so a video-only model's mapping that bills nothing
-		// video-shaped does not count as a source here — the gateway skips
-		// it, exactly as it skips a disabled or unverified row.
+		// declaration, so a video-only model's mapping that bills no video
+		// mode does not count as a source here (the gateway skips it, as it
+		// skips a disabled or unverified row), and neither does one that
+		// bills a video mode with no price table — such a row cannot be
+		// enabled, and this view does not dress it up as live capacity.
 		if modeladmin.CandidateBlockedBy(modelsByID[c.ModelID], c, providerEnabled, hasKey) != "" {
 			continue
 		}

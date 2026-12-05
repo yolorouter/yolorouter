@@ -425,8 +425,21 @@ func (s *ModelService) ProbeQueuedCandidate(ctx context.Context, candidateID uin
 		// renewing this very promise touches the row and does exactly that).
 		// An explicit disable would have cleared the flag, so armed+Passed
 		// means the enable is still owed — deliver it without another probe.
-		// Both preconditions are re-checked inside the statement.
+		// Both preconditions are re-checked inside the statement. The video
+		// billing rule gates the delivery like every armed-promise enable: a
+		// refusal revokes the promise outright, and the row — already Passed
+		// and disabled — is settled with nothing owed, so the job is done.
 		if c.AutoEnableOnPass {
+			allowed, gerr := s.gateArmedEnable(*c, now)
+			if gerr != nil {
+				if ctx.Err() == nil {
+					gerr = errors.Join(ErrProbeOutcomeUnrecorded, gerr)
+				}
+				return gerr
+			}
+			if !allowed {
+				return nil
+			}
 			applied, err := retryProbePersist(ctx, func() (bool, error) {
 				return repository.FulfillArmedEnableIfVerified(s.db, c.ID, now)
 			})
@@ -490,7 +503,20 @@ func (s *ModelService) ProbeQueuedCandidate(ctx context.Context, candidateID uin
 	// that appeared after the read" (yield to it).
 	lastReadRunID := c.LastProbeRunID
 	lastReadName := c.ProviderModelName
-	_, applied, ran, err := s.probeAndCommitExistingCandidate(ctx, c.ID, c.ProviderID, c.ProviderModelName, c.ManagementStatus, c.LastProbeRunID, newProbeRunID(), false, true, c.UpdatedAt, now)
+	// The armed-mode commit is gated on the video billing rule before the
+	// probe: a refusal revokes the promise outright and sends the
+	// verdict-only commit. The revocation moves neither the probe token nor
+	// the target the commit guards on, and the in-statement enable reads the
+	// flag it clears — so an armed probe still in flight on another instance
+	// delivers its verdict and loses only its enable.
+	armedAllowed, gerr := s.gateArmedEnable(*c, now)
+	if gerr != nil {
+		if ctx.Err() == nil {
+			gerr = errors.Join(ErrProbeOutcomeUnrecorded, gerr)
+		}
+		return gerr
+	}
+	_, applied, ran, err := s.probeAndCommitExistingCandidate(ctx, c.ID, c.ProviderID, c.ProviderModelName, c.ManagementStatus, c.LastProbeRunID, newProbeRunID(), false, armedAllowed, c.UpdatedAt, now)
 	if err == nil && ran && !applied && ctx.Err() == nil {
 		// The commit was discarded: an explicit admin write (or another probe)
 		// advanced the row's token mid-flight. Leaving the row as-is could
@@ -547,7 +573,14 @@ func (s *ModelService) ProbeQueuedCandidate(ctx context.Context, candidateID uin
 			var retryApplied bool
 			lastReadRunID = fresh.LastProbeRunID
 			lastReadName = fresh.ProviderModelName
-			_, retryApplied, ran, err = s.probeAndCommitExistingCandidate(ctx, fresh.ID, fresh.ProviderID, fresh.ProviderModelName, fresh.ManagementStatus, fresh.LastProbeRunID, newProbeRunID(), false, true, fresh.UpdatedAt, now)
+			retryArmed, gerr := s.gateArmedEnable(*fresh, now)
+			if gerr != nil {
+				if ctx.Err() == nil {
+					gerr = errors.Join(ErrProbeOutcomeUnrecorded, gerr)
+				}
+				return gerr
+			}
+			_, retryApplied, ran, err = s.probeAndCommitExistingCandidate(ctx, fresh.ID, fresh.ProviderID, fresh.ProviderModelName, fresh.ManagementStatus, fresh.LastProbeRunID, newProbeRunID(), false, retryArmed, fresh.UpdatedAt, now)
 			if err == nil && ran && !retryApplied && ctx.Err() == nil {
 				// Discarded AGAIN: back-to-back admin writes advanced the token
 				// under both attempts. Silently returning would drop the job

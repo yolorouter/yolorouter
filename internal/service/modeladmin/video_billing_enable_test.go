@@ -2,12 +2,15 @@ package modeladmin_test
 
 // The video enable rule at the service boundary: on a model whose only
 // declared output is video, an ENABLED candidate must bill per second or per
-// million tokens of video with at least one priced tier. Every path that can
-// flip a row to enabled asserts it — the save paths through the shared
-// consistency re-assertion, the status toggle as its own precondition, and a
-// retest's first-pass auto-enable (which then records the verdict but leaves
-// the row disabled). A model that also serves other outputs is exempt: its
-// token-billed mappings price that other traffic.
+// million tokens of video with at least one priced tier. The rule binds the
+// save paths through the shared consistency re-assertion, the status toggle
+// as its own precondition, and every flow that can honor an enable outside a
+// save: a retest's first-pass auto-enable and its armed mode, the queue's
+// probe commit and its already-passed fulfill, a discarded verdict's
+// recommit, and the probe an edit triggers. A refused armed promise is
+// revoked outright while the verdict still records; a refused plain enable
+// leaves the row untouched. A model that also serves other outputs is exempt:
+// its token-billed mappings price that other traffic.
 
 import (
 	"errors"
@@ -21,6 +24,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/service/modeladmin"
 	"github.com/yolorouter/yolorouter/internal/service/provider"
+	"github.com/yolorouter/yolorouter/internal/service/providerclient"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient/providerclienttest"
 	"github.com/yolorouter/yolorouter/internal/testutil"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
@@ -53,13 +57,25 @@ func perSecondVideoTable() *model.VideoPricingTiers {
 	}}
 }
 
-// seedLegacyVideoCandidate inserts a candidate row directly, for the shapes no
-// save path can produce any more — an enabled token-billed mapping on a
-// video-only model is exactly the legacy data the rule refuses to let back in
-// through an enable, while leaving the stored row itself alone. The sort order
-// follows the model's stored rows, so a model carrying several legacy rows
-// stays inside the (model, sort_order) uniqueness.
-func seedLegacyVideoCandidate(t *testing.T, db *gorm.DB, modelID, providerID uint, upstream string, management, verification int, now time.Time) model.ModelCandidate {
+// videoCandidateSeed describes a directly-inserted candidate row: the shapes
+// no save path can produce any more (an enabled token-billed mapping on a
+// video-only model) plus the armed shapes only the import can produce.
+type videoCandidateSeed struct {
+	providerID   uint
+	upstream     string
+	billingMode  string
+	tiers        *model.VideoPricingTiers
+	management   int
+	verification int
+	// armed seeds the import's standing auto-enable promise, aligned with the
+	// row clock the way the import writes it (ArmedAt = UpdatedAt).
+	armed bool
+}
+
+// seedVideoCandidate inserts a candidate row directly. The sort order follows
+// the model's stored rows, so a model carrying several seeded rows stays
+// inside the (model, sort_order) uniqueness.
+func seedVideoCandidate(t *testing.T, db *gorm.DB, modelID uint, seed videoCandidateSeed, now time.Time) model.ModelCandidate {
 	t.Helper()
 	var maxOrder int
 	if err := db.Model(&model.ModelCandidate{}).Where("model_id = ?", modelID).
@@ -67,17 +83,41 @@ func seedLegacyVideoCandidate(t *testing.T, db *gorm.DB, modelID, providerID uin
 		t.Fatalf("read max sort order: %v", err)
 	}
 	row := model.ModelCandidate{
-		ModelID: modelID, ProviderID: providerID, ProviderModelName: upstream,
-		BillingMode:        model.BillingModeToken,
-		ManagementStatus:   management,
-		VerificationStatus: verification,
+		ModelID: modelID, ProviderID: seed.providerID, ProviderModelName: seed.upstream,
+		BillingMode:        seed.billingMode,
+		ManagementStatus:   seed.management,
+		VerificationStatus: seed.verification,
 		SortOrder:          maxOrder + 1,
 		CreatedAt:          now, UpdatedAt: now, PriceUpdatedAt: now,
 	}
+	if seed.tiers != nil {
+		out, err := model.MarshalVideoPricingTiers(seed.tiers)
+		if err != nil {
+			t.Fatalf("marshal tiers: %v", err)
+		}
+		row.VideoPricingTiers = out
+	}
+	if seed.armed {
+		row.AutoEnableOnPass = true
+		row.ArmedAt = &now
+	}
 	if err := db.Create(&row).Error; err != nil {
-		t.Fatalf("seed legacy candidate: %v", err)
+		t.Fatalf("seed candidate: %v", err)
 	}
 	return row
+}
+
+// seedLegacyVideoCandidate inserts a token-billed candidate row directly, for
+// the legacy shapes no save path can produce any more — an enabled token-billed
+// mapping on a video-only model is exactly the legacy data the rule refuses to
+// let back in through an enable, while leaving the stored row itself alone.
+func seedLegacyVideoCandidate(t *testing.T, db *gorm.DB, modelID, providerID uint, upstream string, management, verification int, now time.Time) model.ModelCandidate {
+	t.Helper()
+	return seedVideoCandidate(t, db, modelID, videoCandidateSeed{
+		providerID: providerID, upstream: upstream,
+		billingMode: model.BillingModeToken,
+		management:  management, verification: verification,
+	}, now)
 }
 
 // TestVideoBillingConsistencyRule is the save-path half of the rule: a save
@@ -194,6 +234,39 @@ func TestVideoBillingConsistencyRule(t *testing.T) {
 			t.Fatalf("status = %d, want enabled", res.Candidate.ManagementStatus)
 		}
 	})
+
+	t.Run("the plain create path refuses an enable request too, and accepts a tabled one", func(t *testing.T) {
+		id := videoBillingModel(t, svc, "vidbill-plain")
+		_, err := svc.CreateModelCandidate(t.Context(), id, modeladmin.CreateCandidateInput{
+			ProviderID: plain.ID, ProviderModelName: "vidbill-plain-real",
+			BillingMode:      model.BillingModeToken,
+			ManagementStatus: model.ModelCandidateStatusEnabled,
+		}, now)
+		if !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
+			t.Fatalf("error = %v, want the video billing sentinel", err)
+		}
+		var count int64
+		if err := db.Model(&model.ModelCandidate{}).Where("model_id = ?", id).Count(&count).Error; err != nil {
+			t.Fatalf("count candidates: %v", err)
+		}
+		if count != 0 {
+			t.Fatalf("a refused create stored %d candidates", count)
+		}
+		// The same provider is free again (nothing was stored), and a tabled
+		// declaration sails through the same assertion and lands enabled.
+		cand, err := svc.CreateModelCandidate(t.Context(), id, modeladmin.CreateCandidateInput{
+			ProviderID: plain.ID, ProviderModelName: "vidbill-plain-real",
+			BillingMode:       model.BillingModeVideo,
+			VideoPricingTiers: perSecondVideoTable(),
+			ManagementStatus:  model.ModelCandidateStatusEnabled,
+		}, now)
+		if err != nil {
+			t.Fatalf("a tabled enable request must pass: %v", err)
+		}
+		if cand.ManagementStatus != model.ModelCandidateStatusEnabled {
+			t.Fatalf("status = %d, want enabled", cand.ManagementStatus)
+		}
+	})
 }
 
 // TestVideoBillingEnablePaths is the two non-save enable paths. The toggle
@@ -301,6 +374,27 @@ func TestVideoBillingEnablePaths(t *testing.T) {
 			model.ModelCandidateStatusDisabled, model.ModelVerificationStatusPassed, now)
 		if err := svc.SetCandidateStatus(row.ID, true, now); err != nil {
 			t.Fatalf("the billing precondition must not bind a non-video model: %v", err)
+		}
+	})
+
+	t.Run("the toggle judges only the flipped row, never the siblings", func(t *testing.T) {
+		id := videoBillingModel(t, svc, "vidpath-siblings")
+		// A legacy violating row stays enabled on the model; the toggle must
+		// not turn that fact into a refusal for a compliant sibling — the
+		// toggle is not a candidate save, so no sibling re-assertion runs.
+		seedLegacyVideoCandidate(t, db, id, plain.ID, "vidpath-siblings-violating",
+			model.ModelCandidateStatusEnabled, model.ModelVerificationStatusPassed, now)
+		compliant := seedVideoCandidate(t, db, id, videoCandidateSeed{
+			providerID: ark.ID, upstream: "vidpath-siblings-compliant",
+			billingMode: model.BillingModeVideoToken, tiers: tokenVideoTable(),
+			management:   model.ModelCandidateStatusDisabled,
+			verification: model.ModelVerificationStatusPassed,
+		}, now)
+		if err := svc.SetCandidateStatus(compliant.ID, true, now); err != nil {
+			t.Fatalf("a compliant sibling must enable regardless of the violating one: %v", err)
+		}
+		if stored := loadCandidate(t, db, compliant.ID); stored.ManagementStatus != model.ModelCandidateStatusEnabled {
+			t.Fatalf("status = %d, want enabled", stored.ManagementStatus)
 		}
 	})
 }
@@ -542,6 +636,262 @@ func TestUnroutableVideoCandidateOperations(t *testing.T) {
 		}
 		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusEnabled {
 			t.Fatalf("verdict = verification %d / status %d, want the re-confirming pass to leave the row alone", view.VerificationStatus, view.ManagementStatus)
+		}
+	})
+}
+
+// TestVideoBillingArmedEnable is the import-promise leg of the rule: the
+// import only arms rows whose model serves neither image nor video, but the
+// model's declaration can change afterwards — and every flow that would honor
+// a standing promise (an armed retest, the queue's probe commit, startup
+// recovery's fulfill, a discarded verdict's recommit, the probe an edit
+// triggers) must judge the promise against the CURRENT declaration. A refusal
+// revokes the promise outright — it was made for a token-billed text model
+// and cannot be honored — while the verdict still records and the row keeps
+// its management state; leaving the promise armed would make startup recovery
+// re-dispatch the row on every restart and let it flip itself on the moment
+// an admin fixes the price table.
+func TestVideoBillingArmedEnable(t *testing.T) {
+	svc, db, client, _, ark, plain := videoBillingFixture(t, "vidarm")
+	now := time.Now().UTC()
+
+	// armByTextImport imports a text model with token prices — the exact
+	// shape the import leaves its standing promise on.
+	armByTextImport := func(t *testing.T, upstream string) modeladmin.ImportItemResult {
+		t.Helper()
+		item := importRow(t, svc, plain.ID, modeladmin.ImportModelItem{
+			ProviderModelName: upstream, InputPrice: ptrFloat(1), OutputPrice: ptrFloat(2),
+		})
+		if item.Status != modeladmin.ImportStatusCreated {
+			t.Fatalf("import status = %q, want created (%+v)", item.Status, item)
+		}
+		if stored := loadCandidate(t, db, item.CandidateID); !stored.AutoEnableOnPass {
+			t.Fatalf("the import must arm a priced text row, got %+v", stored)
+		}
+		return item
+	}
+
+	// modelToVideoOnly flips an imported model's output declaration to
+	// video-only. The save passes: the rules bind enabled candidates, and the
+	// armed row sits disabled.
+	modelToVideoOnly := func(t *testing.T, modelID uint) {
+		t.Helper()
+		var stored model.Model
+		if err := db.Where("id = ?", modelID).First(&stored).Error; err != nil {
+			t.Fatalf("read imported model: %v", err)
+		}
+		if _, err := svc.UpdateModel(modelID, modeladmin.UpdateModelInput{
+			Name: stored.Name, OutputModalitiesSet: true,
+			OutputModalities: []string{model.OutputModalityVideo},
+		}, now); err != nil {
+			t.Fatalf("flip the model to video-only: %v", err)
+		}
+	}
+
+	t.Run("an armed retest records the pass and revokes the promise", func(t *testing.T) {
+		item := armByTextImport(t, "vidarm-reviewer")
+		// The walkthrough's order: the chat probe fails first, and the
+		// promise survives a failed round (an auth failure is an
+		// inconclusive verdict — no evidence either way — so the row stays
+		// untested with the promise intact).
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestAuthFailed}
+		defer func() { client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess} }()
+		if err := svc.ProbeQueuedCandidate(t.Context(), item.CandidateID, now); err != nil {
+			t.Fatalf("queue probe: %v", err)
+		}
+		failed := loadCandidate(t, db, item.CandidateID)
+		if failed.VerificationStatus == model.ModelVerificationStatusPassed || !failed.AutoEnableOnPass {
+			t.Fatalf("after the failed round = verification %d / armed %v, want unproven but still armed",
+				failed.VerificationStatus, failed.AutoEnableOnPass)
+		}
+		armedAtBefore := failed.ArmedAt
+
+		modelToVideoOnly(t, item.ModelID)
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		view, applied, err := svc.RetestModelCandidate(t.Context(), item.CandidateID, now)
+		if err != nil {
+			t.Fatalf("armed retest: %v", err)
+		}
+		if !applied {
+			t.Fatal("expected this run's verdict to be the recorded one")
+		}
+		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				view.VerificationStatus, view.ManagementStatus)
+		}
+		stored := loadCandidate(t, db, item.CandidateID)
+		if stored.AutoEnableOnPass {
+			t.Fatal("the refused promise must be revoked, not left armed")
+		}
+		if !stored.ArmedAt.Equal(*armedAtBefore) {
+			t.Fatal("a rule revocation must not touch armed_at")
+		}
+	})
+
+	t.Run("the queue's armed commit refuses the same way", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		item := armByTextImport(t, "vidarm-queue")
+		armedAtBefore := loadCandidate(t, db, item.CandidateID).ArmedAt
+
+		modelToVideoOnly(t, item.ModelID)
+		if err := svc.ProbeQueuedCandidate(t.Context(), item.CandidateID, now); err != nil {
+			t.Fatalf("queue probe: %v", err)
+		}
+		stored := loadCandidate(t, db, item.CandidateID)
+		if stored.VerificationStatus != model.ModelVerificationStatusPassed || stored.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				stored.VerificationStatus, stored.ManagementStatus)
+		}
+		if stored.AutoEnableOnPass {
+			t.Fatal("the refused promise must be revoked")
+		}
+		if !stored.ArmedAt.Equal(*armedAtBefore) {
+			t.Fatal("a rule revocation must not touch armed_at")
+		}
+	})
+
+	t.Run("startup recovery settles an already-passed armed row without enabling", func(t *testing.T) {
+		id := videoBillingModel(t, svc, "vidarm-recovery")
+		row := seedVideoCandidate(t, db, id, videoCandidateSeed{
+			providerID: plain.ID, upstream: "vidarm-recovery-real",
+			billingMode: model.BillingModeToken,
+			management:  model.ModelCandidateStatusDisabled, verification: model.ModelVerificationStatusPassed,
+			armed: true,
+		}, now)
+		armedAtBefore := row.ArmedAt
+		videoBefore := client.CallCountFor("video")
+		if err := svc.ProbeQueuedCandidate(t.Context(), row.ID, now); err != nil {
+			t.Fatalf("queue fulfill: %v", err)
+		}
+		if got := client.CallCountFor("video") - videoBefore; got != 0 {
+			t.Fatalf("the refused fulfill must settle without a probe, spent %d", got)
+		}
+		stored := loadCandidate(t, db, row.ID)
+		if stored.ManagementStatus != model.ModelCandidateStatusDisabled || stored.AutoEnableOnPass {
+			t.Fatalf("after recovery = status %d / armed %v, want disabled with the promise revoked",
+				stored.ManagementStatus, stored.AutoEnableOnPass)
+		}
+		if !stored.ArmedAt.Equal(*armedAtBefore) {
+			t.Fatal("a rule revocation must not touch armed_at")
+		}
+	})
+
+	t.Run("a discarded armed verdict re-lands without the enable", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		item := armByTextImport(t, "vidarm-recommit")
+		modelToVideoOnly(t, item.ModelID)
+		armedAtBefore := loadCandidate(t, db, item.CandidateID).ArmedAt
+
+		// A concurrent non-probe write advances the row's token while the
+		// probe is upstream; the first commit misses and the verdict re-lands
+		// through the recommit path — still without the enable.
+		client.SideEffect = func() {
+			if err := db.Model(&model.ModelCandidate{}).Where("id = ?", item.CandidateID).
+				UpdateColumns(map[string]interface{}{"last_probe_run_id": "admin-write", "updated_at": now}).Error; err != nil {
+				t.Errorf("side-effect write: %v", err)
+			}
+		}
+		defer func() { client.SideEffect = nil }()
+
+		view, applied, err := svc.RetestModelCandidate(t.Context(), item.CandidateID, now)
+		if err != nil {
+			t.Fatalf("retest through the recommit: %v", err)
+		}
+		if !applied {
+			t.Fatal("expected the re-landed verdict to count as applied")
+		}
+		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				view.VerificationStatus, view.ManagementStatus)
+		}
+		stored := loadCandidate(t, db, item.CandidateID)
+		if stored.AutoEnableOnPass {
+			t.Fatal("the refused promise must be revoked")
+		}
+		if !stored.ArmedAt.Equal(*armedAtBefore) {
+			t.Fatal("a rule revocation must not touch armed_at")
+		}
+	})
+
+	t.Run("a compliant promise is still honored: the queue fulfills and the retest enables", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		// Startup recovery's contrast: an aligned, tabled, already-passed row
+		// is fulfilled without a probe.
+		fulfilID := videoBillingModel(t, svc, "vidarm-ctrl-fulfill")
+		fulfilRow := seedVideoCandidate(t, db, fulfilID, videoCandidateSeed{
+			providerID: ark.ID, upstream: "vidarm-ctrl-fulfill-real",
+			billingMode: model.BillingModeVideoToken, tiers: tokenVideoTable(),
+			management:   model.ModelCandidateStatusDisabled,
+			verification: model.ModelVerificationStatusPassed,
+			armed:        true,
+		}, now)
+		if err := svc.ProbeQueuedCandidate(t.Context(), fulfilRow.ID, now); err != nil {
+			t.Fatalf("queue fulfill: %v", err)
+		}
+		if stored := loadCandidate(t, db, fulfilRow.ID); stored.ManagementStatus != model.ModelCandidateStatusEnabled || stored.AutoEnableOnPass {
+			t.Fatalf("after fulfill = status %d / armed %v, want enabled with the promise consumed",
+				stored.ManagementStatus, stored.AutoEnableOnPass)
+		}
+
+		// The armed retest's contrast: a first pass enables a tabled row.
+		retestID := videoBillingModel(t, svc, "vidarm-ctrl-retest")
+		retestRow := seedVideoCandidate(t, db, retestID, videoCandidateSeed{
+			providerID: ark.ID, upstream: "vidarm-ctrl-retest-real",
+			billingMode: model.BillingModeVideoToken, tiers: tokenVideoTable(),
+			management:   model.ModelCandidateStatusDisabled,
+			verification: model.ModelVerificationStatusUntested,
+			armed:        true,
+		}, now)
+		view, applied, err := svc.RetestModelCandidate(t.Context(), retestRow.ID, now)
+		if err != nil || !applied {
+			t.Fatalf("armed retest: applied=%v err=%v", applied, err)
+		}
+		if view.VerificationStatus != model.ModelVerificationStatusPassed || view.ManagementStatus != model.ModelCandidateStatusEnabled {
+			t.Fatalf("verdict = verification %d / status %d, want passed and auto-enabled",
+				view.VerificationStatus, view.ManagementStatus)
+		}
+	})
+
+	t.Run("the edit path's probe honors a compliant promise, and a violating one is refused at the save", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		id := videoBillingModel(t, svc, "vidarm-edit")
+		row := seedVideoCandidate(t, db, id, videoCandidateSeed{
+			providerID: ark.ID, upstream: "vidarm-edit-real",
+			billingMode: model.BillingModeVideoToken, tiers: tokenVideoTable(),
+			management:   model.ModelCandidateStatusDisabled,
+			verification: model.ModelVerificationStatusPassed,
+			armed:        true,
+		}, now)
+		enabled := model.ModelCandidateStatusEnabled
+		result, err := svc.UpdateModelCandidate(t.Context(), row.ID, modeladmin.UpdateCandidateInput{ManagementStatus: &enabled}, now)
+		if err != nil {
+			t.Fatalf("an enable edit on a compliant armed row: %v", err)
+		}
+		if result.Candidate.ManagementStatus != model.ModelCandidateStatusEnabled {
+			t.Fatalf("status = %d, want the armed commit to fulfill the promise", result.Candidate.ManagementStatus)
+		}
+		if stored := loadCandidate(t, db, row.ID); stored.AutoEnableOnPass {
+			t.Fatal("a fulfilled promise must be consumed")
+		}
+
+		// The refusing arm of this path is unreachable through the API: an
+		// enable-requesting edit on a violating row hits the save assertion
+		// before any probe. Pinned here so a future relaxation of the
+		// assertion cannot silently reopen the armed hole.
+		refusedID := videoBillingModel(t, svc, "vidarm-edit-refused")
+		violating := seedVideoCandidate(t, db, refusedID, videoCandidateSeed{
+			providerID: plain.ID, upstream: "vidarm-edit-refused-real",
+			billingMode:  model.BillingModeToken,
+			management:   model.ModelCandidateStatusDisabled,
+			verification: model.ModelVerificationStatusPassed,
+			armed:        true,
+		}, now)
+		if _, err := svc.UpdateModelCandidate(t.Context(), violating.ID, modeladmin.UpdateCandidateInput{ManagementStatus: &enabled}, now); !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
+			t.Fatalf("error = %v, want the save assertion to refuse the edit", err)
+		}
+		if stored := loadCandidate(t, db, violating.ID); stored.ManagementStatus != model.ModelCandidateStatusDisabled || !stored.AutoEnableOnPass {
+			t.Fatalf("after the refused edit = status %d / armed %v, want the row untouched",
+				stored.ManagementStatus, stored.AutoEnableOnPass)
 		}
 	})
 }

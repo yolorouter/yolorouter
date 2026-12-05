@@ -1540,6 +1540,14 @@ func (s *ModelService) recommitDiscardedVerdict(
 	// consumed or revoked by its misalignment instead of surviving as a dead
 	// flag a later same-name edit could re-align and resurrect.
 	commit.EnableOnPassWhenArmed = baseline.AutoEnableOnPass
+	// The armed mode is gated on the video billing rule like every other
+	// armed-promise enable: on a refusal the promise is revoked and the mode
+	// stays off, so the re-landed verdict settles the row without an enable.
+	allowed, err := s.gateArmedEnable(*baseline, now)
+	if err != nil {
+		return false, err
+	}
+	commit.EnableOnPassWhenArmed = allowed
 	// Forced here rather than trusted from the caller: a re-landed decisive
 	// failure needs its demote in the SAME statement exactly like a first
 	// landing — a caller that rebuilt the commit from the report would
@@ -1995,7 +2003,22 @@ func (s *ModelService) UpdateModelCandidate(ctx context.Context, id uint, input 
 		// explicit mode would bump the clock without realigning — the next
 		// queue pass would then refuse the enable and revoke the promise.
 		enableWhenArmed := fresh.AutoEnableOnPass
-		enableIfPassed := !enableWhenArmed && fresh.LastProbeRunID == candidate.LastProbeRunID
+		// The armed mode is gated on the video billing rule like every other
+		// armed-promise enable: on a refusal the promise is revoked and this
+		// edit's probe carries the verdict without any enable — neither leg,
+		// so a refusal cannot fall through into the explicit-enable mode.
+		armRefused := false
+		if enableWhenArmed {
+			allowed, err := s.gateArmedEnable(*fresh, now)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				enableWhenArmed = false
+				armRefused = true
+			}
+		}
+		enableIfPassed := !enableWhenArmed && !armRefused && fresh.LastProbeRunID == candidate.LastProbeRunID
 		probeRunID = newProbeRunID()
 		r, applied, ran, err := s.probeAndCommitExistingCandidate(ctx, id, candidate.ProviderID, providerModelName,
 			candidate.ManagementStatus, fresh.LastProbeRunID, probeRunID, enableIfPassed, enableWhenArmed, fresh.UpdatedAt, now)
@@ -2138,15 +2161,18 @@ func (s *ModelService) SetCandidateStatus(id uint, enabled bool, now time.Time) 
 // Enablement follows the verdict in one direction each way. A retest that lands
 // the mapping's FIRST pass enables it — imported and failed mappings sit
 // disabled only because no probe had proven them, and the one-click retest
-// carries the import queue's promise that pass means routable. One exception:
-// on a model that only serves video, a first pass whose billing cannot price a
-// delivered video records the pass but leaves the mapping disabled, because
-// routable means priced here too. A mapping whose verification was ALREADY
-// Passed is different: it can only be disabled by an admin's explicit choice,
-// so a re-confirming retest leaves that choice alone. A decisive failure
-// demotes an enabled mapping, because verification_status not being Passed
-// already stops the gateway routing to it; leaving management_status enabled
-// would only make the admin list claim it is serving traffic when it is not.
+// carries the import queue's promise that pass means routable. On a model
+// that only serves video, both enable legs are gated on the billing rule: a
+// first pass whose billing cannot price a delivered video records the pass
+// but skips the enable, and a standing auto-enable promise is revoked
+// outright before this run's commit — in both cases the row keeps whatever
+// management state it had, because re-proving a mapping says nothing about
+// its pricing. A mapping whose verification was ALREADY Passed is different:
+// it can only be disabled by an admin's explicit choice, so a re-confirming
+// retest leaves that choice alone. A decisive failure demotes an enabled
+// mapping, because verification_status not being Passed already stops the
+// gateway routing to it; leaving management_status enabled would only make
+// the admin list claim it is serving traffic when it is not.
 //
 // applied reports whether THIS retest's verdict is the one that was recorded.
 // It is false when a concurrent probe or edit won the commit race — the
@@ -2185,7 +2211,20 @@ func (s *ModelService) RetestModelCandidate(ctx context.Context, id uint, now ti
 	// revoke the promise — stranding the mapping Passed+Disabled because
 	// someone once clicked retest.
 	if candidate.AutoEnableOnPass {
-		commit.EnableOnPassWhenArmed = true
+		// The armed mode is also gated on the video billing rule: the promise
+		// was made under the model's output declaration at import time, and a
+		// model since changed to video-only must not be served by it.
+		// gateArmedEnable revokes the promise in that case, so this run's
+		// commit carries the verdict alone and the row keeps the management
+		// state it had — the admin's repair is the price table followed by a
+		// manual enable.
+		allowed, err := s.gateArmedEnable(*candidate, now)
+		if err != nil {
+			return nil, false, err
+		}
+		if allowed {
+			commit.EnableOnPassWhenArmed = true
+		}
 	} else {
 		commit.EnableOnPass = candidate.VerificationStatus != model.ModelVerificationStatusPassed
 		// The first pass carries the enable, but only past the video billing

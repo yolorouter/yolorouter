@@ -88,10 +88,11 @@ var serviceErrorTable = []serviceErrorEntry{
 	// contradicts itself rather than a bare code.
 	{sentinel: errcode.ErrModelImageBillingMismatch, code: errcode.ModelImageBillingMismatch, verbatim: true},
 	// The video enable rule's wrapped text names the offending candidate
-	// (which provider, which billing mode or a missing price table), so the
-	// console can point the admin at the exact mapping to reprice. Without
-	// the verbatim flag the two-part message would collapse to the bare
-	// registered sentence.
+	// (which provider, which billing mode or a missing price table) — read by
+	// clients that call the admin API directly; the console does not read the
+	// response message, it looks the numeric code up in its own dictionary.
+	// Without the verbatim flag the two-part message would collapse to the
+	// bare registered sentence.
 	{sentinel: errcode.ErrModelVideoBillingMismatch, code: errcode.ModelVideoBillingMismatch, verbatim: true},
 	{sentinel: errcode.ErrModelMaxOutputExceedsContext, code: errcode.ModelMaxOutputExceedsContext, verbatim: true},
 	{sentinel: errcode.ErrModelTemperatureInvalid, code: errcode.ModelTemperatureInvalid, verbatim: true},

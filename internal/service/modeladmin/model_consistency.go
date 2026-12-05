@@ -1,23 +1,24 @@
 package modeladmin
 
-// Save-time consistency rules between a model's capability declaration and
-// its candidate set. The invariants span BOTH sides of the pair, so every
-// save — the model save and the candidate save alike — re-reads the other
-// side and re-asserts them against the effective post-save state; neither
-// path alone can drift the pair into self-contradiction. The criteria are
-// hard-coded constants rather than admin-configurable policy, and bind only
-// the admin save paths (the gateway's forwarding behaviour reads none of
-// this). Non-save transitions do not re-assert the pair, with one exception
-// the video rule pays for itself: the rules govern what may be ENABLED, and
-// two non-save paths can still flip a row to enabled — the dedicated status
-// toggle (which already carried a verified precondition before this file's
-// rules existed) and a retest's first-pass auto-enable. The toggle checks the
-// video rule as another precondition of the same flip, and the retest
-// suppresses its auto-enable when the rule refuses — in both cases only the
-// flipping candidate's own declaration is judged, never the siblings'.
+// Consistency rules between a model's capability declaration and its
+// candidate set. The invariants span BOTH sides of the pair, so every save —
+// the model save and the candidate save alike — re-reads the other side and
+// re-asserts them against the effective post-save state; neither path alone
+// can drift the pair into self-contradiction. The criteria are hard-coded
+// constants rather than admin-configurable policy, and the gateway's
+// forwarding behaviour reads none of this. Beyond the save paths, the video
+// rule also binds every transition that can flip a row to enabled outside a
+// save: the status toggle (which already carried a verified precondition
+// before this file's rules existed), a retest's first-pass auto-enable, and
+// every flow that can honor a row's standing auto-enable promise — the
+// background queue's probe commit and its already-passed fulfill, a retest's
+// armed mode, a discarded verdict's recommit, and the probe an edit
+// triggers. The save-time rules re-assert the siblings; the enable-path
+// gates judge only the row being flipped, because nothing else changed.
 
 import (
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -106,19 +107,57 @@ func videoBillingRefusal(providerID uint, billingMode, videoTiersJSON string) er
 }
 
 // validateVideoEnableBilling is the video rule's enable-path form, applied by
-// the two non-save transitions that can flip a row to enabled: the status
+// the transitions that flip a row to enabled outside a save: the status
 // toggle (as another precondition of the flip, after the existing verified
 // check) and a retest deciding whether a first pass may auto-enable (a
 // refusal suppresses the flip while the verdict still records). Only the
-// flipping candidate's own declaration is judged — the toggle and the retest
-// are not candidate saves, so the sibling re-assertion does not run there.
-// A model that serves any other output is exempt: its token-billed mappings
-// price its other traffic.
+// flipping candidate's own declaration is judged — these are not candidate
+// saves, so the sibling re-assertion does not run there. A model that serves
+// any other output is exempt: its token-billed mappings price its other
+// traffic.
 func validateVideoEnableBilling(m model.Model, c model.ModelCandidate) error {
 	if !m.OutputVideoExclusive() {
 		return nil
 	}
 	return videoBillingRefusal(c.ProviderID, c.BillingMode, c.VideoPricingTiers)
+}
+
+// videoBillingRefusesArmedEnable reports whether the video rule refuses to
+// HONOR a row's standing auto-enable promise. The promise is judged against
+// the model's output declaration as it stands NOW, not the one the import
+// saw: the import only arms rows whose model serves neither image nor video,
+// but the declaration can change afterwards, and a promise left armed on a
+// model that has since become video-only would enable a mapping this rule
+// refuses — the same gate the enable itself would face, applied before the
+// promise is delivered.
+func videoBillingRefusesArmedEnable(m model.Model, c model.ModelCandidate) bool {
+	return c.AutoEnableOnPass && m.OutputVideoExclusive() &&
+		!billsDeliverableVideo(c.BillingMode, c.VideoPricingTiers)
+}
+
+// gateArmedEnable is the single gate every armed-promise enable flows
+// through: it judges the promise against the video rule and, on a refusal,
+// revokes the promise outright (repository.RevokeArmedEnableIfArmed — the
+// verdict, the token, armed_at and management status are untouched). It
+// reports whether the caller may still arm its commit or fulfill the
+// promise; false means the promise has been (or concurrently was) cleared
+// and the caller must send its commit without an enable. The model is
+// fetched only for rows that actually carry the promise.
+func (s *ModelService) gateArmedEnable(c model.ModelCandidate, now time.Time) (bool, error) {
+	if !c.AutoEnableOnPass {
+		return true, nil
+	}
+	m, err := repository.FindModelByID(s.db, c.ModelID)
+	if err != nil {
+		return false, err
+	}
+	if !videoBillingRefusesArmedEnable(*m, c) {
+		return true, nil
+	}
+	if _, err := repository.RevokeArmedEnableIfArmed(s.db, c.ID, now); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // validateModelCandidateConsistency applies the cross-entity invariants
@@ -214,7 +253,7 @@ func (s *ModelService) validateModelSaveConsistency(tx *gorm.DB, stored model.Mo
 	return validateModelCandidateConsistency(effective, declarations)
 }
 
-// validateCandidateSaveConsistency applies the two cross-entity rules to a
+// validateCandidateSaveConsistency applies the cross-entity rules to a
 // candidate save: it re-reads the model and the sibling candidates — the
 // other side of the pair the rules span — and swaps the saved candidate's
 // entry for its effective post-save state. candidateID 0 means a create,

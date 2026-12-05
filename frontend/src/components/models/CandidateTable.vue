@@ -139,12 +139,12 @@ type RoutabilitySource = { routable?: boolean; blocked_by?: string }
 // column's hover reasons cover. Both reads key on the server's blocked_by so
 // the display and the enable gate cannot drift apart.
 function isVideoBillingBlocked(row: Row): boolean {
-	const r = row as RoutabilitySource
-	return r.routable === false && r.blocked_by === 'video_billing_mismatch'
+    const r = row as RoutabilitySource
+    return r.routable === false && r.blocked_by === 'video_billing_mismatch'
 }
 
 function candidateRowProps(row: Row): Record<string, unknown> {
-	return isVideoBillingBlocked(row) ? { style: 'opacity: 0.55;' } : {}
+    return isVideoBillingBlocked(row) ? { style: 'opacity: 0.55;' } : {}
 }
 
 const props = withDefaults(
