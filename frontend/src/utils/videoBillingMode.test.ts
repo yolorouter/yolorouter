@@ -40,10 +40,14 @@ describe('isArkBaseUrl', () => {
     expect(isArkBaseUrl('https://ark.cn-beijing.volces.com/api/v3 ')).toBe(true)
   })
 
-  it('drops userinfo before matching, so an ark-looking userinfo proves nothing', () => {
-    // The userinfo is not the host: the gateway matches the host alone, and
-    // evil.example matches no vendor suffix.
+  it('reads the host alone, whatever userinfo rides in front of it', () => {
+    // The userinfo is not the host: the gateway matches the host alone, so
+    // an ark-looking userinfo in front of a stranger proves nothing, and a
+    // stranger in front of an ark host hides nothing. A suffix match cannot
+    // tell "userinfo dropped" from "userinfo kept" — that distinction is
+    // pinned on the exact-host MiniMax rule under suggestedVideoBillingMode.
     expect(isArkBaseUrl('https://ark.cn-beijing.volces.com@evil.example/api/v3')).toBe(false)
+    expect(isArkBaseUrl('https://user@ark.cn-beijing.volces.com/api/v3')).toBe(true)
   })
 
   it('rejects look-alike hosts and non-ark vendors', () => {
@@ -79,6 +83,23 @@ describe('suggestedVideoBillingMode', () => {
   it('leaves a model without video output on plain token billing', () => {
     expect(suggestedVideoBillingMode('https://ark.cn-beijing.volces.com/api/v3', false)).toBe('token')
     expect(suggestedVideoBillingMode('', true)).toBe('token')
+  })
+
+  it('userinfo is dropped before an exact-host vendor is matched', () => {
+    expect(suggestedVideoBillingMode('https://user@api.minimax.cn/v1', true)).toBe('video')
+  })
+
+  it('every Kling regional host is a per-second upstream', () => {
+    expect(suggestedVideoBillingMode('https://api-beijing.klingai.com', true)).toBe('video')
+    expect(suggestedVideoBillingMode('https://api-singapore.klingai.com', true)).toBe('video')
+  })
+
+  it('only the one documented MiniMax host is a per-second upstream', () => {
+    expect(suggestedVideoBillingMode('https://evil.minimax.cn/v1', true)).toBe('token')
+  })
+
+  it('the bare workspace domain is not a per-second upstream', () => {
+    expect(suggestedVideoBillingMode('https://maas.aliyuncs.com', true)).toBe('token')
   })
 })
 

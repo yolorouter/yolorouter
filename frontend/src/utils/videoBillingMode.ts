@@ -5,7 +5,10 @@
 // a video model's new mapping should start from when a provider is picked.
 // The host rules mirror the gateway's own dialect detectors on every base
 // URL the provider form can save, so the editor's offer never promises
-// something the save would refuse.
+// something the save would refuse. The module also renders the
+// billing-mode dropdown's greyed-out entry as a two-line label
+// (renderBillingModeLabel): the selected value shows the mode name alone,
+// a menu row adds the refusal reason under it.
 
 import { h, type VNodeChild } from 'vue'
 import type { BillingMode } from '../api/models'

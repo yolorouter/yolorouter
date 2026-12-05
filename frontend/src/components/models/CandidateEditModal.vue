@@ -191,14 +191,14 @@
             <n-input-number
               :value="tier.purchase_price"
               :min="0"
-              :aria-label="videoTierPriceLabels.purchase"
+              :input-props="{ 'aria-label': videoTierPriceLabels.purchase }"
               style="width: 100%"
               @update:value="(v: number | null) => onTierPriceInput(tier, 'purchase_price', v)"
             />
             <n-input-number
               :value="tier.sell_price"
               :min="0"
-              :aria-label="videoTierPriceLabels.sell"
+              :input-props="{ 'aria-label': videoTierPriceLabels.sell }"
               style="width: 100%"
               @update:value="(v: number | null) => onTierPriceInput(tier, 'sell_price', v)"
             />
@@ -507,10 +507,11 @@ function removeVideoTier(index: number) {
 }
 
 // Which unit the numbers currently sitting in the tier price boxes were
-// entered for: per delivered second, per million delivered tokens, or
-// unknown (nothing entered yet, or a table seeded from a stored row billed
-// in a non-video mode). The digits themselves cannot say which unit they
-// mean — this stamp is what a later mode change reconciles against.
+// entered for: per delivered second, per million delivered tokens, or null
+// while no number has been entered under a video unit yet — a blank form,
+// or a stored row with no table. The digits themselves cannot say which
+// unit they mean — this stamp is what a later mode change reconciles
+// against.
 let tierPriceUnit: 'second' | 'token' | null = null
 
 function tierPriceUnitOf(mode: BillingMode): 'second' | 'token' | null {
@@ -523,10 +524,11 @@ function tierPriceUnitOf(mode: BillingMode): 'second' | 'token' | null {
 // CURRENT mode reads them in. Numbers entered for the other video unit —
 // by a dropdown pick, a provider switch, or a detour through a non-video
 // mode — would be reinterpreted three orders of magnitude off, so any table
-// still carrying numbers is swept. Unknown-unit numbers stay: nothing says
-// they are wrong. A switch to a non-video mode reconciles nothing — the
-// table hides and its numbers are not reinterpreted, so they keep their
-// stamp for the way back.
+// still carrying numbers is swept. An unstamped table has nothing to
+// sweep — no number has ever been entered under a video unit there. A
+// switch to a non-video mode reconciles nothing — the table hides and its
+// numbers are not reinterpreted, so they keep their stamp for the way
+// back.
 function reconcileTierPrices() {
   const unit = tierPriceUnitOf(form.billingMode)
   if (unit === null) return
@@ -1116,11 +1118,13 @@ watch(
         : []
       // The seeded numbers are stamped with the unit the stored table was
       // written for: the stored mode's own video unit — or, for a table on
-      // a row billed in a non-video mode, per second, the only unit such a
-      // table can predate (that mode never showed or submitted the table,
-      // and a tableless update is the server's leave-alone marker, so the
-      // row keeps the table it was given). Only a blank form or a tableless
-      // row stays unstamped.
+      // a row billed in a non-video mode, per second. The API cannot
+      // produce such a row: any update that submits a billing field
+      // re-resolves the declaration, and a non-video mode declares no
+      // table, so the stored one is cleared. A table found there predates
+      // per-million-token video billing, and its digits can only have been
+      // entered per second. Only a blank form or a tableless row stays
+      // unstamped.
       tierPriceUnit = storedVideo ? (tierPriceUnitOf(form.billingMode) ?? 'second') : null
       statusTouched.value = false
       // The per-million-tokens video mode's availability judges the upstream

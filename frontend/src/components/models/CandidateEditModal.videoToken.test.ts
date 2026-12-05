@@ -127,9 +127,13 @@ function candidateFixture(overrides: Partial<ModelCandidate> = {}): ModelCandida
   }
 }
 
-function videoTiers(rows: Array<{ resolution: string; purchase_price: number; sell_price: number }>): VideoPricingTiers {
+function videoTiers(rows: Row[]): VideoPricingTiers {
   return { tiers: rows }
 }
+
+type Row = { resolution: string; purchase_price: number; sell_price: number }
+const PER_SECOND: Row[] = [{ resolution: '720P', purchase_price: 0.4, sell_price: 0.6 }]
+const PER_TOKEN: Row[] = [{ resolution: '720P', purchase_price: 40, sell_price: 70 }]
 
 const Host = defineComponent({
   components: { CandidateEditModal },
@@ -169,6 +173,7 @@ async function mountModal(props: { candidate?: ModelCandidate | null; modalities
   // (show false → true) rather than mounting mid-open.
   await wrapper.setProps({ show: true })
   await vi.waitFor(() => expect(wrapper!.findComponent(CandidateEditModal).exists()).toBe(true))
+  await settle()
 }
 
 // The billing-mode select: the NSelect whose value is one of the five modes
@@ -250,6 +255,61 @@ function submit() {
 // next assertion observes the attempt's settled outcome.
 async function settle() {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+// Add one tier row and wait for its two price boxes to render.
+async function addRow() {
+  const before = tierPriceControls().length
+  clickButton(en.models.videoTierAdd)
+  await vi.waitFor(() => expect(tierPriceControls().length).toBe(before + 2))
+}
+
+// Type into one row's price boxes; an omitted box is left as it is.
+async function typeTierPrice(row: number, purchase?: number | null, sell?: number | null) {
+  if (purchase !== undefined) {
+    tierPriceControls()[2 * row]!.vm.$emit('update:value', purchase)
+    await settle()
+  }
+  if (sell !== undefined) {
+    tierPriceControls()[2 * row + 1]!.vm.$emit('update:value', sell)
+    await settle()
+  }
+}
+
+// Every tier price box on screen reads empty.
+function expectAllBlank() {
+  const controls = tierPriceControls()
+  expect(controls.length).toBeGreaterThan(0)
+  for (const control of controls) expect(control.props('value')).toBeNull()
+}
+
+// The alert line(s) currently rendered in the modal.
+function alertText(): string {
+  return Array.from(document.body.querySelectorAll('.n-alert'))
+    .map((n) => (n.textContent ?? '').trim())
+    .join(' | ')
+}
+
+// The tier column header row's cells in grid order; the last cell is the
+// remove button's empty spacer.
+function headerRow(): string[] {
+  const row = document.body.querySelector('.tier-cols')
+  expect(row, 'column header row rendered').not.toBeNull()
+  return Array.from(row!.querySelectorAll(':scope > span')).map((s) => (s.textContent ?? '').trim())
+}
+
+// Image tier rows on screen (the non-video rows of the tier grids).
+function imageRowCount(): number {
+  return document.body.querySelectorAll('.tier-row:not(.tier-row--video)').length
+}
+
+// Close the dialog and reopen it on another subject — a second opening of
+// the same long-lived modal instance.
+async function closeAndReopen(props: { candidate?: ModelCandidate | null; modalities?: string[] }) {
+  await wrapper!.setProps({ show: false })
+  await wrapper!.setProps({ candidate: props.candidate ?? null, modalities: props.modalities })
+  await wrapper!.setProps({ show: true })
+  await settle()
 }
 
 beforeEach(() => {
@@ -438,11 +498,12 @@ describe('CandidateEditModal per-million-token video billing', () => {
   })
 
   it('reads a table on a non-video stored row as per-second numbers', async () => {
-    // A table riding on a row billed in a non-video mode can only be a
-    // leftover of the per-second era — that mode never showed or submitted
-    // the table, and a tableless update is the server's leave-alone marker,
-    // so the row keeps the table it was given. Read per second, the digits
-    // are what they always were.
+    // A table riding on a row billed in a non-video mode cannot come from
+    // the API — any update that submits a billing field re-resolves the
+    // declaration, and a non-video mode declares no table, so the stored
+    // one is cleared. Such a row only predates per-million-token billing:
+    // its digits are per-second ones, and read per second they are what
+    // they always were.
     await mountModal({
       candidate: candidateFixture({ billing_mode: 'token', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 0.3, sell_price: 0.6 },
@@ -748,36 +809,18 @@ describe('CandidateEditModal per-million-token video billing', () => {
     expect(tierPriceControls()).toHaveLength(2)
   })
 
-  it('labels the tier columns per million tokens under the per-million-token mode', async () => {
-    await mountModal({
-      candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers([
-        { resolution: '720P', purchase_price: 40, sell_price: 70 },
-      ]) }),
-    })
-    await expectBillingMode('video_token')
-    const body = bodyText()
-    expect(body).toContain(en.models.videoTokenTiers)
-    expect(body).toContain(en.models.videoTierColTier)
-    expect(body).toContain(en.models.videoTokenTierPurchase)
-    expect(body).toContain(en.models.videoTokenTierSell)
-    // The per-second units have no business on this table.
-    expect(body).not.toContain(en.models.videoTierPurchase)
-    expect(body).not.toContain(en.models.videoTierSell)
+  it('under per-million-token billing the cost header sits over the cost box and the price header over the price box', async () => {
+    await mountModal({ candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers(PER_TOKEN) }) })
+    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTokenTierPurchase, en.models.videoTokenTierSell, ''])
+    expect(tierPriceControls()[0]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierPurchase)
+    expect(tierPriceControls()[1]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierSell)
   })
 
-  it('labels the tier columns per second under the per-second mode', async () => {
-    await mountModal({
-      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
-        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
-      ]) }),
-    })
-    const body = bodyText()
-    expect(body).toContain(en.models.videoTiers)
-    expect(body).toContain(en.models.videoTierColTier)
-    expect(body).toContain(en.models.videoTierPurchase)
-    expect(body).toContain(en.models.videoTierSell)
-    expect(body).not.toContain(en.models.videoTokenTierPurchase)
-    expect(body).not.toContain(en.models.videoTokenTierSell)
+  it('under per-second billing the cost header sits over the cost box and the price header over the price box', async () => {
+    await mountModal({ candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers(PER_SECOND) }) })
+    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTierPurchase, en.models.videoTierSell, ''])
+    expect(tierPriceControls()[0]!.find('input').attributes('aria-label')).toBe(en.models.videoTierPurchase)
+    expect(tierPriceControls()[1]!.find('input').attributes('aria-label')).toBe(en.models.videoTierSell)
   })
 
   it('clears the tier prices when the mode crosses the video unit boundary', async () => {
@@ -858,6 +901,133 @@ describe('CandidateEditModal per-million-token video billing', () => {
     submit()
     await settle()
     expect(updateCandidateMock).not.toHaveBeenCalled()
+  })
+
+  it('a half-filled table is swept whole when the unit changes (blank second row)', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(DASHSCOPE.id)
+    await addRow()
+    await addRow()
+    await typeTierPrice(0, 0.4, 0.6)
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, null, null])
+    await pickProvider(ARK.id)
+    expect(String(billingSelect().props('value'))).toBe('video_token')
+    expectAllBlank()
+  })
+
+  it('a row with only its cost box filled is swept when the unit changes', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await addRow()
+    await typeTierPrice(0, 40)
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([40, null])
+    await pickProvider(DASHSCOPE.id)
+    expect(String(billingSelect().props('value'))).toBe('video')
+    expectAllBlank()
+  })
+
+  it('every row of a multi-row table is swept when the unit changes', async () => {
+    await mountModal({
+      candidate: candidateFixture({
+        billing_mode: 'video',
+        video_pricing_tiers: videoTiers([
+          { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+          { resolution: '', purchase_price: 0.3, sell_price: 0.5 },
+        ]),
+      }),
+    })
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, 0.3, 0.5])
+    await pickBillingMode('video_token')
+    expectAllBlank()
+  })
+
+  it('prices typed under a stored video row that carries no table are swept on the unit change', async () => {
+    // A video row without a table opens on a video mode with no unit stamp
+    // yet: typing is the only thing that can stamp those numbers.
+    const c = candidateFixture({ billing_mode: 'video' })
+    await mountModal({ candidate: { ...c, video_pricing_tiers: undefined } as unknown as ModelCandidate })
+    expect(String(billingSelect().props('value'))).toBe('video')
+    await addRow()
+    await typeTierPrice(0, 0.4, 0.6)
+    await pickBillingMode('video_token')
+    expectAllBlank()
+  })
+
+  it('a cost box typed alone under such a row is swept the same way', async () => {
+    const c = candidateFixture({ billing_mode: 'video' })
+    await mountModal({ candidate: { ...c, video_pricing_tiers: undefined } as unknown as ModelCandidate })
+    await addRow()
+    await typeTierPrice(0, 0.4)
+    await pickBillingMode('video_token')
+    expectAllBlank()
+  })
+
+  it('a refused per-million-token write is no hand pick, so a late list still derives', async () => {
+    providersStore.list = []
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(DASHSCOPE.id)
+    expect(String(billingSelect().props('value'))).toBe('token')
+    billingSelect().vm.$emit('update:value', 'video_token')
+    await settle()
+    expect(String(billingSelect().props('value'))).toBe('token')
+    providersStore.list = [...ALL_PROVIDERS]
+    await settle()
+    await settle()
+    expect(String(billingSelect().props('value'))).toBe('video')
+  })
+
+  it('a fresh create form carries neither the previous image rows nor its default price', async () => {
+    await mountModal({
+      candidate: candidateFixture({
+        billing_mode: 'image',
+        image_pricing_tiers: {
+          mode: 'per_image',
+          tiers: [
+            { quality: '', size: '', price: 0.2 },
+            { quality: 'hd', size: '1024x1024', price: 0.4 },
+          ],
+          default_price: 0.3,
+        },
+        video_pricing_tiers: videoTiers(PER_TOKEN),
+      }),
+      modalities: ['video'],
+    })
+    expect(imageRowCount()).toBe(2)
+    await closeAndReopen({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await pickBillingMode('image')
+    expect(imageRowCount()).toBe(0)
+    expect(wrapper!.findAllComponents(NInputNumber)[5]!.props('value')).toBeNull()
+  })
+
+  it('the dropdown renders its labels through the two-line helper', async () => {
+    await mountModal({ modalities: ['video'] })
+    const render = billingSelect().props('renderLabel') as unknown as (o: unknown, selected: boolean) => unknown
+    expect(typeof render).toBe('function')
+    const options = billingSelect().props('options') as Array<{ label: string; value: string; disabled?: boolean; reason?: string | null }>
+    const option = options.find((o) => o.value === 'video_token')!
+    expect(option.disabled).toBe(true)
+    const inMenu = render(option, false) as { children?: unknown }
+    expect(Array.isArray(inMenu.children)).toBe(true)
+    expect((inMenu.children as unknown[]).length).toBe(2)
+    expect(render(option, true)).toBe(option.label)
+  })
+
+  it('a negative tier price blocks the save with its own message', async () => {
+    await mountModal({ candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers(PER_SECOND) }) })
+    await typeTierPrice(0, undefined, -1)
+    expect(alertText()).toContain(en.models.videoTierNegative)
+    submit()
+    await settle()
+    expect(updateCandidateMock).not.toHaveBeenCalled()
+  })
+
+  it('a model without video output keeps a hand-picked per-second mode across non-Ark providers', async () => {
+    await mountModal({ modalities: ['text'] })
+    await pickProvider(ARK.id)
+    await pickBillingMode('video')
+    await pickProvider(DASHSCOPE.id)
+    expect(String(billingSelect().props('value'))).toBe('video')
   })
 
   it('still prices and saves a stored tier spelled in a vendor dialect', async () => {
