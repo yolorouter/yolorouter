@@ -3,7 +3,8 @@
 // Video billing facts the candidate editor needs about an upstream: which
 // providers may sell per-million-token video billing at all, and which mode
 // a video model's new mapping should start from when a provider is picked.
-// The host rules mirror the gateway's own dialect detectors so the editor's
+// The host rules mirror the gateway's own dialect detectors input by input —
+// including how the host itself is read out of the URL — so the editor's
 // offer never promises something the save would refuse.
 
 import type { BillingMode } from '../api/models'
@@ -12,29 +13,74 @@ import type { BillingMode } from '../api/models'
 // tier is the empty string, a different thing from these names.
 export const VIDEO_TIER_NAMES = ['480P', '720P', '1080P', '4K'] as const
 
-// isArkBaseUrl reports whether a provider base URL points at Volcengine
-// Ark: its hostname ends with .volces.com. Ark is the only upstream whose
-// task query reports token usage, so it is the only one the per-million-
-// tokens video mode may be configured on — the same rule the save path
-// enforces server-side.
-export function isArkBaseUrl(baseURL: string): boolean {
-  try {
-    return new URL(baseURL).hostname.endsWith('.volces.com')
-  } catch {
-    return false
+// validOptionalPort mirrors the gateway's URL parser: a port is well-formed
+// when it is empty or a colon followed by digits only — anything else after
+// the last colon stays part of the host.
+function validOptionalPort(port: string): boolean {
+  if (port === '') return true
+  if (port[0] !== ':') return false
+  for (let i = 1; i < port.length; i++) {
+    const ch = port[i]
+    if (ch < '0' || ch > '9') return false
   }
+  return true
+}
+
+// splitHostPort strips a well-formed port and unwraps a bracketed IPv6
+// host, exactly as the gateway's parser does. An ill-formed "port" is kept
+// as part of the host.
+function splitHostPort(hostPort: string): string {
+  const colon = hostPort.lastIndexOf(':')
+  if (colon !== -1 && validOptionalPort(hostPort.slice(colon))) {
+    const bracket = hostPort.lastIndexOf(']')
+    if (bracket < colon) hostPort = hostPort.slice(0, colon)
+  }
+  if (hostPort.startsWith('[')) return hostPort.slice(1, -1)
+  return hostPort
+}
+
+// hostnameOf reads the authority host out of a base URL the way the
+// gateway's Go URL parser reports it, input by input: the scheme must start
+// at the first character (a leading space is a parse failure — never
+// trimmed), userinfo and a well-formed trailing port are dropped, and the
+// host's case is preserved — no lowercasing. A scheme without an authority
+// parses with an empty host. Returns null when the string does not parse
+// at all.
+function hostnameOf(baseURL: string): string | null {
+  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.exec(baseURL)
+  if (!scheme) return null
+  const rest = baseURL.slice(scheme[0].length)
+  if (!rest.startsWith('//')) {
+    // No authority component: an empty host, as the gateway reports too.
+    return ''
+  }
+  let authority = rest.slice(2)
+  const authorityEnd = authority.search(/[/?#]/)
+  if (authorityEnd !== -1) authority = authority.slice(0, authorityEnd)
+  const at = authority.lastIndexOf('@')
+  if (at !== -1) authority = authority.slice(at + 1)
+  return splitHostPort(authority)
+}
+
+// isArkBaseUrl reports whether a provider base URL points at Volcengine
+// Ark: its host ends with .volces.com. Ark is the only upstream whose task
+// query reports token usage, so it is the only one the per-million-tokens
+// video mode may be configured on — the same rule the save path enforces
+// server-side, judged on the same host spelling.
+export function isArkBaseUrl(baseURL: string): boolean {
+  const host = hostnameOf(baseURL)
+  return host !== null && host.endsWith('.volces.com')
 }
 
 // isPerSecondVideoUpstream reports whether the provider is one of the video
 // vendors whose delivered seconds the gateway observes (DashScope, Kling,
-// MiniMax) — the mappings a video model starts on per-second billing.
+// MiniMax) — the mappings a video model starts on per-second billing. The
+// host shapes mirror the gateway's own detectors: bare or subdomain hosts
+// for the DashScope families, any subdomain for Kling, the one exact host
+// for MiniMax.
 function isPerSecondVideoUpstream(baseURL: string): boolean {
-  let host: string
-  try {
-    host = new URL(baseURL).hostname
-  } catch {
-    return false
-  }
+  const host = hostnameOf(baseURL)
+  if (host === null) return false
   return (
     host === 'dashscope.aliyuncs.com' ||
     host === 'dashscope-intl.aliyuncs.com' ||
@@ -48,9 +94,9 @@ function isPerSecondVideoUpstream(baseURL: string): boolean {
 
 // suggestedVideoBillingMode is the billing mode a NEW mapping for a model
 // that outputs video should start from when this provider is selected:
-// per-million tokens on Ark (the one upstream that can settle it),
-// per second on the seconds-settled video vendors, plain token anywhere
-// else. A preselected mode is only a default — the admin can change it.
+// per-million tokens on Ark (the one upstream that can settle it), per
+// second on the seconds-settled video vendors, plain token anywhere else. A
+// preselected mode is only a default — the admin can change it.
 export function suggestedVideoBillingMode(baseURL: string, outputsVideo: boolean): BillingMode {
   if (!outputsVideo) return 'token'
   if (isArkBaseUrl(baseURL)) return 'video_token'
@@ -58,12 +104,21 @@ export function suggestedVideoBillingMode(baseURL: string, outputsVideo: boolean
   return 'token'
 }
 
-// isStandardVideoTierName reports whether a stored tier resolution is one
-// the vocabulary defines, compared the way the backend compares them:
-// surrounding whitespace trimmed, case folded. A name outside the
-// vocabulary cannot be saved, so the editor shows such a row only to
-// delete it.
+// isStandardVideoTierName reports whether a tier resolution names one of the
+// vocabulary's NAMED tiers, compared the way the backend compares them:
+// surrounding whitespace trimmed, case folded. Not a test for whether a row
+// may stay in the editor — the empty string (the generic tier) is a legal
+// row that never passes this; see isEditableVideoTierName.
 export function isStandardVideoTierName(name: string): boolean {
   const folded = name.trim().toUpperCase()
   return (VIDEO_TIER_NAMES as readonly string[]).includes(folded)
+}
+
+// isEditableVideoTierName reports whether a stored tier resolution may stay
+// in the editor as an editable row: the named vocabulary, or exactly the
+// empty string — the generic tier, a legal row of its own that the save
+// path accepts. Whitespace is neither: a typo of the generic tier that the
+// save path refuses, so the editor offers such a row for deletion only.
+export function isEditableVideoTierName(name: string): boolean {
+  return name === '' || isStandardVideoTierName(name)
 }

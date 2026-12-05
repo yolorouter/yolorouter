@@ -4,30 +4,39 @@
 // surface:
 //
 //   - the billing-mode dropdown carries five entries, and the per-million-
-//     tokens one is greyed out with its reason spelled out wherever the
-//     upstream is not Ark (the same host rule the save path enforces);
+//     tokens one is greyed out wherever the upstream is not Ark, its refusal
+//     reason riding along as a separate line (the same host rule the save
+//     path enforces);
 //   - a video model's NEW mapping starts on the mode its provider can
 //     settle: per-million tokens on Ark, per second on the seconds-settled
-//     video vendors, plain token anywhere else;
-//   - an existing mapping opens on its stored mode;
+//     video vendors, plain token anywhere else; a mode picked by hand is the
+//     admin's choice for that provider and survives the provider list
+//     arriving late; edit mode opens on the stored mode, never re-derived;
+//   - crossing the video unit boundary clears the tier prices no matter what
+//     caused the change (dropdown pick or provider switch); switches that
+//     stay within one unit keep the table; an empty price box blocks the
+//     save until a number — 0 for genuinely free — is entered;
 //   - the tier name is picked from the closed vocabulary plus the generic
-//     tier, a stored name outside it renders marked and removable only and
-//     blocks the save, and the price labels follow the mode's unit;
-//   - crossing the video unit boundary clears the tier prices.
+//     tier (an editable, savable row like any other), the add-row button
+//     starts on the generic tier, a stored name outside the vocabulary
+//     renders marked and removable only, and the price unit shows in
+//     persistent column headers above the rows.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { ComponentPublicInstance } from 'vue'
 import { createI18n } from 'vue-i18n'
 import naive, { NInputNumber, NSelect } from 'naive-ui'
-import { defineComponent } from 'vue'
+import { defineComponent, nextTick, reactive } from 'vue'
 
 import type { ModelCandidate, VideoPricingTiers } from '../../api/models'
 import { CANDIDATE_STATUS_DISABLED } from '../../api/candidateStatus'
 import FilterSelectField from '../common/FilterSelectField.vue'
 
 // Captured at the store boundary: the payload a save hands over, plus the
-// provider rows the preselection and the Ark rule judge. vi.hoisted because
-// the vi.mock factory lifts above every const here.
+// provider rows the preselection and the Ark rule judge. The store stub is
+// wrapped reactively so a provider list landing AFTER the dialog opened (the
+// late-fetch case) is seen by the component. vi.hoisted because the vi.mock
+// factory lifts above every const here.
 const { updateCandidateMock, providersStoreStub } = vi.hoisted(() => ({
   updateCandidateMock: vi.fn(),
   providersStoreStub: {
@@ -43,7 +52,7 @@ vi.mock('../../store/models', () => ({
     testAndCreateCandidate: vi.fn(),
   }),
 }))
-vi.mock('../../store/providers', () => ({ useProvidersStore: () => providersStoreStub }))
+vi.mock('../../store/providers', () => ({ useProvidersStore: () => reactive(providersStoreStub) }))
 
 // Picking a provider kicks off the price look-up; a settled "nothing known
 // about this pair" answer keeps it off the network and leaves the form quiet.
@@ -67,6 +76,11 @@ vi.mock('../../api/models', async (importOriginal) => {
 import CandidateEditModal from './CandidateEditModal.vue'
 import en from '../../locales/en'
 
+// Writes go through this proxy, not the raw target: only proxy writes
+// trigger the component's effects, so a list landing "late" is assigned
+// here and is seen (and reacted to) by the mounted modal.
+const providersStore = reactive(providersStoreStub)
+
 // One provider per rule the editor derives from: Ark (per-million tokens),
 // the three seconds-settled video vendors, and an unrelated upstream
 // (plain token).
@@ -79,6 +93,7 @@ const DASHSCOPE = providerFixture(2, 'dashscope', 'https://dashscope.aliyuncs.co
 const KLING = providerFixture(3, 'kling', 'https://api.klingai.com')
 const MINIMAX = providerFixture(4, 'minimax', 'https://api.minimax.cn')
 const OTHER = providerFixture(5, 'other', 'https://api.example.com/v1')
+const ALL_PROVIDERS = [ARK, DASHSCOPE, KLING, MINIMAX, OTHER]
 
 function candidateFixture(overrides: Partial<ModelCandidate> = {}): ModelCandidate {
   return {
@@ -169,6 +184,11 @@ async function expectBillingMode(mode: string) {
   await vi.waitFor(() => expect(String(billingSelect().props('value'))).toBe(mode))
 }
 
+async function pickBillingMode(mode: string) {
+  billingSelect().vm.$emit('update:value', mode)
+  await expectBillingMode(mode)
+}
+
 // The provider picker's wrapper: findAllComponents always returns VueWrapper
 // instances at runtime, but the generic component's inferred type degrades
 // to DOMWrapper<Node>; the cast supplies the one prop this helper reads.
@@ -186,7 +206,7 @@ async function pickProvider(id: number) {
 }
 
 function modeOption(options: unknown, value: string) {
-  const list = options as Array<{ label: string; value: string; disabled?: boolean }>
+  const list = options as Array<{ label: string; value: string; disabled?: boolean; reason?: string | null }>
   const found = list.find((o) => o.value === value)
   expect(found, `mode option ${value} present`).toBeDefined()
   return found!
@@ -199,6 +219,20 @@ function tierPriceControls() {
   return wrapper!.findAllComponents(NInputNumber).slice(5)
 }
 
+function tierSelects() {
+  return wrapper!.findAllComponents(NSelect).filter((s) => {
+    const options = s.props('options') as Array<{ value: string }> | undefined
+    return !!options?.some((o) => o.value === '480P')
+  })
+}
+
+function clickButton(label: string) {
+  const buttons = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+  const found = buttons.filter((b) => (b.textContent ?? '').trim() === label)
+  expect(found.length, `button ${label} rendered`).toBeGreaterThan(0)
+  found[0]!.dispatchEvent(new Event('click'))
+}
+
 // The modal's rendered content lives in a teleport at document.body, so
 // visible text is read off the body rather than off the component's root.
 function bodyText(): string {
@@ -206,15 +240,19 @@ function bodyText(): string {
 }
 
 function submit() {
-  const buttons = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
-  const save = buttons.filter((b) => (b.textContent ?? '').trim() === en.models.save)
-  expect(save.length, 'save button rendered').toBeGreaterThan(0)
-  save[0]!.dispatchEvent(new Event('click'))
+  clickButton(en.models.save)
+}
+
+// A save attempt runs through validation and the price-fill wait before it
+// can reach the store or a local block; let those microtasks drain so the
+// next assertion observes the attempt's settled outcome.
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 beforeEach(() => {
   stubDesktopMatchMedia()
-  providersStoreStub.list = [ARK, DASHSCOPE, KLING, MINIMAX, OTHER]
+  providersStore.list = [...ALL_PROVIDERS]
   updateCandidateMock.mockReset()
   updateCandidateMock.mockResolvedValue({
     candidate: { management_status: CANDIDATE_STATUS_DISABLED },
@@ -244,10 +282,13 @@ describe('CandidateEditModal per-million-token video billing', () => {
       'audio',
     ])
     // No provider picked yet: nothing is known about the upstream, so the
-    // entry starts greyed with the reason spelled out.
+    // entry starts greyed with its reason riding along separately — the
+    // label itself stays the plain mode name, which is what the closed
+    // select shows as the current value.
     const option = modeOption(options, 'video_token')
     expect(option.disabled).toBe(true)
-    expect(option.label).toBe(en.models.billingModeVideoTokenDisabled)
+    expect(option.label).toBe(en.models.billingModeVideoToken)
+    expect(option.reason).toBe(en.models.billingModeVideoTokenDisabled)
   })
 
   it('offers the per-million-token mode once an Ark provider is picked', async () => {
@@ -257,6 +298,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     const option = modeOption(billingSelect().props('options'), 'video_token')
     expect(option.disabled).toBe(false)
     expect(option.label).toBe(en.models.billingModeVideoToken)
+    expect(option.reason).toBeNull()
   })
 
   it.each([
@@ -283,10 +325,110 @@ describe('CandidateEditModal per-million-token video billing', () => {
   it('drops a manually picked per-million-token mode when the provider switches to one that cannot settle it', async () => {
     await mountModal({ modalities: ['text'] })
     await pickProvider(ARK.id)
-    billingSelect().vm.$emit('update:value', 'video_token')
-    await expectBillingMode('video_token')
+    await pickBillingMode('video_token')
     await pickProvider(DASHSCOPE.id)
     await expectBillingMode('token')
+  })
+
+  it('keeps the tier table on a switch that stays within one unit', async () => {
+    // token and the per-second mode price different things, but the tier
+    // table is not the token grid's slots: a detour through token mode
+    // neither clears nor misstates it, so coming back shows the same
+    // numbers the admin entered.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+    })
+    await pickBillingMode('token')
+    await pickBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBe(0.4)
+      expect(prices[1]!.props('value')).toBe(0.6)
+    })
+
+    // The same holds for the per-million side of the boundary.
+    await pickBillingMode('video_token')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBeNull()
+      expect(prices[1]!.props('value')).toBeNull()
+    })
+    await tierPriceControls()[0]!.vm.$emit('update:value', 40)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 70)
+    await pickBillingMode('token')
+    await pickBillingMode('video_token')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBe(40)
+      expect(prices[1]!.props('value')).toBe(70)
+    })
+  })
+
+  it('clears prices on a provider switch that crosses the unit boundary, keeps them within one unit', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await expectBillingMode('video_token')
+    clickButton(en.models.videoTierAdd)
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    await tierPriceControls()[0]!.vm.$emit('update:value', 0.6)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 0.7)
+    // Ark (per-million) to DashScope (per-second): the digits change
+    // meaning, so the sweep takes them along.
+    await pickProvider(DASHSCOPE.id)
+    await expectBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBeNull()
+      expect(prices[1]!.props('value')).toBeNull()
+    })
+    // DashScope to Kling stays per-second: what the admin just typed is
+    // still per-second money, so it stays.
+    await tierPriceControls()[0]!.vm.$emit('update:value', 0.5)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 0.55)
+    await pickProvider(KLING.id)
+    await expectBillingMode('video')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBe(0.5)
+      expect(prices[1]!.props('value')).toBe(0.55)
+    })
+  })
+
+  it('does not re-derive over a hand-picked mode when the provider list arrives late', async () => {
+    providersStore.list = []
+    await mountModal({ modalities: ['video'] })
+    // Picked before the list loads: the derivation has nothing to go on and
+    // leaves the token default; the admin then picks per second by hand.
+    await pickProvider(DASHSCOPE.id)
+    await expectBillingMode('token')
+    await pickBillingMode('image')
+    // The list lands. The pick was made for THIS provider, so the late
+    // arrival must not override it with the derived suggestion.
+    providersStore.list = [...ALL_PROVIDERS]
+    await nextTick()
+    await nextTick()
+    expect(String(billingSelect().props('value'))).toBe('image')
+    // Switching to a DIFFERENT provider re-derives from its known base URL.
+    await pickProvider(KLING.id)
+    await expectBillingMode('video')
+  })
+
+  it('opens a fresh create form empty after an edit of another mapping', async () => {
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 40, sell_price: 70 },
+      ]) }),
+    })
+    expect(tierPriceControls()).toHaveLength(2)
+    await wrapper!.setProps({ show: false })
+    await wrapper!.setProps({ show: true, candidate: null })
+    // The blank form carries no leftover rows and starts at the token
+    // default: the provider pick re-derives from there.
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(0))
+    expect(wrapper!.findAllComponents(NInputNumber)).toHaveLength(5)
+    expect(String(billingSelect().props('value'))).toBe('token')
   })
 
   it('opens an existing mapping on its stored mode', async () => {
@@ -298,25 +440,34 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await expectBillingMode('video_token')
   })
 
+  it('opens on the stored mode even where a fresh derivation would suggest another', async () => {
+    // Stored per-second on an ark provider: the derivation would say
+    // per-million tokens; the editor must not second-guess the stored row.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+    })
+    await expectBillingMode('video')
+  })
+
   it('picks the tier from the closed vocabulary plus the generic tier, and the choice reaches the payload', async () => {
     await mountModal({
       candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
       ]) }),
     })
-    const tierSelect = wrapper!
-      .findAllComponents(NSelect)
-      .find((s) => (s.props('options') as Array<{ value: string }> | undefined)?.some((o) => o.value === '480P'))
-    expect(tierSelect, 'tier name select rendered').toBeDefined()
-    expect((tierSelect!.props('options') as Array<{ value: string }>).map((o) => o.value)).toEqual([
+    const selects = tierSelects()
+    expect(selects, 'tier name select rendered').toHaveLength(1)
+    expect((selects[0]!.props('options') as Array<{ value: string }>).map((o) => o.value)).toEqual([
       '480P',
       '720P',
       '1080P',
       '4K',
       '',
     ])
-    tierSelect!.vm.$emit('update:value', '4K')
-    await vi.waitFor(() => expect(String(tierSelect!.props('value'))).toBe('4K'))
+    selects[0]!.vm.$emit('update:value', '4K')
+    await vi.waitFor(() => expect(String(selects[0]!.props('value'))).toBe('4K'))
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
     const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
@@ -325,7 +476,58 @@ describe('CandidateEditModal per-million-token video billing', () => {
     })
   })
 
-  it('labels the tier prices per million tokens under the per-million-token mode', async () => {
+  it('keeps a stored generic tier editable and submits it unchanged', async () => {
+    // The generic tier is a legal row of its own, not a non-standard name:
+    // it opens editable and saves as the same table.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '', purchase_price: 0.5, sell_price: 0.55 },
+      ]) }),
+    })
+    const selects = tierSelects()
+    expect(selects, 'generic row stays a tier dropdown').toHaveLength(1)
+    expect(String(selects[0]!.props('value'))).toBe('')
+    expect(tierPriceControls()).toHaveLength(2)
+    submit()
+    await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '', purchase_price: 0.5, sell_price: 0.55 }],
+    })
+  })
+
+  it('keeps a row editable after the generic tier is picked from the dropdown', async () => {
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
+      ]) }),
+    })
+    const selects = tierSelects()
+    selects[0]!.vm.$emit('update:value', '')
+    await vi.waitFor(() => expect(String(selects[0]!.props('value'))).toBe(''))
+    expect(tierPriceControls(), 'the row stays editable').toHaveLength(2)
+    submit()
+    await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '', purchase_price: 0.4, sell_price: 0.6 }],
+    })
+  })
+
+  it('starts a newly added row on the generic tier', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await expectBillingMode('video_token')
+    clickButton(en.models.videoTierAdd)
+    await vi.waitFor(() => {
+      const selects = tierSelects()
+      expect(selects, 'new row rendered').toHaveLength(1)
+      expect(String(selects[0]!.props('value'))).toBe('')
+    })
+    expect(tierPriceControls()).toHaveLength(2)
+  })
+
+  it('labels the tier columns per million tokens under the per-million-token mode', async () => {
     await mountModal({
       candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 40, sell_price: 70 },
@@ -334,22 +536,27 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await expectBillingMode('video_token')
     const body = bodyText()
     expect(body).toContain(en.models.videoTokenTiers)
-    const prices = tierPriceControls()
-    expect(prices).toHaveLength(2)
-    expect(prices[0]!.props('placeholder')).toBe(en.models.videoTokenTierPurchase)
-    expect(prices[1]!.props('placeholder')).toBe(en.models.videoTokenTierSell)
+    expect(body).toContain(en.models.videoTierColTier)
+    expect(body).toContain(en.models.videoTokenTierPurchase)
+    expect(body).toContain(en.models.videoTokenTierSell)
+    // The per-second units have no business on this table.
+    expect(body).not.toContain(en.models.videoTierPurchase)
+    expect(body).not.toContain(en.models.videoTierSell)
   })
 
-  it('labels the tier prices per second under the per-second mode', async () => {
+  it('labels the tier columns per second under the per-second mode', async () => {
     await mountModal({
       candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
       ]) }),
     })
-    const prices = tierPriceControls()
-    expect(prices).toHaveLength(2)
-    expect(prices[0]!.props('placeholder')).toBe(en.models.videoTierPurchase)
-    expect(prices[1]!.props('placeholder')).toBe(en.models.videoTierSell)
+    const body = bodyText()
+    expect(body).toContain(en.models.videoTiers)
+    expect(body).toContain(en.models.videoTierColTier)
+    expect(body).toContain(en.models.videoTierPurchase)
+    expect(body).toContain(en.models.videoTierSell)
+    expect(body).not.toContain(en.models.videoTokenTierPurchase)
+    expect(body).not.toContain(en.models.videoTokenTierSell)
   })
 
   it('clears the tier prices when the mode crosses the video unit boundary', async () => {
@@ -358,31 +565,35 @@ describe('CandidateEditModal per-million-token video billing', () => {
         { resolution: '720P', purchase_price: 0.4, sell_price: 0.6 },
       ]) }),
     })
-    billingSelect().vm.$emit('update:value', 'video_token')
-    await expectBillingMode('video_token')
+    await pickBillingMode('video_token')
     await vi.waitFor(() => {
       const prices = tierPriceControls()
       expect(prices[0]!.props('value')).toBeNull()
       expect(prices[1]!.props('value')).toBeNull()
     })
     // The rows survive the sweep — only the numbers' unit was the problem.
-    const tierSelect = wrapper!
-      .findAllComponents(NSelect)
-      .find((s) => String(s.props('value')) === '720P')
-    expect(tierSelect, 'tier row kept').toBeDefined()
+    const selects = tierSelects()
+    expect(selects, 'tier row kept').toHaveLength(1)
+    expect(String(selects[0]!.props('value'))).toBe('720P')
 
     // And back: the same digits would be misread per second, so the slots
     // stay empty in that direction too.
-    billingSelect().vm.$emit('update:value', 'video')
-    await expectBillingMode('video')
+    await pickBillingMode('video')
     await vi.waitFor(() => {
       const prices = tierPriceControls()
       expect(prices[0]!.props('value')).toBeNull()
       expect(prices[1]!.props('value')).toBeNull()
     })
 
-    // Saving the cleared table stores explicit zeros — the only number the
-    // wire carries; the admin is expected to re-enter the new unit's rates.
+    // An empty box is not a zero: the save blocks until both boxes carry a
+    // number, and the block says so.
+    expect(bodyText()).toContain(en.models.videoTierPriceMissing)
+    submit()
+    await settle()
+    expect(updateCandidateMock, 'an empty table cannot save').not.toHaveBeenCalled()
+    // Explicit zeros are a real answer ("free") and save as such.
+    await tierPriceControls()[0]!.vm.$emit('update:value', 0)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 0)
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
     const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
@@ -412,6 +623,22 @@ describe('CandidateEditModal per-million-token video billing', () => {
     expect(updateCandidateMock).not.toHaveBeenCalled()
   })
 
+  it('renders a whitespace-only tier name the same way: marked and removable only', async () => {
+    // Whitespace is a typo of the generic tier, not the tier itself — the
+    // save path refuses it, so the editor shows it for deletion only.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+        { resolution: ' ', purchase_price: 1, sell_price: 2 },
+      ]) }),
+    })
+    expect(bodyText()).toContain(en.models.videoTierNonStandardTag)
+    expect(wrapper!.findAllComponents(NSelect)).toHaveLength(2)
+    expect(tierPriceControls()).toHaveLength(0)
+    submit()
+    await settle()
+    expect(updateCandidateMock).not.toHaveBeenCalled()
+  })
+
   it('still prices and saves a stored tier spelled in a vendor dialect', async () => {
     // The vocabulary folds case, so a stored '720p' is a standard tier: it
     // keeps its stored spelling end to end.
@@ -420,10 +647,9 @@ describe('CandidateEditModal per-million-token video billing', () => {
         { resolution: '720p', purchase_price: 0.4, sell_price: 0.6 },
       ]) }),
     })
-    const tierSelect = wrapper!
-      .findAllComponents(NSelect)
-      .find((s) => String(s.props('value')) === '720p')
-    expect(tierSelect, 'dialect-spelled row stays a tier dropdown').toBeDefined()
+    const selects = tierSelects()
+    expect(selects, 'dialect-spelled row stays a tier dropdown').toHaveLength(1)
+    expect(String(selects[0]!.props('value'))).toBe('720p')
     expect(tierPriceControls()).toHaveLength(2)
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))

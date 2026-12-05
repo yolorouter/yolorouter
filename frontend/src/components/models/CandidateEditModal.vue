@@ -127,7 +127,12 @@
         <template #label>
           <HelpLabel :tip="t('models.billingMode_tip')">{{ t('models.billingMode') }}</HelpLabel>
         </template>
-        <n-select :value="form.billingMode" :options="billingModeOptions" @update:value="onBillingModeInput" />
+        <n-select
+          :value="form.billingMode"
+          :options="billingModeOptions"
+          :render-label="renderBillingLabel"
+          @update:value="onBillingModeInput"
+        />
       </n-form-item>
       <div v-if="form.billingMode === 'image'" class="tiers-section">
         <div class="tiers-section__head">
@@ -162,33 +167,29 @@
       </div>
       <div v-if="isVideoTierMode" class="tiers-section">
         <div class="tiers-section__head">
-          <span class="tiers-section__label">{{ videoTiersLabel }}</span>
+          <HelpLabel :tip="t('models.videoTiersTip')">{{ videoTiersLabel }}</HelpLabel>
           <n-button size="small" @click="addVideoTier">{{ t('models.videoTierAdd') }}</n-button>
         </div>
-        <!-- One row per resolution tier, shared by both video billing modes:
-             the unit the two prices carry follows the mode — per delivered
-             second, or per million delivered tokens. A resolution left as
-             the generic tier answers any resolution no named tier matches —
+        <!-- Column headers over the rows: the unit lives in a persistent
+             label that survives filling the boxes, where a placeholder inside
+             a narrow input would truncate and then vanish. The generic tier
+             (empty resolution) answers any resolution no named tier matches —
              the video table's own default, which is why there is no separate
              default field. The name itself is picked from the closed tier
              vocabulary; a stored row outside it cannot be saved at all, so
              it renders priced-out and marked, with removal as the only
              action. -->
+        <div class="tier-row tier-row--video tier-cols">
+          <span>{{ t('models.videoTierColTier') }}</span>
+          <span>{{ videoTierPriceLabels.purchase }}</span>
+          <span>{{ videoTierPriceLabels.sell }}</span>
+          <span />
+        </div>
         <div v-for="(tier, i) in form.videoTiers" :key="i" class="tier-row tier-row--video">
-          <template v-if="isStandardVideoTierName(tier.resolution)">
+          <template v-if="isEditableVideoTierName(tier.resolution)">
             <n-select v-model:value="tier.resolution" :options="videoTierOptions" />
-            <n-input-number
-              v-model:value="tier.purchase_price"
-              :min="0"
-              :placeholder="videoTierPricePlaceholders.purchase"
-              style="width: 100%"
-            />
-            <n-input-number
-              v-model:value="tier.sell_price"
-              :min="0"
-              :placeholder="videoTierPricePlaceholders.sell"
-              style="width: 100%"
-            />
+            <n-input-number v-model:value="tier.purchase_price" :min="0" style="width: 100%" />
+            <n-input-number v-model:value="tier.sell_price" :min="0" style="width: 100%" />
           </template>
           <span v-else class="tier-nonstandard">
             <n-tag size="small" type="warning">{{ t('models.videoTierNonStandardTag') }}</n-tag>
@@ -289,7 +290,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, reactive, ref, watch } from 'vue'
+import { computed, h, reactive, ref, watch, type VNodeChild } from 'vue'
 import { useI18n } from 'vue-i18n'
 // NSpin and NSwitch are not in main.ts's create() registry, so they must be
 // imported explicitly or Vue renders them as inert unknown elements.
@@ -314,7 +315,7 @@ import { providerRunningStatusDisplay, usableKeyCount } from '../../utils/provid
 import {
   VIDEO_TIER_NAMES,
   isArkBaseUrl,
-  isStandardVideoTierName,
+  isEditableVideoTierName,
   suggestedVideoBillingMode,
 } from '../../utils/videoBillingMode'
 import HelpLabel from '../HelpLabel.vue'
@@ -429,10 +430,10 @@ const selectedProvider = computed(() => providersStore.list.find((p) => p.id ===
 
 // The per-million-tokens video mode can only be settled where the task query
 // reports token usage — Ark, judged by host, the same rule the save path
-// enforces. Everywhere else the entry greys out with the reason spelled out,
-// and before any provider is picked it starts greyed too: nothing is known
-// about the upstream yet, and choosing the mode first would only end in a
-// refused save.
+// enforces. Everywhere else the entry greys out with the reason spelled out
+// below it, and before any provider is picked it starts greyed too: nothing
+// is known about the upstream yet, and choosing the mode first would only
+// end in a refused save.
 const videoTokenAllowed = computed(() => isArkBaseUrl(selectedProvider.value?.base_url ?? ''))
 
 const billingModeOptions = computed(() => [
@@ -440,12 +441,29 @@ const billingModeOptions = computed(() => [
   { label: t('models.billingModeImage'), value: 'image' },
   { label: t('models.billingModeVideo'), value: 'video' },
   {
-    label: videoTokenAllowed.value ? t('models.billingModeVideoToken') : t('models.billingModeVideoTokenDisabled'),
+    label: t('models.billingModeVideoToken'),
     value: 'video_token',
     disabled: !videoTokenAllowed.value,
+    reason: videoTokenAllowed.value ? null : t('models.billingModeVideoTokenDisabled'),
   },
   { label: t('models.billingModeAudio'), value: 'audio' },
 ])
+
+// The dropdown menu renders the per-million-tokens entry's refusal reason as
+// a second, small, wrapping line under the mode name — one long string as
+// the label would be truncated in the menu. The selected value shows only
+// the mode name, so the selection context renders the plain label. Styles
+// are inline because the menu teleports outside this component's scoped
+// stylesheet.
+function renderBillingLabel(option: { label?: unknown; reason?: unknown }, selected: boolean): VNodeChild {
+  const label = String(option.label ?? '')
+  const reason = selected || typeof option.reason !== 'string' || option.reason === '' ? null : option.reason
+  if (!reason) return label
+  return h('div', [
+    h('div', label),
+    h('div', { style: 'font-size: 12px; opacity: 0.7; line-height: 1.45; white-space: normal; word-break: break-word; max-width: 100%; padding-right: 12px;' }, reason),
+  ])
+}
 
 // Both video billing modes share the one tier table; only the prices' unit
 // follows the mode, so the section's header and price labels switch with it.
@@ -455,7 +473,10 @@ const videoTiersLabel = computed(() =>
   form.billingMode === 'video_token' ? t('models.videoTokenTiers') : t('models.videoTiers'),
 )
 
-const videoTierPricePlaceholders = computed(() =>
+// The column headers above the tier rows state the unit persistently — a
+// label the operator can always read, unlike a placeholder a filled box
+// hides.
+const videoTierPriceLabels = computed(() =>
   form.billingMode === 'video_token'
     ? { purchase: t('models.videoTokenTierPurchase'), sell: t('models.videoTokenTierSell') }
     : { purchase: t('models.videoTierPurchase'), sell: t('models.videoTierSell') },
@@ -477,8 +498,11 @@ function removeTier(index: number) {
   form.imageTiers.splice(index, 1)
 }
 
+// A new row starts on the generic tier, as it did before the dropdown: the
+// plain "add a row, price it, save" flow yields the one-price table it
+// always has, and the admin who wants a named tier picks it from the list.
 function addVideoTier() {
-  form.videoTiers.push({ resolution: '720P', purchase_price: null, sell_price: null })
+  form.videoTiers.push({ resolution: '', purchase_price: null, sell_price: null })
 }
 
 function removeVideoTier(index: number) {
@@ -488,9 +512,9 @@ function removeVideoTier(index: number) {
 // tierErrorKey holds an i18n key while the active price declaration cannot
 // be saved — an image table with nothing to price a request with, a video
 // table without a single tier or with a tier named outside the closed
-// vocabulary, or a negative price in either. Blocking is local: the server
-// re-validates, this exists so the operator never has to round-trip to learn
-// the table is empty.
+// vocabulary, a video row with an empty price box, or a negative price in
+// either. Blocking is local: the server re-validates, this exists so the
+// operator never has to round-trip to learn the table cannot save.
 const tierErrorKey = computed<string | null>(() => {
   if (form.billingMode === 'audio') {
     if (form.audioUnitPrice !== null && form.audioUnitPrice < 0) return 'models.audioPriceNegative'
@@ -507,14 +531,20 @@ const tierErrorKey = computed<string | null>(() => {
     // No generic-default escape hatch here: the video table has no default
     // field, so an empty table is a video candidate with nothing to price
     // any delivered unit with, which the server refuses outright. A tier
-    // named outside the closed vocabulary is refused too — the editor offers
-    // such a stored row for deletion only, and blocks the save locally so
-    // the operator never has to round-trip to learn that.
+    // named outside the vocabulary is refused too — the editor offers such a
+    // stored row for deletion only. An empty price box is not a zero: left
+    // blank it would store as a free table while reading as "not filled
+    // yet", so the save blocks until a number (0 for genuinely free) is in
+    // both boxes. Blocking is local: the server re-validates, this exists so
+    // the operator never has to round-trip to learn the table cannot save.
     if (form.videoTiers.length === 0) {
       return form.billingMode === 'video_token' ? 'models.videoTokenTiersEmpty' : 'models.videoTiersEmpty'
     }
-    if (form.videoTiers.some((tier) => !isStandardVideoTierName(tier.resolution))) {
+    if (form.videoTiers.some((tier) => !isEditableVideoTierName(tier.resolution))) {
       return 'models.videoTierNonStandard'
+    }
+    if (form.videoTiers.some((tier) => tier.purchase_price === null || tier.sell_price === null)) {
+      return 'models.videoTierPriceMissing'
     }
     if (
       form.videoTiers.some(
@@ -919,16 +949,19 @@ watch(
   },
 )
 
-// The billing mode is written through this handler rather than a plain
-// v-model so a HAND sweep is distinguishable from the seeding writes the
-// show-watch performs: crossing the video unit boundary clears the tier
-// prices, because the same digits mean per second on one side and per
-// million tokens on the other — three orders of magnitude apart — and
-// carrying them over would misprice every delivered unit. The tier rows
-// themselves stay (tier names are unit-free); the admin re-enters the
-// numbers in the new unit. Any other mode change leaves the table alone,
-// and an opening seed never clears anything.
-function onBillingModeInput(mode: BillingMode) {
+// The one writer of the form's billing mode — the dropdown's update and the
+// provider-driven preselection both come through here, so every cause that
+// changes the mode obeys the same two rules. A per-million-tokens mode is
+// never written for an upstream that cannot settle it (the dropdown greys
+// the entry out; this also stops a programmatic write one rule-derivation
+// away from a refused save). And crossing the video unit boundary clears
+// the tier prices, because the same digits mean per second on one side and
+// per million tokens on the other — three orders of magnitude apart. The
+// tier rows themselves stay (tier names are unit-free); any switch that
+// does not cross that boundary leaves the table alone, and an opening seed
+// never clears anything.
+function setBillingMode(mode: BillingMode) {
+  if (mode === 'video_token' && !videoTokenAllowed.value) return
   const prev = form.billingMode
   form.billingMode = mode
   const videoUnit = (m: BillingMode) => m === 'video' || m === 'video_token'
@@ -939,28 +972,46 @@ function onBillingModeInput(mode: BillingMode) {
   }
 }
 
+// A HAND pick of a mode is remembered for the provider it was made under:
+// a provider's base URL arriving with a late list refresh must not then
+// re-derive over what the admin chose for that same provider. Switching to
+// a different provider forgets the pick and re-derives.
+function onBillingModeInput(mode: BillingMode) {
+  manualBillingAtProviderId = form.providerId
+  setBillingMode(mode)
+}
+
 // Create-path mode preselection: a video model's NEW mapping starts on the
 // mode its upstream can actually settle — per-million tokens on Ark, per
 // second on the seconds-settled video vendors, plain token anywhere else.
-// It re-derives when the provider changes, including when the provider's
-// base URL arrives with a late provider-list fetch; anything the admin
-// picked by hand remains their choice until the provider itself changes.
-// Edit mode never re-derives: it opens on the mapping's stored mode.
-let derivedBillingFor = ''
+// It re-derives when the provider changes (or its base URL first becomes
+// known); a mode the admin picked by hand under the current provider is
+// their choice and survives the late arrival. Edit mode never re-derives:
+// it opens on the mapping's stored mode, whatever a fresh derivation would
+// suggest.
+let derivedBillingKey = ''
+let manualBillingAtProviderId: number | null | undefined = undefined
 watch(
   () => `${form.providerId ?? ''}|${selectedProvider.value?.base_url ?? ''}`,
   (key) => {
-    if (props.editingCandidate || key === derivedBillingFor) return
-    derivedBillingFor = key
+    if (props.editingCandidate || key === derivedBillingKey) return
+    const providerPart = key.slice(0, key.indexOf('|'))
+    const providerChanged = providerPart !== derivedBillingKey.slice(0, derivedBillingKey.indexOf('|'))
+    derivedBillingKey = key
+    if (providerChanged) {
+      manualBillingAtProviderId = undefined
+    } else if (manualBillingAtProviderId === form.providerId) {
+      return
+    }
     if (!props.outputModalities?.includes('video')) {
       // A model without video output gets no derived suggestion, but a
       // per-million-tokens mode picked under an ark provider must not
       // survive a switch to an upstream that cannot settle it — that would
       // leave a greyed-out selection in place and a refused save behind it.
-      if (form.billingMode === 'video_token' && !videoTokenAllowed.value) form.billingMode = 'token'
+      if (form.billingMode === 'video_token' && !videoTokenAllowed.value) setBillingMode('token')
       return
     }
-    form.billingMode = suggestedVideoBillingMode(selectedProvider.value?.base_url ?? '', true)
+    setBillingMode(suggestedVideoBillingMode(selectedProvider.value?.base_url ?? '', true))
   },
 )
 
@@ -1056,12 +1107,17 @@ watch(
       form.cacheReadPrice = null
       form.maxOutput = 0
       form.enabled = true
-      // A fresh mapping dialog starts at the token default; picking a
-      // provider re-derives the video-model suggestion from there. Resetting
-      // the derivation key makes that first derivation happen even when the
-      // previous opening ended on the same (empty) provider.
+      // A fresh mapping dialog starts empty in every declaration: the token
+      // default mode with no tier rows carried over from whatever mapping
+      // was open last — an edit followed by a create must not find the
+      // edited row's table sitting in the blank form. Resetting the
+      // derivation state makes the provider pick re-derive from scratch.
       form.billingMode = 'token'
-      derivedBillingFor = ''
+      derivedBillingKey = ''
+      manualBillingAtProviderId = undefined
+      form.imageTiers = []
+      form.imageDefaultPrice = null
+      form.videoTiers = []
       pricedPairKey = ''
       // A blank form's zeros stand for nothing yet, so replacing them silently
       // is correct and there is nothing to warn about.
@@ -1416,6 +1472,20 @@ async function onSaveAnywayDisabled() {
 .tier-nonstandard__name {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   word-break: break-all;
+}
+
+/* Column headers over the tier rows: small and muted like the section's
+   other captions, on the same grid as the rows so each header sits over its
+   column. They wrap rather than truncate — the per-million-token units are
+   longer than one narrow column. */
+.tier-cols {
+  span {
+    font-size: 12px;
+    opacity: 0.65;
+    line-height: 1.4;
+    white-space: normal;
+    word-break: break-word;
+  }
 }
 
 /* Read-only context: which outward model this candidate is being mapped to.

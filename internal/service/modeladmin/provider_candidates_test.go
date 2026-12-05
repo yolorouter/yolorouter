@@ -1,6 +1,7 @@
 package modeladmin_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -184,5 +185,30 @@ func TestProviderCandidateViewCarriesVideoTiers(t *testing.T) {
 	}
 	if byID[unpriced.ID].VideoPricingTiers != nil {
 		t.Fatalf("a token-mode row must read as tableless, got %+v", byID[unpriced.ID].VideoPricingTiers)
+	}
+
+	// The wire key the shared frontend reads must stay spelled exactly so:
+	// a renamed JSON tag would hand every provider page an empty table while
+	// every in-process test still passes.
+	wire, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("serialize the view: %v", err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &payload); err != nil {
+		t.Fatalf("deserialize the view: %v", err)
+	}
+	raw, ok := payload["video_pricing_tiers"]
+	if !ok {
+		t.Fatalf("wire key video_pricing_tiers missing from %s", wire)
+	}
+	var tiersOnWire struct {
+		Tiers []model.VideoPricingTier `json:"tiers"`
+	}
+	if err := json.Unmarshal(raw, &tiersOnWire); err != nil {
+		t.Fatalf("deserialize the carried table: %v", err)
+	}
+	if len(tiersOnWire.Tiers) != 1 || tiersOnWire.Tiers[0].Resolution != "720P" || tiersOnWire.Tiers[0].SellPrice != 70 {
+		t.Fatalf("wire table = %s, want the stored 720P row under video_pricing_tiers", raw)
 	}
 }

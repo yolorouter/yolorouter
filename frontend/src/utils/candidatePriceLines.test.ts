@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { isVNode, type VNodeChild } from 'vue'
 import type { BillingMode } from '../api/models'
 import { candidatePriceLines, type PricedCandidate } from './candidatePriceLines'
+import enProviders from '../locales/en/providers'
+import zhProviders from '../locales/zh-CN/providers'
 
 // The shared price renderer's five branches: an image-billed row reads its
 // tier table (unpriced / range / single), a video-billed row reads one line
@@ -12,6 +14,14 @@ import { candidatePriceLines, type PricedCandidate } from './candidatePriceLines
 // string lands in the cell without duplicating locale copy.
 const t = (key: string, named?: Record<string, unknown>) =>
   named ? `${key} ${JSON.stringify(named)}` : key
+
+// A translator over the real providers locale strings, for the assertions
+// that must pin the exact user-facing wording rather than just the key.
+const localeT = (messages: Record<string, unknown>) => (key: string, named?: Record<string, unknown>) => {
+  let text = String(messages[key.replace('providers.', '')] ?? key)
+  for (const [name, value] of Object.entries(named ?? {})) text = text.replaceAll(`{${name}}`, String(value))
+  return text
+}
 
 const imageRow = (tiers: PricedCandidate['image_pricing_tiers']): PricedCandidate => ({
   billing_mode: 'image' as BillingMode,
@@ -143,6 +153,30 @@ describe('candidatePriceLines', () => {
     expect(lines).toHaveLength(2)
     expect(cell(lines[0]!).text).toBe('providers.candidateVideoTokenPrice {"resolution":"720P","price":"70"}')
     expect(cell(lines[1]!).text).toBe('providers.candidateVideoTokenPriceGeneric {"price":"30"}')
+  })
+
+  it('formats a per-million-token line the way the per-second lines beside it are written', () => {
+    // Through the REAL locale strings this time, not the key echo: a
+    // per-token line states its amount like every other money line in the
+    // column — the spoken currency word, never a bare symbol — and the
+    // generic tier goes by the same name in the list as in the editor.
+    const tiers = {
+      tiers: [
+        { resolution: '720P', purchase_price: 40, sell_price: 70 },
+        { resolution: '', purchase_price: 0, sell_price: 30 },
+      ],
+    }
+    const row = { ...videoRow(tiers), billing_mode: 'video_token' as BillingMode }
+    const en = candidatePriceLines(row, localeT(enProviders))
+    expect(cell(en[0]!).text).toBe('720P 70 CNY/M tokens')
+    expect(cell(en[1]!).text).toBe('generic 30 CNY/M tokens')
+    const zh = candidatePriceLines(row, localeT(zhProviders))
+    // Expected lines are built from the locale strings themselves, so this
+    // file stays free of locale copy while still pinning the exact wording.
+    expect(cell(zh[0]!).text).toBe(
+      zhProviders.candidateVideoTokenPrice.replace('{resolution}', '720P').replace('{price}', '70'),
+    )
+    expect(cell(zh[1]!).text).toBe(zhProviders.candidateVideoTokenPriceGeneric.replace('{price}', '30'))
   })
 
   it('renders an unpriced per-million-token video row as its own muted note', () => {
