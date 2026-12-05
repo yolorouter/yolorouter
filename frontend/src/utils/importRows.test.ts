@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildImportRows, chunkByCap, isTransportableModelName, normalizeCatalogNames, statusOf, toImportItems, type ImportRow } from './importRows'
+import { buildImportRows, chunkByCap, isTransportableModelName, modalityOf, normalizeCatalogNames, statusOf, toImportItems, type ImportRow } from './importRows'
 
 const price = (input: number, output: number, source: 'history' | 'seed', audio: number | null = null) => ({
   input_price: input,
@@ -270,6 +270,15 @@ describe('toImportItems', () => {
       row({ name: 'txt', out: ['text'] }),
     ]
     expect(toImportItems(rows).map((i) => i.output_modalities)).toEqual([['image'], ['text', 'image'], ['text']])
+  })
+})
+
+describe('modalityOf', () => {
+  it('reads a video-only declaration as the video shorthand', () => {
+    // The dialog's pricing rules judge a row by this shorthand (a video-only
+    // row on a tier-billed upstream greys the token cells); the video branch
+    // must not fall through to the text default.
+    expect(modalityOf(['video'])).toBe('video')
   })
 })
 

@@ -135,7 +135,7 @@
       @saved="onKeySaved"
     />
     <ProviderEditModal v-model:show="showEditProvider" :provider="provider" @updated="reload" />
-    <ImportModelsModal v-model:show="showImportModels" :provider-id="provider.id" @imported="onImported" />
+    <ImportModelsModal v-model:show="showImportModels" :provider-id="provider.id" :base-url="provider.base_url" @imported="onImported" />
     <!-- The shared candidate edit modal the model page uses, opened on this
          provider's mapping row. model-id comes from the ROW (each row belongs
          to its own outward model) and drives the modal's PATCH URL. -->

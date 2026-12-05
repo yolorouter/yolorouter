@@ -68,6 +68,11 @@
 //     redirects to /login and the surviving workers stop pulling targets —
 //     no further requests, no toast on top of the redirect; and a mass
 //     failure toasts only the first rows named plus one capped summary
+//   - video pricing by upstream host: on a base the upstream settles by
+//     resolution tier (Ark, and the per-second vendors) a video-only row's
+//     four token price cells grey out and the price hint names the mapping's
+//     ladder instead; on any other host (or without a base at all) the row
+//     behaves exactly as before, and the image/audio row rules are untouched
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
@@ -187,9 +192,12 @@ function seedStandardFixtures() {
 const Host = defineComponent({
   components: { ImportModelsModal },
   template:
-    '<NConfigProvider><NMessageProvider><NDialogProvider><ImportModelsModal :show="show" :provider-id="3" /></NDialogProvider></NMessageProvider></NConfigProvider>',
+    '<NConfigProvider><NMessageProvider><NDialogProvider><ImportModelsModal :show="show" :provider-id="3" :base-url="baseUrl" /></NDialogProvider></NMessageProvider></NConfigProvider>',
   props: {
     show: { type: Boolean, default: false },
+    // The provider's upstream base, forwarded to the dialog's video-row
+    // pricing rules; defaulting to '' mirrors a caller without the fact.
+    baseUrl: { type: String, default: '' },
   },
 })
 
@@ -248,7 +256,7 @@ function stubMobileMatchMedia() {
   stubMatchMedia(true)
 }
 
-async function openDialog(expectedRows = 3, opts: { fastLeave?: boolean } = {}) {
+async function openDialog(expectedRows = 3, opts: { fastLeave?: boolean; baseUrl?: string } = {}) {
   const i18n = createI18n({ legacy: false, locale: 'en', fallbackLocale: 'en', messages: { en } })
   const router = createRouter({
     history: createMemoryHistory(),
@@ -266,7 +274,7 @@ async function openDialog(expectedRows = 3, opts: { fastLeave?: boolean } = {}) 
   setActivePinia(pinia)
   wrapper = mount(Host, {
     attachTo: document.body,
-    props: { show: false },
+    props: { show: false, baseUrl: opts.baseUrl ?? '' },
     global: {
       plugins: [pinia, i18n, router, naive],
       ...(opts.fastLeave ? { stubs: { ModalDrawer: FastLeaveDrawer } } : {}),
@@ -1270,5 +1278,89 @@ describe('ImportModelsModal output-modality picker offers video', () => {
     expect(select.props('value')).toEqual(['video'])
     const chips = [...rowFor('deepseek-v4').querySelectorAll('.import-row__chip')].map((c) => (c.textContent ?? '').trim())
     expect(chips).toEqual([en.models.outputModalityVideo])
+  })
+})
+
+describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
+  // The default detail row is deepseek-v4: seed-priced, so its token cells
+  // open prefilled — the grey-out must land on values the suggestion wrote,
+  // the shape a real catalogue actually presents. Declaring video (an
+  // exclusive axis) turns the row into the video-only shape.
+  async function openVideoRow(baseUrl: string | undefined) {
+    seedStandardFixtures()
+    await openDialog(3, baseUrl === undefined ? {} : { baseUrl })
+    detailSelect('import-detail__out-mods').vm.$emit('update:value', ['video'])
+    await nextTick()
+  }
+
+  function expectTokenPricesDisabled(disabled: boolean) {
+    for (const cls of ['import-detail__input-price', 'import-detail__output-price', 'import-detail__cache-write-price', 'import-detail__cache-read-price']) {
+      expect(detailNumber(cls).disabled, `${cls} disabled=${disabled}`).toBe(disabled)
+    }
+  }
+
+  it('greys the four token prices for a video row on an ark host and swaps the price hint for the tier one', async () => {
+    await openVideoRow('https://ark.cn-beijing.volces.com/api/v3')
+    expectTokenPricesDisabled(true)
+    // The line under the grid names the ladder on the mapping, in the same
+    // spot — and the generic prefill wording is gone for this row.
+    expect(body().textContent).toContain(en.models.importDetailVideoTierHint)
+    expect(body().textContent).not.toContain(en.models.importDetailPricedHint)
+  })
+
+  it('keeps the four token prices editable for a video row on a non-tier host, under the generic hint', async () => {
+    await openVideoRow('https://example.com/v1')
+    expectTokenPricesDisabled(false)
+    expect(body().textContent).toContain(en.models.importDetailPricedHint)
+    expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
+  })
+
+  it('greys them for a video row when no base url is known at all', async () => {
+    // A caller without the fact (baseUrl absent) reads as a plain token
+    // upstream — exactly the pre-base behavior, nothing inferred.
+    await openVideoRow(undefined)
+    expectTokenPricesDisabled(false)
+    expect(body().textContent).toContain(en.models.importDetailPricedHint)
+    expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
+  })
+
+  it('greys them on each per-second vendor host too', async () => {
+    for (const host of ['https://dashscope.aliyuncs.com/api/v1', 'https://api-singapore.klingai.com', 'https://api.minimax.cn']) {
+      await openVideoRow(host)
+      expectTokenPricesDisabled(true)
+      expect(body().textContent).toContain(en.models.importDetailVideoTierHint)
+      expect(body().textContent).not.toContain(en.models.importDetailPricedHint)
+      wrapper?.unmount()
+      wrapper = null
+      body().innerHTML = ''
+      listCatalogueMock.mockReset()
+      listCandidatesMock.mockReset()
+      suggestPricesMock.mockReset()
+      seedStandardFixtures()
+    }
+  })
+
+  it('leaves the image-row rules untouched on a tier-billed host: grey cells under the generic hint', async () => {
+    seedStandardFixtures()
+    await openDialog(3, { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' })
+    detailSelect('import-detail__out-mods').vm.$emit('update:value', ['image'])
+    await nextTick()
+    // An image row's four cells grey out exactly as before (per image, not
+    // per token), and the hint stays the generic one — the video line is
+    // for video rows alone.
+    expectTokenPricesDisabled(true)
+    expect(body().textContent).toContain(en.models.importDetailPricedHint)
+    expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
+  })
+
+  it('leaves the audio-row rules untouched on a tier-billed host: its own price live, the token cells grey', async () => {
+    seedStandardFixtures()
+    await openDialog(3, { baseUrl: 'https://api.minimax.cn' })
+    detailSelect('import-detail__out-mods').vm.$emit('update:value', ['audio'])
+    await nextTick()
+    expect(detailNumber('import-detail__audio-price').disabled).toBe(false)
+    expectTokenPricesDisabled(true)
+    expect(body().textContent).toContain(en.models.importDetailPricedHint)
+    expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
   })
 })

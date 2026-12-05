@@ -313,6 +313,7 @@ export default {
   importDetailPubNamePlaceholder: '留空则原样发布上游 id',
   importDetailPrices: '价格（元/百万 token；音频为每百万字符）',
   importDetailPricedHint: '命中建议价的字段已预填，可直接修改；留空的字段按未定价导入（不会补 0）。',
+  importDetailVideoTierHint: '这家上游的只产视频模型按分辨率档计价（按秒或按百万 token），上面四项价格对它不起作用。导入后价格表是空的：请在映射上填好各档价格再启用。',
   importDetailUnpricedHint: '未定价的模型探测通过后不会自动启用——请导入后在映射上补价并重测，或手动启用。',
   importDetailProbe: '探测',
   importDetailProbeDisabledTip: '该映射已存在，其能力声明由服务端持有——请在映射列表上重测验证。',

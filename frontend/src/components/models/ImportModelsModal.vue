@@ -381,7 +381,13 @@
                       />
                     </div>
                   </div>
-                  <p class="import-detail__price-hint">{{ t('models.importDetailPricedHint') }}</p>
+                  <!-- The hint under the grid describes the row the form is
+                       shaping: on a tier-billed upstream a video row's prices
+                       live on the mapping's ladder, not in these four cells,
+                       so it gets its own line in the same spot. -->
+                  <p class="import-detail__price-hint">
+                    {{ rowBillsByVideoTier(selected) ? t('models.importDetailVideoTierHint') : t('models.importDetailPricedHint') }}
+                  </p>
                 </div>
                 <!-- The last probe's conclusion bar for the selected row:
                      one ✓✗/?/— verdict per probe (basic text, streaming,
@@ -507,6 +513,7 @@ import { renderFailReasonCell, renderProbeStateTag } from '../../utils/probeStat
 import { testOutcomeLabel } from '../../utils/testOutcomeDisplay'
 import { outputModalityOptions } from '../../utils/modalityOptions'
 import { CONTEXT_LENGTH_PRESETS } from '../../utils/contextLengthPresets'
+import { suggestedVideoBillingMode } from '../../utils/videoBillingMode'
 import ModalDrawer from '../common/ModalDrawer.vue'
 import EmptyState from '../EmptyState.vue'
 import { columnTitle, STATUS_COL_WIDTH } from '../../utils/columnTitle'
@@ -515,7 +522,12 @@ import { useBackoffPoll } from '../../composables/useBackoffPoll'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { useModalityExclusivity } from '../../composables/useModalityExclusivity'
 
-const props = defineProps<{ show: boolean; providerId: number }>()
+// baseUrl is the provider's upstream base, when the caller has it: the
+// video-row pricing rules judge the upstream's settlement by its host (the
+// same host rules the billing-mode editor applies). Absent or blank reads as
+// "not a tier-billed upstream", so a caller that omits it gets today's
+// behavior unchanged.
+const props = defineProps<{ show: boolean; providerId: number; baseUrl?: string }>()
 const emit = defineEmits<{
   (e: 'update:show', v: boolean): void
   (e: 'imported', result: ImportProviderModelsResult): void
@@ -704,8 +716,21 @@ function isAudioRow(row: ImportRow): boolean {
   return modalityOf(row.out) === 'audio'
 }
 
+// A video-only row on an upstream that settles videos by resolution tier —
+// per second on the seconds-settled vendors, per million tokens on Ark —
+// imports without any price the four token slots could express (the server
+// derives the mode from the provider's host and leaves the tier table
+// empty), so those four cells grey out for it the way they do for image
+// rows, and the price hint names where the ladder actually gets priced (the
+// mapping editor). Judged by the same host rules the billing-mode editor
+// applies; an unknown or absent base reads as a plain token upstream, where
+// the video row behaves like any other row.
+function rowBillsByVideoTier(row: ImportRow): boolean {
+  return !row.added && modalityOf(row.out) === 'video' && suggestedVideoBillingMode(props.baseUrl ?? '', true) !== 'token'
+}
+
 function tokenPriceDisabled(row: ImportRow): boolean {
-  return row.added || rowBillsPerImage(row) || isAudioRow(row)
+  return row.added || rowBillsPerImage(row) || isAudioRow(row) || rowBillsByVideoTier(row)
 }
 
 // ---- Per-row probe (try before you import) ----

@@ -315,6 +315,7 @@ export default {
   importDetailPubNamePlaceholder: 'Leave blank = publish the upstream id verbatim',
   importDetailPrices: 'Prices (CNY / million tokens; audio: per million characters)',
   importDetailPricedHint: 'Prices prefilled from the suggestion where one matched — edit freely; a field left blank imports as unpriced, never as 0.',
+  importDetailVideoTierHint: 'A video-only model on this upstream bills by resolution tier (per second or per million tokens), so the four prices above do not apply to it. It imports without a price table: fill in the tier prices on the mapping before enabling it.',
   importDetailUnpricedHint: 'Unpriced models will not be auto-enabled when their probe passes — set a price on the mapping afterwards and retest, or enable it by hand.',
   importDetailProbe: 'Probe',
   importDetailProbeDisabledTip: 'This mapping already exists — its declarations are owned by the server. Use retest on the mappings table to verify it.',
