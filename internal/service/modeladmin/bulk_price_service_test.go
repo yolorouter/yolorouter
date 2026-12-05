@@ -873,3 +873,49 @@ func TestBulkPriceCandidatesValidatesInput(t *testing.T) {
 		}
 	}
 }
+
+// A per-million-tokens video row has no scalar write slots — its price lives
+// in the tier table — so neither bulk operation touches it: both skip it as
+// unsupported_billing_mode (it never reaches the no_suggestion endpoint), and
+// the stored row keeps its slots, its mode, its declaration fact and its
+// price clock exactly as they were.
+func TestBulkPriceSkipsVideoToken(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "ark-bulkprice", arkBaseURL)
+	now := time.Now().UTC()
+	m := seedBulkPriceModel(t, svc, "bulk-video-token", now)
+	id := seedBulkPriceCandidate(t, svc, ark.ID, m, "vt-bulk-x", now, func(in *modeladmin.CreateCandidateInput) {
+		in.BillingMode = model.BillingModeVideoToken
+		in.VideoPricingTiers = tokenVideoTable()
+	})
+	before := loadBulkPriceCandidate(t, db, id)
+
+	for _, op := range []string{modeladmin.BulkPriceOperationScale, modeladmin.BulkPriceOperationApplySuggested} {
+		in := modeladmin.BulkPriceInput{CandidateIDs: []uint{id}, Operation: op, DryRun: ptrBool(false)}
+		if op == modeladmin.BulkPriceOperationScale {
+			in.Factor = ptrFloat(1.5)
+		}
+		result, err := svc.BulkPriceCandidates(in, now.Add(time.Minute))
+		if err != nil {
+			t.Fatalf("BulkPriceCandidates(%s) failed: %v", op, err)
+		}
+		if result.Applied != 0 || result.Skipped != 1 || len(result.Items) != 1 {
+			t.Fatalf("%s: applied=%d skipped=%d items=%+v, want the row skipped", op, result.Applied, result.Skipped, result.Items)
+		}
+		item := result.Items[0]
+		if item.SkipReason != modeladmin.BulkPriceSkipUnsupportedBillingMode || item.Changed {
+			t.Fatalf("%s: skip reason = %q changed=%v, want unsupported_billing_mode", op, item.SkipReason, item.Changed)
+		}
+	}
+
+	after := loadBulkPriceCandidate(t, db, id)
+	if after.BillingMode != before.BillingMode || after.VideoPricingTiers != before.VideoPricingTiers ||
+		after.InputPrice != before.InputPrice || after.OutputPrice != before.OutputPrice ||
+		after.AudioUnitPrice != before.AudioUnitPrice || after.PricesDeclared != before.PricesDeclared {
+		t.Fatalf("the skipped row changed: before=%+v after=%+v", before, after)
+	}
+	if !after.PriceUpdatedAt.Equal(before.PriceUpdatedAt) {
+		t.Fatalf("a skipped row must not advance the price clock (%v -> %v)", before.PriceUpdatedAt, after.PriceUpdatedAt)
+	}
+}

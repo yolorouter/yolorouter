@@ -20,10 +20,10 @@ export interface ImportRow {
   unfinished: boolean
   checked: boolean
   // The OUTPUT axes the row declares, as the vocabulary the server stores
-  // ("text", "image", "audio"; video is not importable here). Default
-  // ['text'] — the same default every undeclared import gets server-side.
-  // The detail pane's multi-select edits this list directly (audio
-  // exclusive); modalityOf derives the display shorthand from it.
+  // ("text", "image", "video", "audio"). Default ['text'] — the same
+  // default every undeclared import gets server-side. The detail pane's
+  // multi-select edits this list directly (video and audio exclusive);
+  // modalityOf derives the display shorthand from it.
   out: string[]
   // The INPUT axes declaration; null = undeclared — nothing preselects it
   // (the image/audio heuristics speak OUTPUT only), and an absent list must
@@ -51,14 +51,15 @@ export interface ImportRow {
 
 // The single-select shorthand of an output-axes set ('both' is the
 // ['text','image'] pair). modalityOf derives it from a row's axes; anything
-// that is not exactly one of the four shorthand shapes reads as 'text' — the
+// that is not exactly one of the five shorthand shapes reads as 'text' — the
 // same default the server resolves an absent declaration to. The dialog
 // reads it for the pricing rules (an image-only row bills per image, an
 // audio row per character), and the wire builder swaps the token slots for
 // the single character price on an audio row.
-export function modalityOf(out: string[]): 'text' | 'image' | 'both' | 'audio' {
+export function modalityOf(out: string[]): 'text' | 'image' | 'both' | 'audio' | 'video' {
   if (out.length === 2 && out.includes('text') && out.includes('image')) return 'both'
   if (out.length === 1 && out[0] === 'image') return 'image'
+  if (out.length === 1 && out[0] === 'video') return 'video'
   if (out.length === 1 && out[0] === 'audio') return 'audio'
   return 'text'
 }

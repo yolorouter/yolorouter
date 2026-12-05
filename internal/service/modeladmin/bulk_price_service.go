@@ -363,9 +363,9 @@ func (s *ModelService) bulkPriceEntry(
 	// apply_suggested fill is exactly what flips an unpriced row to declared.
 	var declared bool
 	if mode == model.BillingModeAudio {
-		declared = pricesDeclaredForBilling(model.BillingModeAudio, false, false, after.AudioUnitPrice)
+		declared = pricesDeclaredForBilling(model.BillingModeAudio, false, false, after.AudioUnitPrice, false)
 	} else {
-		declared = pricesDeclaredForBilling(model.BillingModeToken, true, true, nil)
+		declared = pricesDeclaredForBilling(model.BillingModeToken, true, true, nil, false)
 	}
 	entry.write = &bulkPriceWrite{
 		candidateID:    id,

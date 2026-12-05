@@ -1246,3 +1246,29 @@ describe('ImportModelsModal batch probe (TC-17)', () => {
     expect(toasts.some((text) => text.includes(en.models.importProbeBatchMoreFailed.replace('{count}', '3')))).toBe(true)
   })
 })
+
+describe('ImportModelsModal output-modality picker offers video', () => {
+  it('the detail picker carries all four axes, video included', async () => {
+    seedStandardFixtures()
+    await openDialog()
+    // The import builds video-output models like any other: the picker is
+    // the shared four-modality set, not a video-filtered slice of it.
+    const select = detailSelect('import-detail__out-mods')
+    const values = (select.props('options') as Array<{ value: string }>).map((o) => o.value)
+    expect(values).toEqual(['text', 'image', 'video', 'audio'])
+  })
+
+  it('declaring video renders the video chip on the list row, not the text fallback', async () => {
+    seedStandardFixtures()
+    await openDialog()
+    const select = detailSelect('import-detail__out-mods')
+    select.vm.$emit('update:value', ['video'])
+    await nextTick()
+    // The picker keeps the exclusive declaration and the row's chips label
+    // it with the video word — the fallback text label would misname the
+    // declaration the submission carries.
+    expect(select.props('value')).toEqual(['video'])
+    const chips = [...rowFor('deepseek-v4').querySelectorAll('.import-row__chip')].map((c) => (c.textContent ?? '').trim())
+    expect(chips).toEqual([en.models.outputModalityVideo])
+  })
+})

@@ -856,3 +856,20 @@ describe('CandidateTable mobile actions panel (TC-09)', () => {
     expect(await sheetLabels('up-queued')).toEqual([zhCN.models.editCandidate, zhCN.models.deleteCandidate])
   })
 })
+
+describe('CandidateTable billing mode tag (model page price column)', () => {
+  it('names a video_token row its own mode label instead of the generic token one', () => {
+    // The model page's price column leads with the billing-mode tag; a
+    // per-million-tokens video row must read as that mode, not fall through
+    // to the token default. The generic token row beside it pins the
+    // fall-through the video_token label must not share.
+    mountModelTable([
+      modelCandidate({ id: 1, provider_model_name: 'vt-tag-row', billing_mode: 'video_token' }),
+      modelCandidate({ id: 2, provider_name: 'beta', provider_model_name: 'token-tag-row', billing_mode: 'token' }),
+    ])
+
+    expectBadge('vt-tag-row', zhCN.models.billingModeVideoToken, 'success')
+    expectNoBadge('vt-tag-row', zhCN.models.billingPerToken)
+    expectBadge('token-tag-row', zhCN.models.billingPerToken, 'default')
+  })
+})

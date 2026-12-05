@@ -96,6 +96,20 @@ describe('candidateUnpriced', () => {
     expect(candidateUnpriced(videoRow)).toBe(false)
     expect(candidateUnpriced(pricedVideoRow)).toBe(false)
   })
+
+  it('never badges per-million-token video rows — even an imported one with no table and undeclared slots', () => {
+    // The imported shape: empty tier table, undeclared token slots, the
+    // prices_declared=false fact. The mode gate decides before any token
+    // heuristic: the row's no-tier state belongs to the price cell's hint.
+    const videoTokenRow = { ...tokenRow, billing_mode: 'video_token' as const, input_price: 0, output_price: 0, prices_declared: false }
+    const pricedVideoTokenRow = {
+      ...videoTokenRow,
+      prices_declared: true,
+      video_pricing_tiers: { tiers: [{ resolution: '720P', purchase_price: 40, sell_price: 70 }] },
+    }
+    expect(candidateUnpriced(videoTokenRow)).toBe(false)
+    expect(candidateUnpriced(pricedVideoTokenRow)).toBe(false)
+  })
 })
 
 describe('formatImagePrice', () => {

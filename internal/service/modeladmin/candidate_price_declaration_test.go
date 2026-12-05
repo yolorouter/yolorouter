@@ -717,3 +717,48 @@ func TestDisableAndRetargetCancelProbeOwed(t *testing.T) {
 		t.Fatalf("the retargeted row must read untested and unstamped, got %d/%v", row.VerificationStatus, row.LastTestedAt)
 	}
 }
+
+// A saved video-mode row always stores declared: the save paths' billing
+// resolver refuses either video mode without a pricing table, so the
+// table's presence is the whole verdict — unlike the import, whose rows
+// never carry a table (a video_token import row stores undeclared until an
+// admin prices the ladder and saves).
+func TestManualCreateVideoModesDeclare(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "prov-video-declare-ark", arkBaseURL)
+	plain := seedProviderWithBaseURL(t, providerService, "prov-video-declare-plain", "https://video-declare.example.com")
+	now := time.Now().UTC()
+
+	view, err := svc.CreateModel(modeladmin.CreateModelInput{Name: "video-declare"}, now)
+	if err != nil {
+		t.Fatalf("seed model: %v", err)
+	}
+
+	tokenRow, err := svc.CreateModelCandidate(context.Background(), view.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "video-declare-token",
+		BillingMode:       model.BillingModeVideoToken,
+		VideoPricingTiers: tokenVideoTable(),
+	}, now)
+	if err != nil {
+		t.Fatalf("create video_token candidate: %v", err)
+	}
+	secondRow, err := svc.CreateModelCandidate(context.Background(), view.ID, modeladmin.CreateCandidateInput{
+		ProviderID: plain.ID, ProviderModelName: "video-declare-second",
+		BillingMode:       model.BillingModeVideo,
+		VideoPricingTiers: perSecondVideoTable(),
+	}, now)
+	if err != nil {
+		t.Fatalf("create video candidate: %v", err)
+	}
+
+	for _, id := range []uint{tokenRow.ID, secondRow.ID} {
+		row := loadCandidate(t, db, id)
+		if !row.PricesDeclared {
+			t.Fatalf("candidate %d: a saved video-mode row must store declared, mode %q", id, row.BillingMode)
+		}
+		if row.VideoPricingTiers == "" {
+			t.Fatalf("candidate %d: a saved video-mode row must carry its table", id)
+		}
+	}
+}

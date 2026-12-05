@@ -249,11 +249,13 @@
                   </div>
                   <div class="import-field">
                     <span class="import-field__label">{{ t('models.outputModalities') }}</span>
-                    <!-- Video stays absent: an import cannot fill the
-                         per-second price table a video row needs (same
-                         reason the old single-select column lacked it).
-                         Audio is exclusive — the shared watch below
-                         collapses any selection it joins. -->
+                    <!-- All four axes are offered: a video row imports like
+                         any other — the server bills it per the provider's
+                         upstream (per token of video on Ark, per second on
+                         the per-second vendors) and leaves its tier table
+                         empty for the editor to fill. Video and audio are
+                         exclusive — the shared watch below collapses any
+                         selection they join. -->
                     <n-select
                       v-model:value="selectedOut"
                       class="import-detail__out-mods"
@@ -614,6 +616,7 @@ function statusTitle(row: ImportRow): string {
 
 function modalityLabel(axis: string): string {
   if (axis === 'image') return t('models.outputModalityImage')
+  if (axis === 'video') return t('models.outputModalityVideo')
   if (axis === 'audio') return t('models.outputModalityAudio')
   return t('models.outputModalityText')
 }
@@ -631,8 +634,8 @@ function selectRow(row: ImportRow) {
 
 // The output-axes picker binds the selected row's declaration. The shared
 // useModalityExclusivity watch runs on this two-way shim, so the exclusive
-// ids (audio here; video is not offered) collapse the selection exactly as
-// they do on the model dialogs' own form objects.
+// ids (video and audio) collapse the selection exactly as they do on the
+// model dialogs' own form objects.
 const selectedOut = computed<string[]>({
   get: () => selected.value?.out ?? [],
   set: (v) => {
@@ -679,9 +682,7 @@ const inputModalityOptions = computed<SelectOption[]>(() => [
   { label: t('models.inputModalityVideo'), value: 'video' },
 ])
 
-const outputModalityChoices = computed<SelectOption[]>(() =>
-  outputModalityOptions(t).filter((option) => option.value !== 'video'),
-)
+const outputModalityChoices = computed<SelectOption[]>(() => outputModalityOptions(t))
 
 // The tool/reasoning tri-state, on the row's own 0/1/2 vocabulary.
 const triStateOptions = computed<SelectOption[]>(() => [

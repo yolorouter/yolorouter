@@ -9,6 +9,7 @@ import (
 
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/pricecatalog"
+	"github.com/yolorouter/yolorouter/internal/protocols/videos"
 	"github.com/yolorouter/yolorouter/internal/repository"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
 )
@@ -139,7 +140,8 @@ const importTransactionAttempts = 3
 // fresh sort position) instead of a raw constraint error the caller cannot act
 // on. The rolled-back attempt left nothing behind, so re-running is clean.
 func (s *ModelService) ImportProviderModels(providerID uint, items []ImportModelItem, now time.Time) (*ImportProviderModelsResult, error) {
-	if _, err := repository.FindProviderByID(s.db, providerID); err != nil {
+	provider, err := repository.FindProviderByID(s.db, providerID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errcode.ErrProviderNotFound
 		}
@@ -147,7 +149,7 @@ func (s *ModelService) ImportProviderModels(providerID uint, items []ImportModel
 	}
 
 	for attempt := 1; ; attempt++ {
-		result, err := s.importProviderModelsOnce(providerID, items, now)
+		result, err := s.importProviderModelsOnce(provider, items, now)
 		if err == nil {
 			return result, nil
 		}
@@ -168,7 +170,7 @@ func (s *ModelService) ImportProviderModels(providerID uint, items []ImportModel
 // write per row whose declarations land on slots its model never declared —
 // so a full-catalog import does not hold the transaction open for thousands
 // of sequential round trips against a networked database.
-func (s *ModelService) importProviderModelsOnce(providerID uint, items []ImportModelItem, now time.Time) (*ImportProviderModelsResult, error) {
+func (s *ModelService) importProviderModelsOnce(provider *model.Provider, items []ImportModelItem, now time.Time) (*ImportProviderModelsResult, error) {
 	results := make([]ImportItemResult, len(items))
 	// First occurrence of each valid TARGET name owns the work; later
 	// occurrences are in-batch duplicates and skip as existing (their ModelID
@@ -292,7 +294,7 @@ func (s *ModelService) importProviderModelsOnce(providerID uint, items []ImportM
 			for _, name := range names {
 				modelIDs = append(modelIDs, modelsByName[name].ID)
 			}
-			mapped, err := repository.ListProviderMappingsByModelIDs(tx, providerID, modelIDs)
+			mapped, err := repository.ListProviderMappingsByModelIDs(tx, provider.ID, modelIDs)
 			if err != nil {
 				return err
 			}
@@ -418,13 +420,18 @@ func (s *ModelService) importProviderModelsOnce(providerID uint, items []ImportM
 				// per-image even when the row forgot to re-declare. A model
 				// that also serves text keeps token settlement: the mapping
 				// carries its chat traffic too, and per-image pricing applies
-				// to image requests alone. Image tiers stay empty — the import
-				// table carries per-M prices, not a quality-by-size table, so
-				// an imported image mapping starts as known-unpriced until an
-				// admin fills the tier editor.
+				// to image requests alone. A video-only model bills the way
+				// its provider's upstream settles videos (see
+				// videoBillingModeForUpstream). Tier tables stay empty — the
+				// import table carries per-M prices, not a quality-by-size or
+				// resolution ladder, so an imported tier-billed mapping starts
+				// as known-unpriced until an admin fills the tier editor.
 				billingMode := model.BillingModeToken
 				if m.OutputImageExclusive() {
 					billingMode = model.BillingModeImage
+				}
+				if m.OutputVideoExclusive() {
+					billingMode = videoBillingModeForUpstream(provider.BaseURL)
 				}
 				// An audio-only model's mapping bills per character and
 				// carries the row's single price; the token slots stay
@@ -447,11 +454,14 @@ func (s *ModelService) importProviderModelsOnce(providerID uint, items []ImportM
 				// never arms — those bill through tier tables the import
 				// table does not carry, so enabling one would put an
 				// unpriced mapping into rotation; the ladder is configured
-				// and the row enabled by hand afterwards. Every row the
-				// batch enqueues is owed its probe either way — probing is
-				// how an unpriced row earns its verdict even though it will
-				// never auto-enable.
-				pricesDeclared := pricesDeclaredForBilling(billingMode, item.InputPrice != nil, item.OutputPrice != nil, audioPrice)
+				// and the row enabled by hand afterwards. The video tier
+				// table is always empty here, so a per-million-tokens row
+				// reads undeclared (its inert token slots say nothing about
+				// the ladder) while the other tier modes stay declared
+				// outright. Every row the batch enqueues is owed its probe
+				// either way — probing is how an unpriced row earns its
+				// verdict even though it will never auto-enable.
+				pricesDeclared := pricesDeclaredForBilling(billingMode, item.InputPrice != nil, item.OutputPrice != nil, audioPrice, false)
 				autoEnable := pricesDeclared &&
 					!m.ServesOutputModality(model.OutputModalityImage) &&
 					!m.ServesOutputModality(model.OutputModalityVideo)
@@ -460,7 +470,7 @@ func (s *ModelService) importProviderModelsOnce(providerID uint, items []ImportM
 					armedAt = &now
 				}
 				newCandidates = append(newCandidates, &model.ModelCandidate{
-					ModelID: m.ID, ProviderID: providerID, ProviderModelName: rowName,
+					ModelID: m.ID, ProviderID: provider.ID, ProviderModelName: rowName,
 					InputPrice: priceOrDefault(item.InputPrice), OutputPrice: priceOrDefault(item.OutputPrice),
 					CacheWritePrice: item.CacheWritePrice, CacheReadPrice: item.CacheReadPrice,
 					MaxOutput:          item.MaxOutput,
@@ -882,24 +892,48 @@ func priceOrDefault(p *float64) float64 {
 	return *p
 }
 
+// videoBillingModeForUpstream derives the billing mode of a video-only
+// model's mapping from the provider's base URL, by the same host rules the
+// video task service uses to pick the dialect it speaks to that host: an
+// Ark host settles per million tokens of video (its task query is the one
+// that reports a video's token usage), while the per-second vendors' hosts
+// — DashScope, Kling, MiniMax — settle per second. Any other upstream keeps
+// the token default, and the admin can reprice the mapping onto either
+// video mode by hand afterwards.
+func videoBillingModeForUpstream(baseURL string) string {
+	switch {
+	case videos.IsArkBase(baseURL):
+		return model.BillingModeVideoToken
+	case videos.IsDashScopeBase(baseURL), videos.IsKlingBase(baseURL), videos.IsMiniMaxBase(baseURL):
+		return model.BillingModeVideo
+	}
+	return model.BillingModeToken
+}
+
 // pricesDeclaredForBilling derives the stored prices_declared fact from the
-// price slots a write actually carries, judged per the row's billing mode —
-// which every caller has already resolved from the same source the row will
-// store. A tier-table row (image, or either video unit) is declared
-// outright: its price lives in a tier table, never in these slots. For
-// image that verdict is about intent, not completeness — an imported image
-// row arrives with its table still empty and counts as declared, the tiers
-// pending an admin's fill-in. A video row today can only come from the
-// manual saves, whose billing resolver refuses a video mode without a
-// table, so a stored video row always carries one. An audio-billed row
-// declares by its character price, absent meaning unpriced. A token-billed
-// row declares when both token slots are present — "present" is
-// submission-shaped, not numeric, because an explicit 0 is a free-price
-// claim: storage 0 counts as filled, and only an absent slot is unpriced.
-func pricesDeclaredForBilling(billingMode string, inputPresent, outputPresent bool, audioPrice *float64) bool {
+// price slots and tier tables a write actually carries, judged per the
+// row's billing mode — which every caller has already resolved from the
+// same source the row will store. Image and per-second video rows are
+// declared outright: their price lives in a tier table, never in these
+// slots. For image that verdict is about intent, not completeness — an
+// imported image row arrives with its table still empty and counts as
+// declared, the tiers pending an admin's fill-in; an imported per-second
+// video row reads the same way. A per-million-tokens row is declared
+// exactly when the write carries its tier table (videoTablePresent): the
+// save paths' billing resolver refuses the mode without one, so a saved row
+// is always declared, while an import — whose rows never carry a table —
+// stores undeclared, the fact its empty table already tells. An
+// audio-billed row declares by its character price, absent meaning
+// unpriced. A token-billed row declares when both token slots are
+// present — "present" is submission-shaped, not numeric, because an
+// explicit 0 is a free-price claim: storage 0 counts as filled, and only an
+// absent slot is unpriced.
+func pricesDeclaredForBilling(billingMode string, inputPresent, outputPresent bool, audioPrice *float64, videoTablePresent bool) bool {
 	switch model.NormalizeBillingMode(billingMode) {
-	case model.BillingModeImage, model.BillingModeVideo, model.BillingModeVideoToken:
+	case model.BillingModeImage, model.BillingModeVideo:
 		return true
+	case model.BillingModeVideoToken:
+		return videoTablePresent
 	case model.BillingModeAudio:
 		return audioPrice != nil
 	default:

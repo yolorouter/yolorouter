@@ -10,7 +10,7 @@
 // page suites.
 import { describe, expect, it } from 'vitest'
 import type { Model, ModelCandidate } from '../../api/models'
-import { buildPricingGroups } from './modelPricingGroups'
+import { billingModeDisplay, buildPricingGroups } from './modelPricingGroups'
 
 // A minimal model fixture (the group builder reads id / name / candidates).
 function modelFixture(id: number, name: string, candidates: ModelCandidate[]): Model {
@@ -96,5 +96,50 @@ describe('modelPricingGroups legacy-server arm (no prices_declared field)', () =
     ])
     expect(group[0].minTokenInputPrice, 'no priced token row, no header minimum').toBeNull()
     expect(group[0].unpricedCount, 'every all-zero row counts unpriced').toBe(2)
+  })
+})
+
+// A video_token row is a tier-billed row: its price lives in the resolution
+// ladder, so it never joins the token minimum, never counts unpriced (the
+// mode gate decides before any token heuristic), and sorts into the tier
+// bucket by upstream name — never into the priced token rows by input price.
+describe('modelPricingGroups video_token rows', () => {
+  it('sorts into the tier bucket and never joins the minimum nor the unpriced count', () => {
+    const group = buildPricingGroups([
+      modelFixture(2, 'video-token-model', [
+        legacyCandidate({ id: 1, provider_model_name: 'alpha-token', input_price: 1.5, output_price: 2.5 }),
+        // The imported shape: no tier table yet, all-zero token slots. On a
+        // legacy server the zero-value heuristic would read that as unpriced;
+        // the mode gate must keep it in the tier bucket regardless.
+        legacyCandidate({
+          id: 2,
+          provider_model_name: 'zeta-video-token',
+          billing_mode: 'video_token',
+          input_price: 0,
+          output_price: 0,
+        }),
+        // A priced one stays in the same bucket, ordered by upstream name.
+        legacyCandidate({
+          id: 3,
+          provider_model_name: 'beta-video-token',
+          billing_mode: 'video_token',
+          input_price: 9,
+          output_price: 12,
+        }),
+      ]),
+    ])
+    expect(group[0].minTokenInputPrice, 'only the token row sets the header minimum').toBe(1.5)
+    expect(group[0].unpricedCount, 'a video_token row is never counted unpriced').toBe(0)
+    expect(group[0].rows.map((row) => row.candidate.provider_model_name)).toEqual([
+      'alpha-token',
+      'beta-video-token',
+      'zeta-video-token',
+    ])
+  })
+
+  it('names the per-million-token video mode its own tag instead of the token default', () => {
+    expect(billingModeDisplay('video_token')).toEqual({ labelKey: 'models.billingModeVideoToken', tagType: 'success' })
+    expect(billingModeDisplay('token')).toEqual({ labelKey: 'models.billingPerToken', tagType: 'default' })
+    expect(billingModeDisplay('video')).toEqual({ labelKey: 'models.billingPerVideo', tagType: 'success' })
   })
 })

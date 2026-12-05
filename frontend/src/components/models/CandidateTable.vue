@@ -259,12 +259,13 @@ function onCheckedKeys(keys: Array<string | number>) {
 
 // The mode tag the model page's price column leads with: label and tag color
 // keyed to the same billing-mode vocabulary, one table instead of two parallel
-// ternary cascades drifting apart. Image and video carry their own tier
-// tables; token reads the per-million slots — colors keep the three distinct
-// at a glance.
+// ternary cascades drifting apart. Image and both video modes carry their own
+// tier tables; token reads the per-million slots — colors keep the families
+// distinct at a glance.
 function billingModeTag(mode: BillingMode): { labelKey: string; tagType: 'info' | 'success' | 'default' } {
   if (mode === 'image') return { labelKey: 'models.billingPerImage', tagType: 'info' }
   if (mode === 'video') return { labelKey: 'models.billingPerVideo', tagType: 'success' }
+  if (mode === 'video_token') return { labelKey: 'models.billingModeVideoToken', tagType: 'success' }
   if (mode === 'audio') return { labelKey: 'models.billingModeAudio', tagType: 'info' }
   return { labelKey: 'models.billingPerToken', tagType: 'default' }
 }

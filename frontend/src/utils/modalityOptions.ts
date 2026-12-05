@@ -4,8 +4,7 @@ import type { SelectOption } from 'naive-ui'
 // values ARE the modality ids the server stores — the plain-string bridge
 // the model row documents — so nothing here translates between two
 // vocabularies. One builder keeps the pickers from drifting apart; the
-// import dialog composes its 'both' shorthand on top of text+image and
-// filters video out (its rows cannot carry a video price table).
+// import dialog composes its 'both' shorthand on top of text+image.
 //
 // Video is exclusive by the server's own vocabulary (a video model serves
 // the videos endpoints and nothing else), so the pickers pair this list

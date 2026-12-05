@@ -1139,7 +1139,7 @@ func (s *ModelService) createCandidateWithProbeResults(
 		InputPrice: priceOrDefault(input.InputPrice), OutputPrice: priceOrDefault(input.OutputPrice),
 		CacheWritePrice: input.CacheWritePrice, CacheReadPrice: input.CacheReadPrice, MaxOutput: input.MaxOutput,
 		BillingMode: billingMode, ImagePricingTiers: tiersJSON, VideoPricingTiers: videoTiersJSON, AudioUnitPrice: audioPrice,
-		PricesDeclared: pricesDeclaredForBilling(billingMode, input.InputPrice != nil, input.OutputPrice != nil, audioPrice),
+		PricesDeclared: pricesDeclaredForBilling(billingMode, input.InputPrice != nil, input.OutputPrice != nil, audioPrice, videoTiersJSON != ""),
 		// This row never owes the queue anything: the probe either ran just
 		// now (its verdict rides on the insert) or was deliberately not
 		// spent — the store-without-probe branch below. Either way the row
@@ -1343,7 +1343,7 @@ func (s *ModelService) CreateModelCandidate(ctx context.Context, modelID uint, i
 		InputPrice: priceOrDefault(input.InputPrice), OutputPrice: priceOrDefault(input.OutputPrice),
 		CacheWritePrice: input.CacheWritePrice, CacheReadPrice: input.CacheReadPrice, MaxOutput: input.MaxOutput,
 		BillingMode: billingMode, ImagePricingTiers: tiersJSON, VideoPricingTiers: videoTiersJSON, AudioUnitPrice: audioPrice,
-		PricesDeclared: pricesDeclaredForBilling(billingMode, input.InputPrice != nil, input.OutputPrice != nil, audioPrice),
+		PricesDeclared: pricesDeclaredForBilling(billingMode, input.InputPrice != nil, input.OutputPrice != nil, audioPrice, videoTiersJSON != ""),
 		// Storing without touching the upstream is this path's documented
 		// meaning: the row is untested, unstamped and owed nothing — no
 		// probe debt, so restart recovery never spends an uninvited upstream

@@ -41,8 +41,9 @@ export interface PricingGroup {
    * hides the metric then). An explicitly free row (declared, stored 0)
    * participates and makes this 0. */
   minTokenInputPrice: number | null
-  /** Rows whose prices were never declared (candidateUnpriced). Image and
-   * video tier rows always carry their tier prices and never count. */
+  /** Rows whose prices were never declared (candidateUnpriced). Tier-billed
+   * rows (image and either video mode) never count — their no-table state is
+   * the price cell's own hint, not this warning. */
   unpricedCount: number
 }
 
@@ -106,8 +107,8 @@ export function buildPricingGroups(models: Model[]): PricingGroup[] {
 /** The row order inside a group: priced token/audio rows first by their
  * billing primary price ascending (input price / character price — ties
  * break by upstream name so the order is deterministic), then the tier rows
- * (image / video — no comparable single price) by upstream name, and the
- * unpriced rows sink to the bottom. */
+ * (image / either video mode — no comparable single price) by upstream name,
+ * and the unpriced rows sink to the bottom. */
 export function sortPricingRows(rows: PricingRow[]): PricingRow[] {
   const priced: Array<{ row: PricingRow; price: number }> = []
   const tier: PricingRow[] = []
@@ -162,6 +163,7 @@ export function filterPricingGroups(groups: PricingGroup[], applied: PricingFilt
 export function billingModeDisplay(mode: BillingMode): { labelKey: string; tagType: 'info' | 'success' | 'default' } {
   if (mode === 'image') return { labelKey: 'models.billingPerImage', tagType: 'info' }
   if (mode === 'video') return { labelKey: 'models.billingPerVideo', tagType: 'success' }
+  if (mode === 'video_token') return { labelKey: 'models.billingModeVideoToken', tagType: 'success' }
   if (mode === 'audio') return { labelKey: 'models.billingModeAudio', tagType: 'info' }
   return { labelKey: 'models.billingPerToken', tagType: 'default' }
 }

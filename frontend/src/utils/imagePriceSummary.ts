@@ -29,16 +29,17 @@ export function imagePriceSummary(tiers: ImagePricingTiers | null): ImagePriceSu
 // same isUnpriced helper that carries the prices_declared-first
 // classification — the row's own prices_declared fact decides when the
 // server sent it, and the zero-value heuristic stands in on servers that
-// predate the field. Image- and video-billed mappings NEVER badge —
-// their "unpriced" state lives in the tier table, where the price cell's own
-// "no tiers configured" hint already tells it, and their token slots are
-// inert under that settlement and would say nothing either way.
+// predate the field. Tier-billed mappings (image, and either video unit)
+// NEVER badge — their "unpriced" state lives in the tier table, where the
+// price cell's own "no tiers configured" hint already tells it, and their
+// token slots are inert under that settlement and would say nothing either
+// way.
 export function candidateUnpriced(
   row: Pick<ProviderCandidate, 'billing_mode'> &
     Pick<ProviderCandidate, 'input_price' | 'output_price' | 'cache_write_price' | 'cache_read_price'> &
     Partial<Pick<ProviderCandidate, 'prices_declared'>>,
 ): boolean {
-  if (row.billing_mode === 'image' || row.billing_mode === 'video') return false
+  if (row.billing_mode === 'image' || row.billing_mode === 'video' || row.billing_mode === 'video_token') return false
   return isUnpriced(row)
 }
 
