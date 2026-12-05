@@ -155,8 +155,26 @@
           <NDescriptionsItem :label="t('requestLogs.fieldCacheReadTokens')">
             {{ detail.cache_read_tokens.toLocaleString() }}
           </NDescriptionsItem>
-          <NDescriptionsItem v-if="detail.usage_seconds > 0" :label="t('requestLogs.fieldVideoSeconds')">
-            {{ detail.usage_seconds.toLocaleString() }}
+          <!-- Video duration: the same millisecond-precision reading the
+               list's usage column shows (5500 ms renders "5.5", not the
+               rounded "6"); rows predating the millisecond column fall
+               back to the rounded whole-second value. The condition must
+               catch rows that carry only the millisecond observation. -->
+          <NDescriptionsItem v-if="detail.usage_seconds > 0 || detail.usage_ms != null" :label="t('requestLogs.fieldVideoSeconds')">
+            {{ formatVideoSeconds(detail.usage_ms, detail.usage_seconds) }}
+          </NDescriptionsItem>
+          <!-- Video unit price: what the settlement billed by, read from
+               the same pricing snapshot the list's usage column shows —
+               never re-derived from cost ÷ seconds. Token-billed video
+               rows carry no duration field (their snapshot is the only
+               place the billing mode is named) but do carry this one; a
+               video row without a readable snapshot renders the em-dash
+               no-snapshot mark rather than a fabricated price. -->
+          <NDescriptionsItem
+            v-if="videoSnapshot || detail.usage_seconds > 0 || detail.usage_ms != null"
+            :label="t('requestLogs.fieldVideoUnitPrice')"
+          >
+            {{ videoUnitPriceLine(videoSnapshot, t) }}
           </NDescriptionsItem>
           <NDescriptionsItem v-if="detail.usage_characters > 0" :label="t('requestLogs.fieldSpeechCharacters')">
             {{ detail.usage_characters.toLocaleString() }}
@@ -376,6 +394,7 @@ import AttemptOutcomeTag from '../../components/request-logs/AttemptOutcomeTag.v
 import BodyViewer from '../../components/request-logs/BodyViewer.vue'
 import StreamBodyViewer from '../../components/request-logs/StreamBodyViewer.vue'
 import { formatFailReason } from '../../utils/failReason'
+import { formatVideoSeconds, parseVideoPricingSnapshot, videoUnitPriceLine } from '../../utils/videoSettlement'
 import { useIsMobile } from '../../composables/useIsMobile'
 
 const { t } = useI18n()
@@ -405,6 +424,12 @@ const imageSnapshot = computed<ImagePricingSnapshot | null>(() => {
     return null
   }
 })
+// Parsed per-video settlement snapshot: what a video bill priced by (the
+// billing mode, the resolution tier, the unit price). Same reading rule
+// as the image snapshot above — an empty column (non-video rows) and a
+// broken value both read as "nothing to show", and the display layer
+// renders the absence as the em-dash mark, never as a zero price.
+const videoSnapshot = computed(() => parseVideoPricingSnapshot(detail.value?.video_pricing_snapshot ?? ''))
 const loading = ref(false)
 const notFound = ref(false)
 const isMobile = useIsMobile()

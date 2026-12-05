@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest'
+import {
+  formatVideoSeconds,
+  parseVideoPricingSnapshot,
+  videoUnitPriceLine,
+} from './videoSettlement'
+import enRequestLogs from '../locales/en/requestLogs'
+import zhRequestLogs from '../locales/zh-CN/requestLogs'
+
+// Reading helpers for the video settlement digest a request-log row
+// carries. The snapshot parser's refusal list (empty string, broken JSON,
+// missing fields, unknown billing mode, non-finite or negative unit price)
+// pins "no snapshot" as the honest rendering of an unusable value; the
+// second formatter pins the millisecond-vs-rounded-second contract the
+// list usage cell and the detail duration field share.
+//
+// The translator mirrors what the pages inject (the vue-i18n global t):
+// a lookup over the real locale strings with named-arg interpolation, so
+// the assertions pin the exact user-facing wording per locale without
+// re-typing the copy inline.
+
+type MessageTable = Record<string, string>
+
+const localeT = (messages: MessageTable) => (key: string, named?: Record<string, unknown>) => {
+  let text = String(messages[key.replace('requestLogs.', '')] ?? key)
+  for (const [name, value] of Object.entries(named ?? {})) text = text.replaceAll(`{${name}}`, String(value))
+  return text
+}
+
+const tZh = localeT(zhRequestLogs as unknown as MessageTable)
+const tEn = localeT(enRequestLogs as unknown as MessageTable)
+
+// The exact user-facing unit-price wording, composed from the locale
+// module values (never re-typed inline, so copy drift fails here first).
+const perSecondPriceZh = zhRequestLogs.usageVideoSecondsUnitPrice.replaceAll('{price}', '1.2')
+const perSecondPriceEn = enRequestLogs.usageVideoSecondsUnitPrice.replaceAll('{price}', '1.2')
+const perMillionPriceZh = zhRequestLogs.usageVideoTokenUnitPrice.replaceAll('{price}', '70')
+const perMillionPriceEn = enRequestLogs.usageVideoTokenUnitPrice.replaceAll('{price}', '70')
+
+const videoSnapshot = '{"billing_mode":"video","resolution":"720P","unit_price":1.2}'
+const tokenSnapshot = '{"billing_mode":"video_token","resolution":"720P","unit_price":70}'
+
+describe('parseVideoPricingSnapshot', () => {
+  it('parses a per-second snapshot into mode, tier, and unit price', () => {
+    expect(parseVideoPricingSnapshot(videoSnapshot)).toEqual({
+      billing_mode: 'video',
+      resolution: '720P',
+      unit_price: 1.2,
+    })
+  })
+
+  it('parses a per-million-tokens snapshot', () => {
+    expect(parseVideoPricingSnapshot(tokenSnapshot)).toEqual({
+      billing_mode: 'video_token',
+      resolution: '720P',
+      unit_price: 70,
+    })
+  })
+
+  it('accepts a zero unit price (finite and non-negative)', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"","unit_price":0}')).toEqual({
+      billing_mode: 'video',
+      resolution: '',
+      unit_price: 0,
+    })
+  })
+
+  it('reads the empty string as no snapshot (non-video or pre-snapshot rows)', () => {
+    expect(parseVideoPricingSnapshot('')).toBeNull()
+  })
+
+  it('reads broken JSON as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video"')).toBeNull()
+    expect(parseVideoPricingSnapshot('not json at all')).toBeNull()
+  })
+
+  it('reads a non-object JSON body as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('42')).toBeNull()
+    expect(parseVideoPricingSnapshot('"video"')).toBeNull()
+    expect(parseVideoPricingSnapshot('null')).toBeNull()
+  })
+
+  it('reads a snapshot missing the unit price as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P"}')).toBeNull()
+  })
+
+  it('reads a snapshot missing the billing mode as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('{"resolution":"720P","unit_price":1.2}')).toBeNull()
+  })
+
+  it('reads an unknown billing mode as no snapshot (image and token are not video modes)', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"image","resolution":"720P","unit_price":1.2}')).toBeNull()
+    expect(parseVideoPricingSnapshot('{"billing_mode":"token","resolution":"720P","unit_price":1.2}')).toBeNull()
+  })
+
+  it('reads a non-finite or negative unit price as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P","unit_price":-1}')).toBeNull()
+    expect(
+      parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P","unit_price":"1.2"}'),
+    ).toBeNull()
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P","unit_price":true}')).toBeNull()
+  })
+
+  it('reads a snapshot missing the resolution as no snapshot (the writer always stamps it)', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","unit_price":1.2}')).toBeNull()
+  })
+})
+
+describe('formatVideoSeconds', () => {
+  it('shows one decimal when the millisecond observation is not whole seconds', () => {
+    expect(formatVideoSeconds(5500, 6)).toBe('5.5')
+    expect(formatVideoSeconds(500, 1)).toBe('0.5')
+  })
+
+  it('shows a whole number when the millisecond observation lands on a second', () => {
+    expect(formatVideoSeconds(12000, 12)).toBe('12')
+    expect(formatVideoSeconds(0, 0)).toBe('0')
+  })
+
+  it('falls back to the rounded whole-second column when no milliseconds were observed', () => {
+    expect(formatVideoSeconds(null, 7)).toBe('7')
+    expect(formatVideoSeconds(null, 0)).toBe('0')
+  })
+})
+
+describe('videoUnitPriceLine', () => {
+  it('wording per second in zh-CN and en', () => {
+    const snapshot = parseVideoPricingSnapshot(videoSnapshot)
+    expect(videoUnitPriceLine(snapshot, tZh)).toBe(perSecondPriceZh)
+    expect(videoUnitPriceLine(snapshot, tEn)).toBe(perSecondPriceEn)
+  })
+
+  it('wording per million tokens in zh-CN and en', () => {
+    const snapshot = parseVideoPricingSnapshot(tokenSnapshot)
+    expect(videoUnitPriceLine(snapshot, tZh)).toBe(perMillionPriceZh)
+    expect(videoUnitPriceLine(snapshot, tEn)).toBe(perMillionPriceEn)
+  })
+
+  it('renders the em-dash no-snapshot mark when there is nothing to price from', () => {
+    expect(videoUnitPriceLine(null, tZh)).toBe('—')
+    expect(videoUnitPriceLine(null, tEn)).toBe('—')
+  })
+})

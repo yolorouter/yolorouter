@@ -150,6 +150,8 @@ function detailFixture(agentClient: string, agentSessionId: string): RequestLogD
     cache_read_tokens: 0,
     image_count: 0,
     usage_seconds: 0,
+    usage_ms: null,
+    video_pricing_snapshot: '',
     usage_characters: 0,
     image_unit_price: null,
     cost_micros: 1000,

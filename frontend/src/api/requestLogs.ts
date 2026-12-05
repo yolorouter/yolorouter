@@ -49,6 +49,16 @@ export interface RequestLogRow {
   image_count: number
   /** Delivered seconds of a settled video job; 0 on every non-video row (the usage column then reads tokens). */
   usage_seconds: number
+  /** Millisecond-precision form of usage_seconds — the exact delivered
+   *  duration a per-second video row's money was computed from. Null on
+   *  rows that never observed a duration: token-billed video rows, jobs
+   *  whose upstream stayed silent, and rows predating the column. */
+  usage_ms: number | null
+  /** What a video settlement priced by — billing mode, resolution tier,
+   *  unit price — as the server's stored JSON string (see
+   *  utils/videoSettlement.ts for the parsed shape). '' on every row not
+   *  billed as a video, or settled before the snapshot existed. */
+  video_pricing_snapshot: string
   /** Billable characters a speech request counted, in the settling provider's own meter. */
   usage_characters: number
   /** Price of one delivered image from the same snapshot; null when image_count is 0. */

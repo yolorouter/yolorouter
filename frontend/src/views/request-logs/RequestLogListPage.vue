@@ -244,9 +244,10 @@ import { listProviders, type Provider } from '../../api/providers'
 import { listAPIKeys, toAPIKeyOptions, type APIKey } from '../../api/apiKeys'
 import { useUserOptions } from '../../composables/useUserOptions'
 import { displayMessage } from '../../api/client'
-import { formatMicros, fromMicros } from '../../utils/money'
+import { formatMicros } from '../../utils/money'
 import { formatImagePrice } from '../../utils/imagePriceSummary'
-import { formatDuration, formatYuan } from '../../utils/format'
+import { formatDuration } from '../../utils/format'
+import { formatVideoSeconds, parseVideoPricingSnapshot, videoUnitPriceLine } from '../../utils/videoSettlement'
 import { columnTitle } from '../../utils/columnTitle'
 import { AGENT_CLIENTS, agentClientLabelKey } from '../../utils/agentClient'
 import PageHeader from '../../components/PageHeader.vue'
@@ -832,15 +833,34 @@ function tokenRow(label: string, value: number) {
   ])
 }
 
+// tokenBreakdownLines is the vertical per-kind token breakdown a
+// token-settled row renders (one line per nonzero count). The plain token
+// rows and the token-billed video rows render the same lines; the video
+// rows append the snapshot's unit price underneath.
+function tokenBreakdownLines(row: RequestLogRow) {
+  const lines = []
+  if (row.input_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowIn'), row.input_tokens))
+  if (row.output_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowOut'), row.output_tokens))
+  if (row.cache_read_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowCacheRead'), row.cache_read_tokens))
+  if (row.cache_write_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowCacheWrite'), row.cache_write_tokens))
+  return lines
+}
+
 // The usage cell renders one billing unit per row: a per-image settlement
-// reads "count × unit price", a settled video job "seconds × unit price"
-// (the settlement write stamps seconds and cost together, so the unit
-// price is their quotient), a speech synthesis row shows its character
-// count (the per-character price is too small to read); everything else
-// keeps the vertical token breakdown. An unpriced image row carries no
-// snapshot (and usually no token counts), so it lands on the same '-' as
-// any unmeasured row — as does a video row whose settlement has not
-// landed yet.
+// reads "count × unit price"; a per-second video job reads "seconds ×
+// unit price" with both numbers read straight off the settlement digest
+// (the millisecond duration, and the pricing snapshot's unit price — the
+// cost ÷ seconds quotient is never re-derived here, because the rounded
+// second count would misstate every job that did not land on a whole
+// second); a token-billed video row keeps the vertical token breakdown
+// and appends its per-million-tokens unit price underneath (its snapshot
+// is the only place the row names its billing mode — usage_seconds reads
+// 0 on those rows); a speech synthesis row shows its character count
+// (the per-character price is too small to read); everything else keeps
+// the vertical token breakdown. An unpriced image row carries no snapshot
+// (and usually no token counts), so it lands on the same '-' as any
+// unmeasured row — as does a video row whose settlement has not landed
+// yet, whose price slot reads the em-dash no-snapshot mark.
 function usageCell(row: RequestLogRow) {
   if (row.image_count > 0 && row.image_unit_price != null) {
     return h(
@@ -849,11 +869,26 @@ function usageCell(row: RequestLogRow) {
       t('requestLogs.usageImageLine', { n: row.image_count, price: formatImagePrice(row.image_unit_price) }),
     )
   }
-  if (row.usage_seconds > 0) {
+  const videoSnapshot = parseVideoPricingSnapshot(row.video_pricing_snapshot)
+  if (videoSnapshot?.billing_mode === 'video_token') {
+    const lines = tokenBreakdownLines(row)
+    lines.push(
+      h(
+        'div',
+        { style: 'color:var(--color-text-muted, #909399); font-variant-numeric: tabular-nums;' },
+        videoUnitPriceLine(videoSnapshot, t),
+      ),
+    )
+    return h('div', { style: 'display:inline-flex; flex-direction:column; align-items:flex-start; font-size:12px; line-height:1.5;' }, lines)
+  }
+  if (row.usage_seconds > 0 || row.usage_ms != null) {
     return h(
       'span',
       { style: 'font-variant-numeric: tabular-nums; font-size:12px; white-space:nowrap;' },
-      t('requestLogs.usageVideoLine', { n: row.usage_seconds, price: formatYuan(fromMicros(row.cost_micros) / row.usage_seconds) }),
+      t('requestLogs.usageVideoLine', {
+        n: formatVideoSeconds(row.usage_ms, row.usage_seconds),
+        price: videoUnitPriceLine(videoSnapshot, t),
+      }),
     )
   }
   if (row.usage_characters > 0) {
@@ -863,11 +898,7 @@ function usageCell(row: RequestLogRow) {
       t('requestLogs.usageAudioLine', { n: row.usage_characters }),
     )
   }
-  const lines = []
-  if (row.input_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowIn'), row.input_tokens))
-  if (row.output_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowOut'), row.output_tokens))
-  if (row.cache_read_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowCacheRead'), row.cache_read_tokens))
-  if (row.cache_write_tokens > 0) lines.push(tokenRow(t('requestLogs.tokenRowCacheWrite'), row.cache_write_tokens))
+  const lines = tokenBreakdownLines(row)
   if (lines.length === 0) return h('span', { style: 'color:#bbb;' }, '-')
   return h('div', { style: 'display:inline-flex; flex-direction:column; align-items:flex-start; font-size:12px; line-height:1.5;' }, lines)
 }
