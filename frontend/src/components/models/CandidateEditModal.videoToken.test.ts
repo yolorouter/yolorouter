@@ -429,21 +429,53 @@ describe('CandidateEditModal per-million-token video billing', () => {
     })
   })
 
-  it('keeps prices whose unit is unknown through a detour, the stored mode being no video mode', async () => {
-    // A table on a row billed in a non-video mode carries no unit stamp —
-    // nothing says what its digits mean, so a detour away and back must not
-    // sweep them.
+  it('reads a table on a non-video stored row as per-second numbers', async () => {
+    // A table riding on a row billed in a non-video mode can only be a
+    // leftover of the per-second era — that mode never showed or submitted
+    // the table, and a tableless update is the server's leave-alone marker,
+    // so the row keeps the table it was given. Read per second, the digits
+    // are what they always were.
     await mountModal({
-      candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers([
+      candidate: candidateFixture({ billing_mode: 'token', video_pricing_tiers: videoTiers([
         { resolution: '720P', purchase_price: 0.3, sell_price: 0.6 },
       ]) }),
     })
-    await pickBillingMode('image')
+    await expectBillingMode('token')
     await pickBillingMode('video')
     await vi.waitFor(() => {
       const prices = tierPriceControls()
       expect(prices[0]!.props('value')).toBe(0.3)
       expect(prices[1]!.props('value')).toBe(0.6)
+    })
+  })
+
+  it('sweeps a non-video stored row\'s table when it lands under per-million-token billing', async () => {
+    // The same leftover read as per-million tokens would bill 0.6 yuan per
+    // second as 0.6 yuan per million tokens — three orders of magnitude off
+    // — so the sweep takes the digits and the save waits for real ones.
+    await mountModal({
+      candidate: candidateFixture({ billing_mode: 'token', video_pricing_tiers: videoTiers([
+        { resolution: '720P', purchase_price: 0.3, sell_price: 0.6 },
+      ]) }),
+    })
+    await expectBillingMode('token')
+    await pickBillingMode('video_token')
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices[0]!.props('value')).toBeNull()
+      expect(prices[1]!.props('value')).toBeNull()
+    })
+    expect(bodyText()).toContain(en.models.videoTierPriceMissing)
+    submit()
+    await settle()
+    expect(updateCandidateMock, 'swept boxes are not a free table').not.toHaveBeenCalled()
+    await tierPriceControls()[0]!.vm.$emit('update:value', 40)
+    await tierPriceControls()[1]!.vm.$emit('update:value', 70)
+    submit()
+    await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '720P', purchase_price: 40, sell_price: 70 }],
     })
   })
 

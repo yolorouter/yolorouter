@@ -1126,11 +1126,14 @@ watch(
             sell_price: tier.sell_price,
           }))
         : []
-      // The seeded numbers were entered for the stored mode's unit — that is
-      // the stamp a later switch reconciles against. A table seeded from a
-      // row billed in a non-video mode carries no unit: nothing says which
-      // unit its digits mean, so a switch never sweeps them.
-      tierPriceUnit = tierPriceUnitOf(form.billingMode)
+      // The seeded numbers are stamped with the unit the stored table was
+      // written for: the stored mode's own video unit — or, for a table on
+      // a row billed in a non-video mode, per second, the only unit such a
+      // table can predate (that mode never showed or submitted the table,
+      // and a tableless update is the server's leave-alone marker, so the
+      // row keeps the table it was given). Only a blank form or a tableless
+      // row stays unstamped.
+      tierPriceUnit = storedVideo ? (tierPriceUnitOf(form.billingMode) ?? 'second') : null
       statusTouched.value = false
       // The per-million-tokens video mode's availability judges the upstream
       // by its base URL, so the provider rows must be at hand on the edit
