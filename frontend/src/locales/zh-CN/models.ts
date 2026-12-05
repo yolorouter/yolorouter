@@ -17,7 +17,7 @@ export default {
   firstRouteColumn_tip: '故障转移模型显示当前首选路由的供应商候选（请求优先发给它，失败按序降级）；均衡调度模型没有固定首选，每个调用方 Key 粘住自己绑定的供应商',
   firstRouteBalanced: '均衡 · 按调用方 Key 分摊',
   priceColumn: '价格',
-  priceColumn_tip: '该模型已定价 token 候选的每百万输入价最小值；显式免费按 0 计；未定价候选以警示标计数（图片与视频候选恒有阶梯价，不计入）；没有已定价 token 候选时仅显示未定价标签',
+  priceColumn_tip: '该模型已定价 token 候选的每百万输入价最小值；显式免费按 0 计；未定价候选以警示标计数（图片与视频阶梯候选不计入——其价格格自带阶梯状态）；没有已定价 token 候选时仅显示未定价标签',
   priceFrom: '{price} 起',
   unpricedCount: '未定价',
   cheapestTag: '最便宜',

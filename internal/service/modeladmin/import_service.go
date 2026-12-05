@@ -424,8 +424,14 @@ func (s *ModelService) importProviderModelsOnce(provider *model.Provider, items 
 				// its provider's upstream settles videos (see
 				// videoBillingModeForUpstream). Tier tables stay empty — the
 				// import table carries per-M prices, not a quality-by-size or
-				// resolution ladder, so an imported tier-billed mapping starts
-				// as known-unpriced until an admin fills the tier editor.
+				// resolution ladder. How such a row reads on prices_declared
+				// follows pricesDeclaredForBilling: an image or per-second
+				// video row stores declared outright (its tiers pending an
+				// admin's fill-in, exactly as the candidate save paths store
+				// them), while a per-million-tokens row reads undeclared — its
+				// declaration lives in the tier table the import never
+				// carries, so only an admin pricing the ladder on the mapping
+				// makes it declared.
 				billingMode := model.BillingModeToken
 				if m.OutputImageExclusive() {
 					billingMode = model.BillingModeImage
@@ -893,13 +899,19 @@ func priceOrDefault(p *float64) float64 {
 }
 
 // videoBillingModeForUpstream derives the billing mode of a video-only
-// model's mapping from the provider's base URL, by the same host rules the
-// video task service uses to pick the dialect it speaks to that host: an
-// Ark host settles per million tokens of video (its task query is the one
-// that reports a video's token usage), while the per-second vendors' hosts
-// — DashScope, Kling, MiniMax — settle per second. Any other upstream keeps
-// the token default, and the admin can reprice the mapping onto either
-// video mode by hand afterwards.
+// model's mapping from the provider's base URL, judged by the same host
+// predicates the video request paths are built around: the gateway picks
+// the submit-and-poll dialect it speaks to each host from videos.IsArkBase
+// and the vendor detectors, and the video task service reads those same
+// predicates for each vendor's documented generation range. An Ark host
+// settles per million tokens of video (its task query is the one that
+// reports a video's token usage); the per-second vendors' hosts —
+// DashScope, Kling, MiniMax — settle per second; any other upstream keeps
+// the token default. The admin fills the mapping's tier ladder by hand
+// afterwards; switching between the two video modes by hand is bounded by
+// the save paths' own upstream rule — the per-million-tokens mode is
+// refused unless the base is Ark — so the derived mode is the one this
+// upstream can actually settle.
 func videoBillingModeForUpstream(baseURL string) string {
 	switch {
 	case videos.IsArkBase(baseURL):

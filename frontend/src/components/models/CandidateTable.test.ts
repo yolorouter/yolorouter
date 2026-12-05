@@ -872,4 +872,23 @@ describe('CandidateTable billing mode tag (model page price column)', () => {
     expectNoBadge('vt-tag-row', zhCN.models.billingPerToken)
     expectBadge('token-tag-row', zhCN.models.billingPerToken, 'default')
   })
+
+  it('an imported video_token row (undeclared, no tiers) reads the tier hint in its price cell, not the unpriced badge', () => {
+    // The imported shape: prices_declared=false with an empty tier table —
+    // the price cell names the missing ladder in its own words, and the
+    // token rows' unpriced badge stays off (the mode gate decides before
+    // any token heuristic, so an undeclared tier row is the price cell's
+    // hint's business, not the badge's).
+    mountModelTable([
+      modelCandidate({
+        id: 3,
+        provider_model_name: 'vt-imported-row',
+        billing_mode: 'video_token',
+        prices_declared: false,
+        video_pricing_tiers: null,
+      }),
+    ])
+    expect(rowTr('vt-imported-row').textContent).toContain(zhCN.providers.candidateVideoTokenUnpriced)
+    expectNoBadge('vt-imported-row', zhCN.providers.candidateUnpriced)
+  })
 })

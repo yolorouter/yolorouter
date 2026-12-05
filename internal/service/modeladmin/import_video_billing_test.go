@@ -129,3 +129,90 @@ func TestImportDerivesVideoBillingMode(t *testing.T) {
 			probed.AutoEnableOnPass, probed.PricesDeclared, probed.ProbeOwed)
 	}
 }
+
+// Re-importing a mapping the provider already carries skips the row as
+// "exists" BEFORE any billing derivation runs, so the stored billing mode
+// and its tier table survive the re-import untouched. Both fixtures sit on
+// an Ark host on purpose — the host where the derivation answers
+// per-million tokens for a video-only model, so a derivation that leaked
+// onto the exists branch would visibly rewrite them.
+func TestImportLeavesExistingMappingBillingAlone(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "ark-reimport", arkBaseURL)
+	arkSecond := seedProviderWithBaseURL(t, providerService, "ark-reimport-2", arkBaseURL)
+	now := time.Now().UTC()
+
+	videoModel, err := svc.CreateModel(modeladmin.CreateModelInput{
+		Name: "reimport-video", OutputModalities: []string{model.OutputModalityVideo},
+	}, now)
+	if err != nil {
+		t.Fatalf("create video model: %v", err)
+	}
+
+	// A hand-built per-second mapping, ladder included — the shape an admin
+	// prices through the editor.
+	perSecond, err := svc.CreateModelCandidate(context.Background(), videoModel.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "reimport-video",
+		BillingMode:       model.BillingModeVideo,
+		VideoPricingTiers: perSecondVideoTable(),
+	}, now)
+	if err != nil {
+		t.Fatalf("seed per-second mapping: %v", err)
+	}
+	// And a legacy token-shaped mapping on the second Ark provider.
+	token, err := svc.CreateModelCandidate(context.Background(), videoModel.ID, modeladmin.CreateCandidateInput{
+		ProviderID: arkSecond.ID, ProviderModelName: "reimport-video",
+	}, now)
+	if err != nil {
+		t.Fatalf("seed token mapping: %v", err)
+	}
+	storedPerSecond := loadCandidate(t, db, perSecond.ID)
+
+	result, err := svc.ImportProviderModels(ark.ID, []modeladmin.ImportModelItem{
+		{ProviderModelName: "reimport-video", OutputModalities: []string{model.OutputModalityVideo}},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("re-import failed: %v", err)
+	}
+	if len(result.Items) != 1 || result.Items[0].Status != modeladmin.ImportStatusSkipped || result.Items[0].Reason != modeladmin.BatchSkipReasonExists {
+		t.Fatalf("re-import did not skip as exists: %+v", result.Items)
+	}
+
+	after := loadCandidate(t, db, perSecond.ID)
+	if after.BillingMode != model.BillingModeVideo {
+		t.Fatalf("per-second mapping re-derived to %q; the exists skip must leave the stored mode alone", after.BillingMode)
+	}
+	if after.VideoPricingTiers != storedPerSecond.VideoPricingTiers {
+		t.Fatalf("per-second mapping's tier table changed: %q -> %q", storedPerSecond.VideoPricingTiers, after.VideoPricingTiers)
+	}
+	if !after.PricesDeclared {
+		t.Fatal("per-second mapping must keep its declared fact")
+	}
+
+	// The token-shaped mapping on the second provider was not part of this
+	// batch, so nothing about it may move either — the legacy billing a
+	// derivation would have answered video_token for stays as stored.
+	afterToken := loadCandidate(t, db, token.ID)
+	if afterToken.BillingMode != model.BillingModeToken || afterToken.VideoPricingTiers != "" {
+		t.Fatalf("untouched token mapping moved to mode %q tiers %q", afterToken.BillingMode, afterToken.VideoPricingTiers)
+	}
+
+	// Same rule for the legacy shape re-imported on its own provider: the
+	// skip happens before the derivation, so the token mapping stays token
+	// even though the model serves video only and the host is Ark.
+	result, err = svc.ImportProviderModels(arkSecond.ID, []modeladmin.ImportModelItem{
+		{ProviderModelName: "reimport-video", OutputModalities: []string{model.OutputModalityVideo}},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("legacy re-import failed: %v", err)
+	}
+	if len(result.Items) != 1 || result.Items[0].Status != modeladmin.ImportStatusSkipped || result.Items[0].Reason != modeladmin.BatchSkipReasonExists {
+		t.Fatalf("legacy re-import did not skip as exists: %+v", result.Items)
+	}
+	afterToken = loadCandidate(t, db, token.ID)
+	if afterToken.BillingMode != model.BillingModeToken || afterToken.VideoPricingTiers != "" {
+		t.Fatalf("legacy token mapping re-derived to mode %q tiers %q; the exists skip must leave it alone",
+			afterToken.BillingMode, afterToken.VideoPricingTiers)
+	}
+}

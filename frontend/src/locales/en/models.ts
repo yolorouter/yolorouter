@@ -18,7 +18,7 @@ export default {
   firstRouteBalanced: 'Balanced · spread by caller key',
   priceColumn: 'Price',
   priceColumn_tip:
-    'The lowest per-million input price among the priced token candidates of the model; an explicitly free candidate counts as 0; unpriced candidates show a warning count (image and video candidates always carry tier prices and never count); with no priced token candidate only the unpriced tag shows',
+    'The lowest per-million input price among the priced token candidates of the model; an explicitly free candidate counts as 0; unpriced candidates show a warning count (image and video tier candidates never count; their price cells carry the tier state instead); with no priced token candidate only the unpriced tag shows',
   priceFrom: 'from {price}',
   unpricedCount: 'Unpriced',
   cheapestTag: 'Cheapest',

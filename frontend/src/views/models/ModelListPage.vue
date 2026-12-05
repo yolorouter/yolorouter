@@ -855,8 +855,10 @@ const columns = computed<DataTableColumns<Model>>(() =>
 // The price summary cell: the lowest input price among the model's PRICED
 // token candidates (the shared predicate's verdict; an explicitly free row
 // participates with 0), a warning tag counting the unpriced candidates
-// (image and video rows always carry tier prices and never count), or the
-// tag alone when no priced token candidate exists. The number formats exactly
+// (tier-billed rows never count — image and per-second video rows declare
+// their tiers outright, and a per-million-tokens row's empty table is the
+// price cell's own hint, not this warning), or the tag alone when no priced
+// token candidate exists. The number formats exactly
 // like the price lines' raw numbers, so the summary and the comparison rows
 // can never disagree. Inline styles because scoped CSS does not reach
 // h()-rendered nodes.

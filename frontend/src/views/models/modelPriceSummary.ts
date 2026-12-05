@@ -26,8 +26,10 @@ export interface ModelPriceMetrics {
    * and makes this 0. */
   minTokenInputPrice: number | null
   /** Candidates whose prices were never declared (candidateUnpriced). Image
-   * and video tier candidates always carry their tier prices and never
-   * count. */
+   * and per-second video candidates declare their tier pricing outright and
+   * never count; a per-million-tokens video candidate reads undeclared when
+   * imported without its table, yet the count leaves it out too — the mode
+   * gate answers first, and the empty table is the price cell's own hint. */
   unpricedCount: number
 }
 
@@ -48,8 +50,8 @@ export function modelHasUnpriced(candidates: ModelCandidate[]): boolean {
 /** The expanded comparison surface's rows: the model's candidates under the
  * pricing page's row sort — priced token/audio rows first by their billing
  * primary price ascending (input price / character price, ties by upstream
- * name), then the tier rows (image / video) by upstream name, unpriced rows
- * sunk to the bottom. */
+ * name), then the tier rows (image / either video mode) by upstream name,
+ * unpriced rows sunk to the bottom. */
 export function comparisonRows(model: Model): PricingRow[] {
   return sortPricingRows(model.candidates.map((candidate) => ({ model, candidate })))
 }

@@ -762,3 +762,58 @@ func TestManualCreateVideoModesDeclare(t *testing.T) {
 		}
 	}
 }
+
+// The probe-carrying create path lands on the same declaration verdicts the
+// plain create does: a video-only model saved through TestAndCreateCandidate
+// runs its probe first, but the row's prices_declared rides the resolved
+// billing declaration (a carried tier table means declared), not the probe's
+// verdict. Both video modes are covered on their own Ark provider — one
+// model maps onto one candidate per provider, and the per-million-tokens
+// mode accepts no other host.
+func TestTestAndCreateVideoModesDeclare(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "prov-testcreate-video-ark", arkBaseURL)
+	arkSecond := seedProviderWithBaseURL(t, providerService, "prov-testcreate-video-ark-2", arkBaseURL)
+	now := time.Now().UTC()
+
+	videoModel, err := svc.CreateModel(modeladmin.CreateModelInput{
+		Name: "testcreate-video", OutputModalities: []string{model.OutputModalityVideo},
+	}, now)
+	if err != nil {
+		t.Fatalf("create video model: %v", err)
+	}
+
+	tokenResult, err := svc.TestAndCreateCandidate(t.Context(), videoModel.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "testcreate-video-token",
+		BillingMode:       model.BillingModeVideoToken,
+		VideoPricingTiers: tokenVideoTable(),
+	}, now)
+	if err != nil {
+		t.Fatalf("test-and-create video_token candidate: %v", err)
+	}
+	if !tokenResult.Report.Basic.Passed() {
+		t.Fatalf("the video_token row's probe did not pass: %+v", tokenResult.Report.Basic)
+	}
+	perSecondResult, err := svc.TestAndCreateCandidate(t.Context(), videoModel.ID, modeladmin.CreateCandidateInput{
+		ProviderID: arkSecond.ID, ProviderModelName: "testcreate-video-persec",
+		BillingMode:       model.BillingModeVideo,
+		VideoPricingTiers: perSecondVideoTable(),
+	}, now)
+	if err != nil {
+		t.Fatalf("test-and-create video candidate: %v", err)
+	}
+	if !perSecondResult.Report.Basic.Passed() {
+		t.Fatalf("the video row's probe did not pass: %+v", perSecondResult.Report.Basic)
+	}
+
+	for _, id := range []uint{tokenResult.Candidate.ID, perSecondResult.Candidate.ID} {
+		row := loadCandidate(t, db, id)
+		if !row.PricesDeclared {
+			t.Fatalf("candidate %d: a probe-carried video-mode row must store declared, mode %q", id, row.BillingMode)
+		}
+		if row.VideoPricingTiers == "" {
+			t.Fatalf("candidate %d: a probe-carried video-mode row must carry its table", id)
+		}
+	}
+}
