@@ -303,6 +303,8 @@ export default {
   importModelsButton: 'Import Models',
   importImagePricingHint: 'Per image',
   importImagePricingHint_tip: 'This row imports as an image model and settles per delivered image; set the quality/size price tiers on its mapping after import. The per-M token price columns do not apply.',
+  importVideoTierPricingHint: 'Per resolution tier',
+  importVideoTierPricingHint_tip: 'This row imports as a video-only model and, on this upstream, bills by resolution tier (per second or per million tokens); set the tier prices on its mapping after import. The per-M token prices do not apply.',
   importTitle: 'Import Models',
   importHint: 'Rows with a price suggestion are pre-checked and prefilled — edit everything in the detail pane beside the list; a field left blank imports as unpriced, never as 0. Added models with a settled probe verdict are fixed; added ones still awaiting a verdict can be checked manually — importing them reruns their probes (only priced rows auto-enable on a pass).',
   importFilterPlaceholder: 'Filter by public name or upstream id',

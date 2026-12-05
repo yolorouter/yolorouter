@@ -156,6 +156,18 @@
                       >
                         {{ t('models.importImagePricingHint') }}
                       </span>
+                      <!-- A video-only row on a tier-billed upstream reads
+                           the same way: its prices live on the mapping's
+                           ladder, so a hit badge would vouch for prefilled
+                           token prices that do nothing on this row — the
+                           muted line names the billing instead. -->
+                      <span
+                        v-else-if="rowBillsByVideoTier(row)"
+                        class="candidate-muted"
+                        :title="t('models.importVideoTierPricingHint_tip')"
+                      >
+                        {{ t('models.importVideoTierPricingHint') }}
+                      </span>
                       <n-tag v-else-if="row.priceSource === 'history'" size="small" :bordered="false" type="success">
                         {{ t('models.importPriceHistory') }}
                       </n-tag>

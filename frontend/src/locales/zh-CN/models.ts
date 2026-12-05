@@ -301,6 +301,8 @@ export default {
   importModelsButton: '批量导入模型',
   importImagePricingHint: '按张计价',
   importImagePricingHint_tip: '该行按图片模型导入、按实际张数结算；质量×尺寸阶梯价请在导入后于其映射编辑里配置。百万 token 单价列不适用。',
+  importVideoTierPricingHint: '按分辨率档计价',
+  importVideoTierPricingHint_tip: '该行按只产视频模型导入，在这家上游按分辨率档计价（按秒或按百万 token）；各档价格请在导入后于其映射编辑里配置。百万 token 单价不适用。',
   importTitle: '导入模型',
   importHint: '命中价格建议的行已默认勾选并预填价格，可在列表旁的详情面板中修改；留空的字段按未定价导入（不会补 0）。已添加且探测已有结论的模型不可再勾选；已添加但尚未探测完的模型可手动勾选，导入将补跑探测（仅已定价的行通过后自动启用）。',
   importFilterPlaceholder: '按对外名称或上游 id 筛选',

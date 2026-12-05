@@ -70,9 +70,12 @@
 //     failure toasts only the first rows named plus one capped summary
 //   - video pricing by upstream host: on a base the upstream settles by
 //     resolution tier (Ark, and the per-second vendors) a video-only row's
-//     four token price cells grey out and the price hint names the mapping's
-//     ladder instead; on any other host (or without a base at all) the row
-//     behaves exactly as before, and the image/audio row rules are untouched
+//     four token price cells grey out, the price hint names the mapping's
+//     ladder instead, and the list row's suggestion badge gives way to a
+//     muted line naming the tier billing (a hit badge would vouch for
+//     prefilled prices that do nothing on the row); on any other host (or
+//     without a base at all) the row behaves exactly as before, and the
+//     image/audio row rules are untouched
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
@@ -1315,7 +1318,7 @@ describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
     expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
   })
 
-  it('greys them for a video row when no base url is known at all', async () => {
+  it('keeps the four token prices editable for a video row when no base url is known at all', async () => {
     // A caller without the fact (baseUrl absent) reads as a plain token
     // upstream — exactly the pre-base behavior, nothing inferred.
     await openVideoRow(undefined)
@@ -1362,5 +1365,45 @@ describe('ImportModelsModal video-row pricing on tier-billed upstreams', () => {
     expectTokenPricesDisabled(true)
     expect(body().textContent).toContain(en.models.importDetailPricedHint)
     expect(body().textContent).not.toContain(en.models.importDetailVideoTierHint)
+  })
+
+  // The list row's suggestion badge speaks for the same prices the detail
+  // pane edits: a tier-billed video row must not wear a hit badge for token
+  // prices that do nothing on it — the muted tier line replaces it, shaped
+  // like the image row's.
+  function suggestionBadge(text: string): Element {
+    const badge = rowFor(text).querySelector('.import-row__suggestion')
+    expect(badge, `suggestion badge for ${text} rendered`).toBeTruthy()
+    return badge!
+  }
+
+  it('swaps the suggestion badge for the muted tier line on a tier-billed host', async () => {
+    await openVideoRow('https://ark.cn-beijing.volces.com/api/v3')
+    const badge = suggestionBadge('deepseek-v4')
+    expect(badge.textContent).toContain(en.models.importVideoTierPricingHint)
+    expect(badge.textContent).not.toContain(en.models.importPriceHit)
+    expect(badge.textContent).not.toContain(en.models.importNoPrice)
+    // The hover note explains where the tier prices belong, as the image
+    // row's does.
+    expect(badge.querySelector('.candidate-muted')?.getAttribute('title')).toBe(en.models.importVideoTierPricingHint_tip)
+  })
+
+  it('keeps the original hit badge for a video row on a non-tier host', async () => {
+    await openVideoRow('https://example.com/v1')
+    const badge = suggestionBadge('deepseek-v4')
+    expect(badge.textContent).toContain(en.models.importPriceHit)
+    expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint)
+    expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint_tip)
+  })
+
+  it('keeps the image hint for an image row on a tier-billed host', async () => {
+    seedStandardFixtures()
+    await openDialog(3, { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' })
+    detailSelect('import-detail__out-mods').vm.$emit('update:value', ['image'])
+    await nextTick()
+    const badge = suggestionBadge('deepseek-v4')
+    expect(badge.textContent).toContain(en.models.importImagePricingHint)
+    expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint)
+    expect(badge.textContent).not.toContain(en.models.importVideoTierPricingHint_tip)
   })
 })
