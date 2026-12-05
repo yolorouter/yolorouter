@@ -131,25 +131,31 @@ func TestParseCreateRequestMultipartRefusals(t *testing.T) {
 }
 
 func TestVocabularyPredicates(t *testing.T) {
-	for _, v := range []int{4, 8, 12} {
+	for _, v := range []int{1, 2, 4, 8, 12, 15, 29, 30} {
 		if !ValidSeconds(v) {
 			t.Fatalf("seconds %d must be valid", v)
 		}
 	}
-	for _, v := range []int{0, 5, 16, -4} {
+	for _, v := range []int{0, -1, 31, 100} {
 		if ValidSeconds(v) {
 			t.Fatalf("seconds %d must not be valid", v)
 		}
 	}
-	for _, s := range []string{"720x1280", "1280x720", "1024x1792", "1792x1024"} {
+	for _, s := range []string{"720x1280", "1280x720", "1024x1792", "1792x1024", "1080x1920", "854x480", "1x1", "99999x99999"} {
 		if !ValidSize(s) {
 			t.Fatalf("size %s must be valid", s)
 		}
 	}
-	for _, s := range []string{"", "720p", "1080x1920", "720X1280"} {
+	for _, s := range []string{"", "720p", "720X1280", "1280X720", "0x720", "01280x720", "100000x720", "1280", "1280*720", "x1280x720", "1280x", "1280x720junk"} {
 		if ValidSize(s) {
 			t.Fatalf("size %q must not be valid", s)
 		}
+	}
+	// ParseSize is the one reader behind the predicate: a legal spelling
+	// gives both dimensions back.
+	w, h, ok := ParseSize("1280x720")
+	if !ok || w != 1280 || h != 720 {
+		t.Fatalf("ParseSize(1280x720) = %d,%d,%v; want 1280,720,true", w, h, ok)
 	}
 }
 

@@ -765,8 +765,8 @@ func TestPlaygroundVideoRunValidatesBeforeStream(t *testing.T) {
 	r := newRelayTestRouter(t, db)
 	cases := map[string]string{
 		"blank prompt":                   fmt.Sprintf(`{"key_id":%d,"modality":"video","models":["vid-v"],"request":{"prompt":"   "}}`, key.ID),
-		"size outside the vocabulary":    videoRunBody(key.ID, "vid-v", 4, "512x512"),
-		"seconds outside the vocabulary": fmt.Sprintf(`{"key_id":%d,"modality":"video","models":["vid-v"],"request":{"prompt":"a cat"},"params":{"seconds":5,"size":"1280x720"}}`, key.ID),
+		"size outside the vocabulary":    videoRunBody(key.ID, "vid-v", 4, "1280X720"),
+		"seconds outside the vocabulary": fmt.Sprintf(`{"key_id":%d,"modality":"video","models":["vid-v"],"request":{"prompt":"a cat"},"params":{"seconds":31,"size":"1280x720"}}`, key.ID),
 	}
 	for label, body := range cases {
 		w := postPlaygroundRun(r, "tok-pg-member", body)
@@ -778,6 +778,75 @@ func TestPlaygroundVideoRunValidatesBeforeStream(t *testing.T) {
 		}
 	}
 	if len(*upstream.bodies) != 0 {
+		t.Fatalf("a refused run must not reach the upstream, got %d submits", len(*upstream.bodies))
+	}
+}
+
+// TestPlaygroundVideoVocabulary: the console's video axes speak the same
+// vocabulary the ingress does — whole seconds 1 to 30 (omitted = the
+// dialect's default 4; an explicit zero is a refusal, not the default)
+// and any WIDTHxHEIGHT size — and a value outside it answers the console
+// envelope 400 before any column, and any upstream submit, ever runs.
+func TestPlaygroundVideoVocabulary(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	upstream := newFakeArkVideoUpstream(t, 300*time.Millisecond)
+	replaceArkBaseForTest(t, upstream)
+	seedPlaygroundVideoModel(t, db, "pg-vid-vocab", "vid-vocab", "vid-vocab-real", upstream.server.URL)
+	member := seedConsoleUser(t, db, "pg-member", model.RoleMember, "tok-pg-member")
+	key, _ := seedPlaygroundKey(t, db, member.ID, "sk-yr-pg-video-vocab-0001", nil)
+
+	r := newRelayTestRouter(t, db)
+	secondsOmitted := fmt.Sprintf(`{"key_id":%d,"modality":"video","models":["vid-vocab"],"request":{"prompt":"a calico cat"}}`, key.ID)
+	for _, tc := range []struct{ label, body string }{
+		{"seconds omitted", secondsOmitted},
+		{"seconds 1", videoRunBody(key.ID, "vid-vocab", 1, "1280x720")},
+		{"seconds 30", videoRunBody(key.ID, "vid-vocab", 30, "1280x720")},
+		{"size 1920x1080", videoRunBody(key.ID, "vid-vocab", 4, "1920x1080")},
+	} {
+		w := postPlaygroundRun(r, "tok-pg-member", tc.body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: the run must pass, got %d body %s", tc.label, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("%s: the run must open the stream, got %q", tc.label, w.Header().Get("Content-Type"))
+		}
+		if dones := eventsOfKind(t, w, "done"); len(dones) != 1 {
+			t.Fatalf("%s: expected one done event, got %d: %s", tc.label, len(dones), w.Body.String())
+		}
+	}
+	if len(*upstream.bodies) != 4 {
+		t.Fatalf("the passing runs must have submitted, got %d", len(*upstream.bodies))
+	}
+	// The omitted seconds submitted as the dialect's default 4, in the
+	// native body the upstream received.
+	var first struct {
+		Duration int `json:"duration"`
+	}
+	if err := json.Unmarshal([]byte((*upstream.bodies)[0]), &first); err != nil {
+		t.Fatalf("submit body: %v (%s)", err, (*upstream.bodies)[0])
+	}
+	if first.Duration != 4 {
+		t.Fatalf("the omitted seconds must submit as the default 4, got %d", first.Duration)
+	}
+
+	ask := func(seconds int, size string) string {
+		return fmt.Sprintf(`{"key_id":%d,"modality":"video","models":["vid-vocab"],"request":{"prompt":"a cat"},"params":{"seconds":%d,"size":%q}}`, key.ID, seconds, size)
+	}
+	for _, tc := range []struct{ label, body string }{
+		{"seconds 0", ask(0, "1280x720")},
+		{"seconds -1", ask(-1, "1280x720")},
+		{"seconds 31", ask(31, "1280x720")},
+		{"size 1280X720", videoRunBody(key.ID, "vid-vocab", 4, "1280X720")},
+	} {
+		w := postPlaygroundRun(r, "tok-pg-member", tc.body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: must be refused with 400, got %d body %s", tc.label, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("%s: the refusal must not open the stream", tc.label)
+		}
+	}
+	if len(*upstream.bodies) != 4 {
 		t.Fatalf("a refused run must not reach the upstream, got %d submits", len(*upstream.bodies))
 	}
 }

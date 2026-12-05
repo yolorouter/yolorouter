@@ -39,42 +39,67 @@ func IsArkBase(baseURL string) bool {
 	return strings.HasSuffix(u.Hostname(), ".volces.com")
 }
 
-// MapArkSize maps a dialect size (WIDTHxHEIGHT) onto Ark's two axes.
-// The resolution is lowercase because Ark's vocabulary is; the tier
-// vocabulary the pricing table keys on stays uppercase everywhere
-// (TierForSize is its one spelling).
-func MapArkSize(dialectSize string) (resolution, ratio string, ok bool) {
-	tier, ratio, ok := tierAndRatioForSize(dialectSize)
-	if !ok {
-		return "", "", false
-	}
-	return strings.ToLower(tier), ratio, true
+// arkCapabilities is Ark's documented model table, ordered so the more
+// specific prefix wins: the flash spelling precedes the 2.5 family it
+// extends, and the fast/mini spellings precede the 2.0 family. The
+// resolution words are Ark's own lowercase.
+var arkCapabilities = []capabilityEntry{
+	{
+		prefixes: []string{"doubao-seedance-2-5-flash-"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480p", Tier720P: "720p"},
+			MinSeconds:      4, MaxSeconds: 30,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"doubao-seedance-2-5-"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480p", Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"},
+			MinSeconds:      4, MaxSeconds: 30,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"doubao-seedance-2-0-fast-", "doubao-seedance-2-0-mini-"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480p", Tier720P: "720p"},
+			MinSeconds:      4, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"doubao-seedance-2-0-"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480p", Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"},
+			MinSeconds:      4, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
 }
 
-// TierForSize is the pricing tier a dialect size prices at — the one
-// spelling of the resolution axis the whole video surface shares: the
-// candidate tables key on it and both vendor maps answer it, so a size
-// cannot price at one tier and submit at another.
-func TierForSize(dialectSize string) (string, bool) {
-	tier, _, ok := tierAndRatioForSize(dialectSize)
-	return tier, ok
+// ArkModelCapability answers the documented generation range of an Ark
+// model name; ok=false for a name no row lists. Ark's model field also
+// accepts inference endpoint ids, so an unlisted name is ordinary there:
+// it passes through unjudged for the upstream to answer.
+func ArkModelCapability(providerModel string) (ModelCapability, bool) {
+	return matchCapability(arkCapabilities, providerModel)
 }
 
-// tierAndRatioForSize is the shared nearest-neighbor table both vendor
-// maps answer from — pixel coordinates onto coarse tiers, written once
-// so the two dialects cannot drift apart.
-func tierAndRatioForSize(dialectSize string) (tier, ratio string, ok bool) {
-	switch dialectSize {
-	case "720x1280":
-		return "720P", "9:16", true
-	case "1280x720":
-		return "720P", "16:9", true
-	case "1024x1792":
-		return "1080P", "9:16", true
-	case "1792x1024":
-		return "1080P", "16:9", true
-	}
-	return "", "", false
+// MapArkSize maps a dialect size (WIDTHxHEIGHT) onto Ark's two axes for
+// one provider model. A listed model submits the wire word its row gives
+// the size's tier — a tier the row lacks has no mapping, and the caller
+// skips the candidate; an unlisted model submits the tier at Ark's own
+// lowercase, exactly as it always has. The pricing tier the tables key
+// on stays uppercase everywhere (TierForSize is its one spelling).
+func MapArkSize(providerModel, dialectSize string) (resolution, ratio string, ok bool) {
+	return mapSizeFor(ArkModelCapability, providerModel, dialectSize, func(tier string) (string, bool) {
+		return strings.ToLower(tier), true
+	})
 }
 
 // ArkSubmitRequest is one video submit, already mapped: resolution and

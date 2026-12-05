@@ -50,6 +50,9 @@ func TestKlingModelSupported(t *testing.T) {
 }
 
 func TestMapKlingSizeSharesTheTierTable(t *testing.T) {
+	// The four SDK sizes keep their answers on a listed model, and the
+	// pricing tier stays the uppercase twin of the wire word.
+	const model = "kling-3.0"
 	cases := map[string]struct{ res, ratio string }{
 		"720x1280":  {"720p", "9:16"},
 		"1280x720":  {"720p", "16:9"},
@@ -57,17 +60,29 @@ func TestMapKlingSizeSharesTheTierTable(t *testing.T) {
 		"1792x1024": {"1080p", "16:9"},
 	}
 	for size, want := range cases {
-		res, ratio, ok := MapKlingSize(size)
+		res, ratio, ok := MapKlingSize(model, size)
 		if !ok || res != want.res || ratio != want.ratio {
-			t.Errorf("MapKlingSize(%q) = %q,%q,%v; want %q,%q", size, res, ratio, ok, want.res, want.ratio)
+			t.Errorf("MapKlingSize(%q,%q) = %q,%q,%v; want %q,%q", model, size, res, ratio, ok, want.res, want.ratio)
 		}
 		tier, ok := TierForSize(size)
 		if !ok || tier != strings.ToUpper(want.res) {
 			t.Errorf("TierForSize(%q) = %q,%v; want %q", size, tier, ok, strings.ToUpper(want.res))
 		}
 	}
-	for _, size := range []string{"", "1080x1920"} {
-		if _, _, ok := MapKlingSize(size); ok {
+	// The turbo row has no 4K word; the base row does.
+	if _, _, ok := MapKlingSize("kling-3.0-turbo", "3840x2160"); ok {
+		t.Error("the turbo row has no 4K word; the size must not map")
+	}
+	if res, _, ok := MapKlingSize(model, "3840x2160"); !ok || res != "4k" {
+		t.Errorf("kling-3.0 4K = %q,%v; want 4k,true", res, ok)
+	}
+	// Kling spells no 4:3, so a 3:2 ask folds onto the nearest word its
+	// vocabulary does carry.
+	if _, ratio, ok := MapKlingSize(model, "1500x1000"); !ok || ratio != "16:9" {
+		t.Errorf("kling 3:2 ratio = %q,%v; want 16:9,true", ratio, ok)
+	}
+	for _, size := range []string{"", "1280X720"} {
+		if _, _, ok := MapKlingSize(model, size); ok {
 			t.Errorf("MapKlingSize(%q) must not map", size)
 		}
 	}

@@ -1229,25 +1229,22 @@ func TestMiniMaxReferenceDataURIIsNormalizedNotStripped(t *testing.T) {
 	}
 }
 
-// The large door sizes ride at 2K on H3 but H3-Max has no 2K — they stay at
-// its 768P top.
+// MiniMax-H3-Max documents no word for the large tier, so the large size
+// has nothing to map to: the candidate is skipped on the way to the wire
+// — no submit reaches the upstream, nothing is billed — and the
+// exhausted-chain answer of the day stands until the local-refusal
+// answer takes over.
 func TestMiniMaxH3MaxMapsLargeSizeToItsTop(t *testing.T) {
 	rig := newVideoMiniMaxRig(t, "MiniMax-H3-Max")
 	_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1792x1024"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("submit %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want the exhausted-chain 502; body = %s", w.Code, w.Body.String())
 	}
-	var sent struct {
-		Model      string `json:"model"`
-		Resolution string `json:"resolution"`
-		Duration   int    `json:"duration"`
-		Ratio      string `json:"ratio"`
+	if rig.upstream.submitHits != 0 {
+		t.Fatalf("an unmapped size must skip the candidate before any submit, hits=%d", rig.upstream.submitHits)
 	}
-	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
-		t.Fatalf("body: %v (%s)", err, rig.upstream.lastSubmitBody)
-	}
-	if sent.Resolution != "768P" || sent.Ratio != "16:9" || sent.Duration != 8 {
-		t.Fatalf("h3-max knobs wrong: %s", rig.upstream.lastSubmitBody)
+	if spent := rig.keySpent(t); spent != 0 {
+		t.Fatalf("a skipped submit must bill nothing, spent=%d", spent)
 	}
 }
 

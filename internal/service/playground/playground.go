@@ -567,8 +567,8 @@ const videosCreatePath = "/v1/videos"
 // the prompt to render, and the two request axes the video dialect itself
 // declares — clip seconds and size. Those are the only parameters the
 // console exposes for the modality, and the only ones the body builder
-// can emit; the vocabulary (seconds 4/8/12, the four sizes) is the
-// dialect's own, enforced before the stream starts.
+// can emit; the vocabulary (whole seconds 1 to 30, any WIDTHxHEIGHT
+// size) is the dialect's own, enforced before the stream starts.
 type VideoRun struct {
 	Model  string
 	Prompt string

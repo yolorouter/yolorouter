@@ -10,6 +10,8 @@ package videos
 
 import (
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -19,15 +21,18 @@ const CreatePath = "/v1/videos"
 
 // The seconds vocabulary the API defines. DefaultSeconds is what an
 // omitted field means; the door, not the parser, judges values — a parse
-// that silently rewrote a caller's "5" into a legal value would hide the
+// that silently rewrote a caller's ask into a legal value would hide the
 // one fact the caller needs to learn.
 const (
 	DefaultSeconds = 4
 )
 
-// ValidSeconds reports whether v is a duration the API defines.
+// ValidSeconds reports whether v is a duration the API defines: any whole
+// second from one clip to thirty. Which of those a given model can
+// actually generate is a per-model judgment the capability tables answer,
+// not this one.
 func ValidSeconds(v int) bool {
-	return v == 4 || v == 8 || v == 12
+	return v >= 1 && v <= 30
 }
 
 // The size vocabulary the API defines, as WIDTHxHEIGHT strings. DefaultSize
@@ -37,15 +42,31 @@ const (
 	DefaultSize = "720x1280"
 )
 
+// sizePattern is the one size spelling the API accepts: two decimal
+// integers of up to five digits each, no leading zeros, joined by a
+// lowercase x.
+var sizePattern = regexp.MustCompile(`^([1-9][0-9]{0,4})x([1-9][0-9]{0,4})$`)
+
+// ParseSize reads a WIDTHxHEIGHT spelling into its dimensions. Anything
+// else — a capital X, a zero dimension, a leading zero, a missing half —
+// is not a size this API defines, and no repair is guessed at.
+func ParseSize(s string) (width, height int, ok bool) {
+	m := sizePattern.FindStringSubmatch(s)
+	if m == nil {
+		return 0, 0, false
+	}
+	// Both halves matched the digit-only pattern, so Atoi cannot fail.
+	width, _ = strconv.Atoi(m[1])
+	height, _ = strconv.Atoi(m[2])
+	return width, height, true
+}
+
 // ValidSize reports whether s is a size the API defines. The empty string
 // is not — an unset size is represented by the field being empty, not by
 // this predicate bending to accept it.
 func ValidSize(s string) bool {
-	switch s {
-	case "720x1280", "1280x720", "1024x1792", "1792x1024":
-		return true
-	}
-	return false
+	_, _, ok := ParseSize(s)
+	return ok
 }
 
 // File is one uploaded file of a create call: the reference image a

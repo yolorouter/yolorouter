@@ -67,17 +67,48 @@ func KlingModelSupported(providerModel string) bool {
 	return false
 }
 
+// klingCapabilities is Kling's documented model table; the turbo
+// spelling must precede the base one it extends. Kling spells only the
+// 16:9 and 1:1 aspects, and its endpoints run three to fifteen seconds
+// by the whole second. Resolution words are Kling's own lowercase.
+var klingCapabilities = []capabilityEntry{
+	{
+		prefixes: []string{"kling-3.0-turbo"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720p", Tier1080P: "1080p"},
+			MinSeconds:      3, MaxSeconds: 15,
+			Aspects:    aspectSetKling,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"kling-3.0"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"},
+			MinSeconds:      3, MaxSeconds: 15,
+			Aspects:    aspectSetKling,
+			References: ReferenceOptional,
+		},
+	},
+}
+
+// KlingModelCapability answers the documented generation range of a
+// Kling model name; ok=false for a name no row lists, which the gateway
+// does not judge.
+func KlingModelCapability(providerModel string) (ModelCapability, bool) {
+	return matchCapability(klingCapabilities, providerModel)
+}
+
 // MapKlingSize maps a dialect size (WIDTHxHEIGHT) onto Kling's two axes
-// from the shared nearest-neighbor table, so a size cannot submit at one
-// tier and price at another. The resolution is lowercase because Kling's
-// vocabulary is; the pricing tier keeps its one uppercase spelling
-// (TierForSize).
-func MapKlingSize(dialectSize string) (resolution, ratio string, ok bool) {
-	tier, ratio, ok := tierAndRatioForSize(dialectSize)
-	if !ok {
-		return "", "", false
-	}
-	return strings.ToLower(tier), ratio, true
+// for one provider model. A listed model submits the wire word its row
+// gives the size's tier — a tier the row lacks has no mapping, and the
+// caller skips the candidate; an unlisted name submits the tier at
+// Kling's own lowercase, exactly as it always has. The pricing tier
+// keeps its one uppercase spelling (TierForSize).
+func MapKlingSize(providerModel, dialectSize string) (resolution, ratio string, ok bool) {
+	return mapSizeFor(KlingModelCapability, providerModel, dialectSize, func(tier string) (string, bool) {
+		return strings.ToLower(tier), true
+	})
 }
 
 // KlingSubmitRequest is one video submit, already mapped: resolution and

@@ -64,12 +64,13 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 		return nil, rejectMissingField("prompt", "empty_prompt")
 	}
 	// The dialect's vocabulary is judged here rather than parsed away: a
-	// caller who asks for a 5-second clip must learn the dialect has no
-	// such knob, not receive a silently different clip.
+	// caller who asks for 40 seconds or a size that parses as nothing
+	// must learn the vocabulary's edges, not receive a silently
+	// different clip.
 	if req.Seconds != 0 && !videos.ValidSeconds(req.Seconds) {
 		return nil, &Rejection{
 			Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
-			Message:    "seconds must be one of 4, 8, or 12",
+			Message:    "seconds must be an integer from 1 to 30",
 			FailReason: "invalid_seconds",
 			Fault:      fact.FaultClient,
 		}
@@ -77,7 +78,7 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	if req.Size != "" && !videos.ValidSize(req.Size) {
 		return nil, &Rejection{
 			Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
-			Message:    "size must be one of 720x1280, 1280x720, 1024x1792, 1792x1024",
+			Message:    "size must be WIDTHxHEIGHT, for example 1280x720",
 			FailReason: "invalid_size",
 			Fault:      fact.FaultClient,
 		}
@@ -286,11 +287,12 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 	call.ContentType = "application/json"
 	switch {
 	case isArkBase(cand.BaseURL):
-		resolution, ratio, ok := videos.MapArkSize(p.effectiveSize())
+		resolution, ratio, ok := videos.MapArkSize(cand.ProviderModelName, p.effectiveSize())
 		if !ok {
-			// The door validated the vocabulary; this is unreachable
-			// defense against the shared table drifting.
-			p.submitErr = fmt.Errorf("size %q has no ark mapping", p.effectiveSize())
+			// A size this model cannot submit: a tier its capability row
+			// lacks, or a spelling that parses as no size at all. The
+			// candidate is skipped and the chain walks on.
+			p.submitErr = fmt.Errorf("size %q has no ark mapping for model %q", p.effectiveSize(), cand.ProviderModelName)
 			return nil, p.submitErr
 		}
 		submit := videos.ArkSubmitRequest{
@@ -306,11 +308,12 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		body = encoded
 		call.Path = videos.ArkSubmitPath
 	case isKlingBase(cand.BaseURL):
-		resolution, ratio, ok := videos.MapKlingSize(p.effectiveSize())
+		resolution, ratio, ok := videos.MapKlingSize(cand.ProviderModelName, p.effectiveSize())
 		if !ok {
-			// The door validated the vocabulary; this is unreachable
-			// defense against the shared table drifting.
-			p.submitErr = fmt.Errorf("size %q has no kling mapping", p.effectiveSize())
+			// A size this model cannot submit: a tier its capability row
+			// lacks, or a spelling that parses as no size at all. The
+			// candidate is skipped and the chain walks on.
+			p.submitErr = fmt.Errorf("size %q has no kling mapping for model %q", p.effectiveSize(), cand.ProviderModelName)
 			return nil, p.submitErr
 		}
 		submit := videos.KlingSubmitRequest{
@@ -338,12 +341,13 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		call.Path = videos.KlingSubmitPath(cand.ProviderModelName, videos.KlingReferenced(p.req.InputReference))
 	case isMiniMaxBase(cand.BaseURL):
 		// The model rides in the body, so the size map needs it too: the
-		// two models agree on 768P but only H3 has the 2K top the large
-		// door sizes ride at.
+		// vendor's resolution words are its own spellings, and a tier the
+		// model's row lacks — H3-Max's large tier — maps to nothing.
 		resolution, ratio, ok := videos.MapMiniMaxSize(cand.ProviderModelName, p.effectiveSize())
 		if !ok {
-			// The door validated the vocabulary and Supports validated the
-			// model; this is unreachable defense against the tables drifting.
+			// A size this model cannot submit: a tier its capability row
+			// lacks, or a spelling that parses as no size at all. The
+			// candidate is skipped and the chain walks on.
 			p.submitErr = fmt.Errorf("size %q has no minimax mapping for model %q", p.effectiveSize(), cand.ProviderModelName)
 			return nil, p.submitErr
 		}
@@ -362,9 +366,12 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		body = encoded
 		call.Path = videos.MiniMaxSubmitPath
 	default:
-		resolution, ratio, ok := videos.MapDashScopeSize(p.effectiveSize())
+		resolution, ratio, ok := videos.MapDashScopeSize(cand.ProviderModelName, p.effectiveSize())
 		if !ok {
-			p.submitErr = fmt.Errorf("size %q has no dashscope mapping", p.effectiveSize())
+			// A size this model cannot submit: a tier its capability row
+			// lacks, or a spelling that parses as no size at all. The
+			// candidate is skipped and the chain walks on.
+			p.submitErr = fmt.Errorf("size %q has no dashscope mapping for model %q", p.effectiveSize(), cand.ProviderModelName)
 			return nil, p.submitErr
 		}
 		submit := videos.DashScopeSubmitRequest{

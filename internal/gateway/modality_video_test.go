@@ -92,13 +92,13 @@ func TestVideoAdmitDoorRefusals(t *testing.T) {
 			name:        "seconds outside the vocabulary",
 			failReason:  "invalid_seconds",
 			contentType: "application/json",
-			body:        videoJSON(t, map[string]any{"model": "m", "prompt": "p", "seconds": 5}),
+			body:        videoJSON(t, map[string]any{"model": "m", "prompt": "p", "seconds": 31}),
 		},
 		{
 			name:        "size outside the vocabulary",
 			failReason:  "invalid_size",
 			contentType: "application/json",
-			body:        videoJSON(t, map[string]any{"model": "m", "prompt": "p", "size": "1080x1920"}),
+			body:        videoJSON(t, map[string]any{"model": "m", "prompt": "p", "size": "1280X720"}),
 		},
 		{
 			name:        "file_id reference",
@@ -130,10 +130,9 @@ func TestVideoAdmitDoorRefusals(t *testing.T) {
 }
 
 func TestVideoAdmitAcceptsVocabularyEdges(t *testing.T) {
-	// Every legal seconds/size spelling, plus both reference shapes,
-	// must clear the door: the door judges the vocabulary, it does not
-	// narrow it.
-	for _, seconds := range []int{4, 8, 12} {
+	// The vocabulary's edges clear the door along with the long-standing
+	// spellings: the door judges the vocabulary, it does not narrow it.
+	for _, seconds := range []int{1, 4, 12, 30} {
 		_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
 			"model": "m", "prompt": "p", "seconds": seconds,
 		}))
@@ -141,7 +140,7 @@ func TestVideoAdmitAcceptsVocabularyEdges(t *testing.T) {
 			t.Fatalf("seconds %d refused: %+v", seconds, rej)
 		}
 	}
-	for _, size := range []string{"720x1280", "1280x720", "1024x1792", "1792x1024"} {
+	for _, size := range []string{"720x1280", "1280x720", "1024x1792", "1792x1024", "854x480", "3840x2160", "1080x1920"} {
 		_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
 			"model": "m", "prompt": "p", "size": size,
 		}))
@@ -154,6 +153,97 @@ func TestVideoAdmitAcceptsVocabularyEdges(t *testing.T) {
 	}))
 	if rej != nil {
 		t.Fatalf("image_url reference refused: %+v", rej)
+	}
+}
+
+// The seconds axis is one to thirty, whole seconds only: omitted and
+// explicit zero both mean the dialect's default, the edges pass, one step
+// outside either edge is a door refusal with its exact wording, and a
+// fractional ask never gets as far as the vocabulary — the parse refuses
+// it first.
+func TestVideoSecondsVocabulary(t *testing.T) {
+	for _, seconds := range []int{1, 4, 20, 30} {
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+			"model": "m", "prompt": "p", "seconds": seconds,
+		}))
+		if rej != nil {
+			t.Fatalf("seconds %d refused: %+v", seconds, rej)
+		}
+		if got := payload.(*videoPayload).effectiveSeconds(); got != seconds {
+			t.Fatalf("seconds %d rode as %d", seconds, got)
+		}
+	}
+	payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{"model": "m", "prompt": "p"}))
+	if rej != nil {
+		t.Fatalf("omitted seconds refused: %+v", rej)
+	}
+	if got := payload.(*videoPayload).effectiveSeconds(); got != videos.DefaultSeconds {
+		t.Fatalf("omitted seconds must mean the default, got %d", got)
+	}
+	payload, rej = admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model": "m", "prompt": "p", "seconds": 0,
+	}))
+	if rej != nil {
+		t.Fatalf("explicit zero refused: %+v", rej)
+	}
+	if got := payload.(*videoPayload).effectiveSeconds(); got != videos.DefaultSeconds {
+		t.Fatalf("explicit zero must mean the default, got %d", got)
+	}
+	for _, seconds := range []int{-1, 31} {
+		_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+			"model": "m", "prompt": "p", "seconds": seconds,
+		}))
+		if rej == nil || rej.Status != http.StatusBadRequest || rej.ErrorType != errTypeInvalidRequest {
+			t.Fatalf("seconds %d: got %+v, want a 400 invalid_request_error", seconds, rej)
+		}
+		if rej.FailReason != "invalid_seconds" || rej.Message != "seconds must be an integer from 1 to 30" {
+			t.Fatalf("seconds %d: fail reason %q message %q", seconds, rej.FailReason, rej.Message)
+		}
+	}
+	_, rej = admitVideo(t, "application/json", []byte(`{"model":"m","prompt":"p","seconds":4.5}`))
+	if rej == nil || rej.Status != http.StatusBadRequest || !strings.HasPrefix(rej.FailReason, "parse:") {
+		t.Fatalf("a fractional seconds must be a parse refusal, got %+v", rej)
+	}
+}
+
+// The size axis is any WIDTHxHEIGHT of two integers up to five digits
+// each, lowercase x, no leading zeros: omitted and empty mean the
+// dialect's default, legal spellings ride verbatim, and everything else
+// is a door refusal with its exact wording.
+func TestVideoSizeVocabulary(t *testing.T) {
+	for _, size := range []string{"1280x720", "1920x1080", "1x1", "99999x99999"} {
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+			"model": "m", "prompt": "p", "size": size,
+		}))
+		if rej != nil {
+			t.Fatalf("size %s refused: %+v", size, rej)
+		}
+		if got := payload.(*videoPayload).effectiveSize(); got != size {
+			t.Fatalf("size %s rode as %q", size, got)
+		}
+	}
+	for _, ask := range []string{
+		`{"model":"m","prompt":"p"}`,
+		`{"model":"m","prompt":"p","size":""}`,
+	} {
+		payload, rej := admitVideo(t, "application/json", []byte(ask))
+		if rej != nil {
+			t.Fatalf("size-less ask refused (%s): %+v", ask, rej)
+		}
+		if got := payload.(*videoPayload).effectiveSize(); got != videos.DefaultSize {
+			t.Fatalf("an unset size must mean the default, got %q (%s)", got, ask)
+		}
+	}
+	for _, size := range []string{"1280X720", "0x720", "01280x720", "100000x720", "1280", "1280*720", "x1280x720", "1280x720junk"} {
+		_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+			"model": "m", "prompt": "p", "size": size,
+		}))
+		if rej == nil || rej.Status != http.StatusBadRequest || rej.ErrorType != errTypeInvalidRequest {
+			t.Fatalf("size %q: got %+v, want a 400 invalid_request_error", size, rej)
+		}
+		if rej.FailReason != "invalid_size" || rej.Message != "size must be WIDTHxHEIGHT, for example 1280x720" {
+			t.Fatalf("size %q: fail reason %q message %q", size, rej.FailReason, rej.Message)
+		}
 	}
 }
 

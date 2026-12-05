@@ -78,14 +78,62 @@ func dashScopeTakesDuration(providerModel string) bool {
 	return !strings.HasPrefix(strings.ToLower(providerModel), "wan2.2")
 }
 
+// dashScopeCapabilities is the wan table. The wan3.0 prefix covers the
+// prime spelling by construction; the text-to-video model spells no 21:9
+// and takes no reference image (its request shape has no slot for one),
+// while the image-to-video model is the reverse — no aspect knob at all,
+// and a first frame is what it exists to render from. Resolution words
+// are DashScope's own uppercase.
+var dashScopeCapabilities = []capabilityEntry{
+	{
+		prefixes: []string{"wan3.0-video"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "720P", Tier1080P: "1080P"},
+			MinSeconds:      2, MaxSeconds: 30,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"wan2.7-t2v"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720P", Tier1080P: "1080P"},
+			MinSeconds:      2, MaxSeconds: 15,
+			Aspects:    aspectSetWanText,
+			References: ReferenceForbidden,
+		},
+	},
+	{
+		prefixes: []string{"wan2.7-i2v"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720P", Tier1080P: "1080P"},
+			MinSeconds:      2, MaxSeconds: 15,
+			Aspects:    nil,
+			References: ReferenceRequired,
+		},
+	},
+}
+
+// DashScopeModelCapability answers the documented generation range of a
+// wan model name; ok=false for a family the table does not list (the
+// wan2.1–2.6 spellings and the wanx family), which the gateway does not
+// judge.
+func DashScopeModelCapability(providerModel string) (ModelCapability, bool) {
+	return matchCapability(dashScopeCapabilities, providerModel)
+}
+
 // MapDashScopeSize maps a dialect size (WIDTHxHEIGHT) onto the two axes
-// DashScope wants — resolution tier and aspect ratio — from the shared
-// nearest-neighbor table both vendor maps answer from, so a size cannot
-// submit at one tier and price at another. The resolution half is
-// uppercase because DashScope's vocabulary is; the pricing tier shares
-// the same spelling (TierForSize).
-func MapDashScopeSize(dialectSize string) (resolution, ratio string, ok bool) {
-	return tierAndRatioForSize(dialectSize)
+// DashScope wants — resolution tier and aspect ratio — for one provider
+// model. A listed model submits the wire word its row gives the size's
+// tier and folds the aspect inside its own vocabulary (the image-to-video
+// model takes no aspect knob, so its mapping answers none); a family the
+// table does not list submits the tier at DashScope's uppercase and folds
+// the aspect against the full set, as always. The pricing tier shares the
+// listed spelling (TierForSize is its one spelling).
+func MapDashScopeSize(providerModel, dialectSize string) (resolution, ratio string, ok bool) {
+	return mapSizeFor(DashScopeModelCapability, providerModel, dialectSize, func(tier string) (string, bool) {
+		return tier, true
+	})
 }
 
 // DashScopeSubmitRequest is one video submit, already mapped: the

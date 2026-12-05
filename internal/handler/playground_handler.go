@@ -22,6 +22,7 @@ import (
 
 	"github.com/yolorouter/yolorouter/internal/middleware"
 	"github.com/yolorouter/yolorouter/internal/model"
+	"github.com/yolorouter/yolorouter/internal/protocols/videos"
 	"github.com/yolorouter/yolorouter/internal/service/modeladmin"
 	"github.com/yolorouter/yolorouter/internal/service/playground"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
@@ -162,9 +163,10 @@ type playgroundRunParams struct {
 	// Size and N are the image modality's axes — the two request fields
 	// the images dialect itself declares. Size is a short axis string
 	// ("1024x1024"); N is the image count. The VIDEO modality reuses the
-	// same size KEY with its own four-value vocabulary, judged in the
-	// video case below rather than by a second binding tag (one field,
-	// one tag — the two modalities' vocabularies cannot both live here).
+	// same size KEY with the videos dialect's WIDTHxHEIGHT spelling,
+	// judged in the video case below rather than by a second binding tag
+	// (one field, one tag — the two modalities' vocabularies cannot both
+	// live here).
 	Size *string `json:"size" binding:"omitempty,max=32"`
 	N    *int    `json:"n" binding:"omitempty,gte=1,lte=10"`
 	// Format is the audio modality's shared axis — the speech dialect's
@@ -174,18 +176,11 @@ type playgroundRunParams struct {
 	// leaves each column's dialect default in force.
 	Format *string `json:"format" binding:"omitempty,oneof=mp3 opus aac flac wav pcm"`
 	// Seconds is the video modality's other axis — the clip duration, in
-	// the videos dialect's own vocabulary (4, 8, or 12). Empty leaves the
-	// dialect's own default in force upstream, not here.
-	Seconds *int `json:"seconds" binding:"omitempty,oneof=4 8 12"`
+	// whole seconds from 1 to 30. Empty leaves the dialect's own default
+	// in force upstream, not here; an explicit zero is not empty (the
+	// pointer is set), so it is refused like any other out-of-range ask.
+	Seconds *int `json:"seconds" binding:"omitempty,gte=1,lte=30"`
 }
-
-// playgroundVideoSizes is the video modality's size vocabulary — the four
-// WIDTHxHEIGHT spellings the videos dialect itself defines. The shared
-// size field's binding stays lenient for the image modality's free-form
-// axis strings, so the video case enforces its own family before the
-// stream starts, exactly where the other modalities' pre-stream
-// validation lives.
-var playgroundVideoSizes = []string{"720x1280", "1280x720", "1024x1792", "1792x1024"}
 
 // playgroundRunRequest is the run contract: whose key to spend, which
 // modality's shape the request body has, which models to compare (1–4
@@ -625,8 +620,8 @@ func PostPlaygroundRun(svc *playground.Service) gin.HandlerFunc {
 				response.ParamError(c, "a video run requires a prompt")
 				return
 			}
-			if size := derefString(req.Params.Size); size != "" && !slices.Contains(playgroundVideoSizes, size) {
-				response.ParamError(c, "a video run's size must be one of 720x1280, 1280x720, 1024x1792, 1792x1024")
+			if size := derefString(req.Params.Size); size != "" && !videos.ValidSize(size) {
+				response.ParamError(c, "size must be WIDTHxHEIGHT, for example 1280x720")
 				return
 			}
 			videoRun := playground.VideoRun{

@@ -7,10 +7,10 @@ package videos
 // envelopes the kling and dashscope halves read, so this dialect has no
 // business-refusal arm on the submit parse: a non-200 answer is parsed
 // for its error face where the caller can surface the vendor's own
-// message. Duration is an integer 4..15 per model; the door's 4/8/12
-// passes through verbatim except on MiniMax-H3-Max, whose floor is 5 —
-// the duration gate refuses a 4-second ask rather than silently
-// rewriting it into a clip the caller never chose. The poll side states
+// message. Duration is an integer within the model's own range (H3 runs
+// 4..15, H3-Max 5..15), and the duration gate refuses an ask outside it
+// rather than silently rewriting it into a clip the caller never chose.
+// The poll side states
 // the billable seconds in usage.output_seconds; the task object's own
 // echo of the requested duration answers only when that field arrives
 // empty — the same stance the ark and kling queriers take, read from
@@ -73,40 +73,64 @@ func MiniMaxModelSupported(providerModel string) bool {
 	return false
 }
 
-// MapMiniMaxSize maps a dialect size (WIDTHxHEIGHT) onto MiniMax's two
-// axes, and the answer depends on the model: both models' base tier is
-// 768P, but only MiniMax-H3 has a 2K top, so the large door sizes ride
-// at 2K there and stay at 768P on H3-Max. The ratio comes from the
-// shared nearest-neighbor table — same door sizes, same aspect answers
-// as every other dialect. The pricing tier is deliberately NOT this
-// table's vocabulary: candidates price at the door-size tiers
-// (TierForSize), and the vendor's resolution word lives only on the
-// wire.
-func MapMiniMaxSize(model, dialectSize string) (resolution, ratio string, ok bool) {
-	tier, ratio, ok := tierAndRatioForSize(dialectSize)
-	if !ok {
-		return "", "", false
-	}
-	switch model {
-	case MiniMaxH3Model:
-		if tier == "1080P" {
-			return "2K", ratio, true
-		}
-		return "768P", ratio, true
-	case MiniMaxH3MaxModel:
-		return "768P", ratio, true
-	}
-	return "", "", false
+// miniMaxCapabilities is the MiniMax table; H3-Max must precede H3,
+// whose name is a prefix of it. The vendor's resolution words are its
+// own spellings rather than the shared tiers': the base tier submits as
+// 768P, H3's large tier as 2K, and neither model has a 4K row.
+var miniMaxCapabilities = []capabilityEntry{
+	{
+		prefixes: []string{"minimax-h3-max"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "768P"},
+			MinSeconds:      5, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"minimax-h3"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "768P", Tier1080P: "2K"},
+			MinSeconds:      4, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
 }
 
-// MiniMaxDurationSupported reports whether a seconds ask is one the
-// model can generate: both models top out at 15, and MiniMax-H3-Max
-// floors at 5 — a 4-second clip is legal on MiniMax-H3 and refused on
+// MiniMaxModelCapability answers the documented generation range of a
+// MiniMax model name; ok=false for a name the body enum does not carry.
+func MiniMaxModelCapability(providerModel string) (ModelCapability, bool) {
+	return matchCapability(miniMaxCapabilities, providerModel)
+}
+
+// MapMiniMaxSize maps a dialect size (WIDTHxHEIGHT) onto MiniMax's two
+// axes for one provider model, through the shared mapping with an
+// unlisted arm that maps nothing. The vendor's resolution words are its
+// own spellings rather than the shared tiers', so the mapping reads them
+// from the table or not at all: a tier the model's row lacks — H3-Max
+// has no large tier — stays unmapped, and so does a name the enum does
+// not carry (the whitelist gate refuses that candidate first; the map
+// must not invent a word for it). The pricing tier is deliberately NOT
+// this vocabulary: candidates price at the shared tiers (TierForSize),
+// and the vendor's word lives only on the wire.
+func MapMiniMaxSize(providerModel, dialectSize string) (resolution, ratio string, ok bool) {
+	return mapSizeFor(MiniMaxModelCapability, providerModel, dialectSize, func(string) (string, bool) { return "", false })
+}
+
+// MiniMaxDurationSupported reports whether a seconds ask sits inside the
+// model's documented range: H3 generates four-to-fifteen-second clips,
+// H3-Max five-to-fifteen — a 4-second ask is legal on H3 and refused on
 // H3-Max. The door has already judged the seconds vocabulary; this gate
-// judges the one model-dependent edge in it, and a refusal surfaces the
-// reason rather than rewriting the ask.
-func MiniMaxDurationSupported(model string, seconds int) bool {
-	return model != MiniMaxH3MaxModel || seconds >= 5
+// judges the model-dependent part of it, and a refusal surfaces the
+// reason rather than rewriting the ask. A name the table does not list
+// is not judged — it passes for the upstream to answer.
+func MiniMaxDurationSupported(providerModel string, seconds int) bool {
+	capability, listed := MiniMaxModelCapability(providerModel)
+	if !listed {
+		return true
+	}
+	return capability.SupportsSeconds(seconds)
 }
 
 // MiniMaxSubmitRequest is one video submit, already mapped: resolution

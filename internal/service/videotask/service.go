@@ -140,7 +140,7 @@ func unitMicros(cand *rows.ModelCandidate, size string) (int64, bool) {
 	if rows.NormalizeBillingMode(cand.BillingMode) != rows.BillingModeVideo {
 		return 0, false
 	}
-	resolution, _, ok := videos.MapDashScopeSize(size)
+	resolution, ok := videos.TierForSize(size)
 	if !ok {
 		return 0, false
 	}

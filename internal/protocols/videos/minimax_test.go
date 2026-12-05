@@ -50,15 +50,16 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 	cases := []struct {
 		model, size, res, ratio string
 	}{
+		{MiniMaxH3Model, "854x480", "480P", "16:9"},
 		{MiniMaxH3Model, "720x1280", "768P", "9:16"},
 		{MiniMaxH3Model, "1280x720", "768P", "16:9"},
+		// The vendor's large tier is its own word, not the shared spelling.
 		{MiniMaxH3Model, "1024x1792", "2K", "9:16"},
 		{MiniMaxH3Model, "1792x1024", "2K", "16:9"},
-		// H3-Max has no 2K: the large door sizes stay at its top.
+		// H3-Max tops at 768P: its row carries no word for a larger tier.
+		{MiniMaxH3MaxModel, "854x480", "480P", "16:9"},
 		{MiniMaxH3MaxModel, "720x1280", "768P", "9:16"},
 		{MiniMaxH3MaxModel, "1280x720", "768P", "16:9"},
-		{MiniMaxH3MaxModel, "1024x1792", "768P", "9:16"},
-		{MiniMaxH3MaxModel, "1792x1024", "768P", "16:9"},
 	}
 	for _, tc := range cases {
 		res, ratio, ok := MapMiniMaxSize(tc.model, tc.size)
@@ -66,32 +67,58 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 			t.Errorf("MapMiniMaxSize(%q,%q) = %q,%q,%v; want %q,%q", tc.model, tc.size, res, ratio, ok, tc.res, tc.ratio)
 		}
 	}
-	for _, size := range []string{"", "1080x1920"} {
+	// The rows without a word for a tier map nothing: H3-Max has no large
+	// tier and neither model has a 4K.
+	for _, tc := range []struct{ model, size string }{
+		{MiniMaxH3MaxModel, "1024x1792"},
+		{MiniMaxH3MaxModel, "3840x2160"},
+		{MiniMaxH3Model, "3840x2160"},
+	} {
+		if _, _, ok := MapMiniMaxSize(tc.model, tc.size); ok {
+			t.Errorf("MapMiniMaxSize(%q,%q) must not map", tc.model, tc.size)
+		}
+	}
+	for _, size := range []string{"", "1280X720"} {
 		if _, _, ok := MapMiniMaxSize(MiniMaxH3Model, size); ok {
 			t.Errorf("MapMiniMaxSize(%q) must not map", size)
 		}
 	}
-	// A model outside the whitelist maps nothing — the gate answers
-	// first, and the map must not invent a tier for a name the enum
-	// refuses.
+	// A model outside the enum maps nothing — the gate answers first,
+	// and the map must not invent a word for a name the upstream would
+	// refuse.
 	if _, _, ok := MapMiniMaxSize("MiniMax-Hailuo-2.3", "720x1280"); ok {
-		t.Error("MapMiniMaxSize must not map for a model outside the whitelist")
+		t.Error("MapMiniMaxSize must not map for a model outside the enum")
 	}
 }
 
 func TestMiniMaxDurationSupported(t *testing.T) {
-	for _, seconds := range []int{4, 8, 12} {
+	// H3 generates 4..15; H3-Max 5..15 — the edges and one step past
+	// them are the whole judgment.
+	for _, seconds := range []int{4, 8, 12, 15} {
 		if !MiniMaxDurationSupported(MiniMaxH3Model, seconds) {
 			t.Errorf("H3 must accept %d seconds", seconds)
+		}
+	}
+	for _, seconds := range []int{3, 16} {
+		if MiniMaxDurationSupported(MiniMaxH3Model, seconds) {
+			t.Errorf("H3 must refuse %d seconds", seconds)
 		}
 	}
 	if MiniMaxDurationSupported(MiniMaxH3MaxModel, 4) {
 		t.Error("H3-Max must refuse 4 seconds — its documented floor is 5")
 	}
-	for _, seconds := range []int{5, 8, 12} {
+	for _, seconds := range []int{5, 8, 12, 15} {
 		if !MiniMaxDurationSupported(MiniMaxH3MaxModel, seconds) {
 			t.Errorf("H3-Max must accept %d seconds", seconds)
 		}
+	}
+	if MiniMaxDurationSupported(MiniMaxH3MaxModel, 16) {
+		t.Error("H3-Max must refuse 16 seconds")
+	}
+	// A name the table does not list is not judged: it passes for the
+	// upstream to answer.
+	if !MiniMaxDurationSupported("MiniMax-Hailuo-2.3", 4) {
+		t.Error("an unlisted name must pass unjudged")
 	}
 }
 

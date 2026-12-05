@@ -65,20 +65,36 @@ func TestEncodeDashScopeSubmitWan22DropsDuration(t *testing.T) {
 }
 
 func TestMapDashScopeSize(t *testing.T) {
-	cases := map[string]struct{ res, ratio string }{
-		"720x1280":  {"720P", "9:16"},
-		"1280x720":  {"720P", "16:9"},
-		"1024x1792": {"1080P", "9:16"},
-		"1792x1024": {"1080P", "16:9"},
+	cases := []struct{ model, size, res, ratio string }{
+		{"wan3.0-video", "720x1280", "720P", "9:16"},
+		// the prime spelling rides the same row by prefix
+		{"wan3.0-video-prime", "1280x720", "720P", "16:9"},
+		{"wan2.7-t2v", "1024x1792", "1080P", "9:16"},
+		{"wan2.7-t2v-2025-08-15", "1792x1024", "1080P", "16:9"},
+		// the image-to-video model has no aspect knob: no ratio answers
+		{"wan2.7-i2v", "1280x720", "720P", ""},
+		// a family the table does not list maps direct, aspect and all
+		{"wan2.6-t2v", "1792x1024", "1080P", "16:9"},
 	}
-	for size, want := range cases {
-		res, ratio, ok := MapDashScopeSize(size)
-		if !ok || res != want.res || ratio != want.ratio {
-			t.Errorf("MapDashScopeSize(%q) = %q,%q,%v; want %q,%q", size, res, ratio, ok, want.res, want.ratio)
+	for _, tc := range cases {
+		res, ratio, ok := MapDashScopeSize(tc.model, tc.size)
+		if !ok || res != tc.res || ratio != tc.ratio {
+			t.Errorf("MapDashScopeSize(%q,%q) = %q,%q,%v; want %q,%q", tc.model, tc.size, res, ratio, ok, tc.res, tc.ratio)
 		}
 	}
-	for _, size := range []string{"", "1080x1920", "720p"} {
-		if _, _, ok := MapDashScopeSize(size); ok {
+	// Tiers the text model's row lacks stay unmapped: it documents no
+	// 480P and no 4K, and a spelling that parses as no size maps for no
+	// model at all.
+	for _, size := range []string{"854x480", "3840x2160"} {
+		if _, _, ok := MapDashScopeSize("wan2.7-t2v", size); ok {
+			t.Errorf("MapDashScopeSize(wan2.7-t2v,%q) must not map", size)
+		}
+	}
+	if _, _, ok := MapDashScopeSize("wan3.0-video", "854x480"); !ok {
+		t.Error("wan3.0-video documents a 480P row; the size must map")
+	}
+	for _, size := range []string{"", "720p"} {
+		if _, _, ok := MapDashScopeSize("wan3.0-video", size); ok {
 			t.Errorf("MapDashScopeSize(%q) must not map", size)
 		}
 	}

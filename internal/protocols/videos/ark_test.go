@@ -33,6 +33,10 @@ func TestIsArkBase(t *testing.T) {
 }
 
 func TestMapArkSizeSharesTheTierTable(t *testing.T) {
+	// The four SDK sizes keep their answers on a listed model, and the
+	// pricing tier stays the uppercase twin of the wire word — one table,
+	// two casings, never two answers.
+	const model = "doubao-seedance-2-5-251028"
 	cases := map[string]struct{ res, ratio string }{
 		"720x1280":  {"720p", "9:16"},
 		"1280x720":  {"720p", "16:9"},
@@ -40,19 +44,22 @@ func TestMapArkSizeSharesTheTierTable(t *testing.T) {
 		"1792x1024": {"1080p", "16:9"},
 	}
 	for size, want := range cases {
-		res, ratio, ok := MapArkSize(size)
+		res, ratio, ok := MapArkSize(model, size)
 		if !ok || res != want.res || ratio != want.ratio {
-			t.Errorf("MapArkSize(%q) = %q,%q,%v; want %q,%q", size, res, ratio, ok, want.res, want.ratio)
+			t.Errorf("MapArkSize(%q,%q) = %q,%q,%v; want %q,%q", model, size, res, ratio, ok, want.res, want.ratio)
 		}
-		// The pricing tier is the uppercase twin of the API spelling —
-		// one table, two casings, never two answers.
 		tier, ok := TierForSize(size)
 		if !ok || tier != strings.ToUpper(want.res) {
 			t.Errorf("TierForSize(%q) = %q,%v; want %q", size, tier, ok, strings.ToUpper(want.res))
 		}
 	}
-	for _, size := range []string{"", "1080x1920"} {
-		if _, _, ok := MapArkSize(size); ok {
+	// A tier the model's row lacks has no mapping — the flash row tops
+	// out at 720p — and neither has a spelling that parses as no size.
+	if _, _, ok := MapArkSize("doubao-seedance-2-5-flash-251028", "3840x2160"); ok {
+		t.Error("the flash row has no 4K word; the size must not map")
+	}
+	for _, size := range []string{"", "1280X720"} {
+		if _, _, ok := MapArkSize(model, size); ok {
 			t.Errorf("MapArkSize(%q) must not map", size)
 		}
 	}
