@@ -42,6 +42,14 @@ curl https://your-router/v1/images/generations \
   デコードされます。DashScope は**URL のみ**で応答します——
   `response_format: "b64_json"` リクエストは、その理由を試行行に記録したうえで
   それらの候補では拒否されます。
+- **Kling プロバイダー**（ベース URL が `*.klingai.com`）は新設計の画像タスク
+  エンドポイント経由で応答します: `kling-v3` は
+  `/v1/images/generations`、複数参照の Omni ペア（`kling-v3-omni`、
+  `kling-image-o1`）は `/v1/images/omni-image` を使います。ゲートウェイは
+  モデルでルーティングしてタスクを投入し、タスクの完了後に OpenAI 形状で
+  応答します。これらの上流は**URL のみ**で応答します——
+  `response_format: "b64_json"` リクエストと編集リクエストはそれらの候補では
+  拒否され、リスト外のモデルも同様に拒否されます。
 - OpenAI 互換ルートでは、`qwen-image-*`、`wanx-*`、`wan2.*` ファミリのモデルに
   対してサイズ区切りが自動変換されます。
 

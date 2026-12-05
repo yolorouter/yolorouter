@@ -39,6 +39,12 @@ curl https://your-router/v1/images/generations \
   请求被重新编码为该方言的形状（尺寸分隔符 `1024x1024` 变成 `1024*1024`），
   响应被解码回 OpenAI 形状。DashScope 只用图片 **URL** 应答——对这些候选，
   `response_format: "b64_json"` 请求会被拒绝，原因记录在尝试行上。
+- **可灵供应商**（base URL 在 `*.klingai.com` 上）经新版图片任务端点服务：
+  `kling-v3` 走 `/v1/images/generations`，多参考图的 Omni 家族
+  （`kling-v3-omni`、`kling-image-o1`）走 `/v1/images/omni-image`——网关按
+  模型路由、提交任务，任务完成后以 OpenAI 形状应答。这类上游只用图片
+  **URL** 应答：`response_format: "b64_json"` 请求与编辑请求对这些候选
+  被拒绝，名单之外的模型同样被拒。
 - OpenAI 兼容路由上，`qwen-image-*`、`wanx-*`、`wan2.*` 家族的模型会自动
   转换尺寸分隔符。
 

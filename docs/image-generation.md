@@ -43,6 +43,14 @@ you wrote them.
   decoded back into the OpenAI shape. DashScope answers with image **URLs
   only** — a `response_format: "b64_json"` request is refused for those
   candidates with the reason recorded on the attempt.
+- **Kling providers** (base URL on `*.klingai.com`) are served through the
+  new-design image task endpoints: `kling-v3` rides
+  `/v1/images/generations`, while the multi-reference Omni pair
+  (`kling-v3-omni`, `kling-image-o1`) rides `/v1/images/omni-image` — the
+  gateway routes by model, submits the task, and answers in the OpenAI shape
+  once the task finishes. These upstreams answer with image **URLs only**:
+  a `response_format: "b64_json"` request and edit asks are refused for
+  those candidates, as are models outside that list.
 - On OpenAI-compatible routes, models of the `qwen-image-*`, `wanx-*`, and
   `wan2.*` families get the size separator converted automatically.
 
