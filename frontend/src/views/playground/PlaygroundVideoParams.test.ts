@@ -129,7 +129,7 @@ function findCustomSizeInput(): TextInputWrapper {
 }
 
 function sendButton() {
-  const btn = wrapper!.findAll('button').find((b) => b.text() === copy.en.send)
+  const btn = wrapper!.findAll('button').find((b) => b.text() === copy.en.send || b.text() === copy.en.resend)
   expect(btn, 'run button rendered').toBeTruthy()
   return btn!
 }
@@ -170,12 +170,29 @@ function videoDoneBody(): string {
   })}\n\n`
 }
 
-function stubRunFetch(): ReturnType<typeof vi.fn> {
+// The text run's own stream shape: a streamed chunk, then a done frame
+// carrying the usage in characters (a text column's figures) and no
+// media reference — the shape a text column settles from.
+function textDoneBody(): string {
+  return `event: chunk\ndata: ${JSON.stringify({ slot: 0, model: 'text-only-model', delta: 'a calico answer' })}\n\n` +
+    `event: done\ndata: ${JSON.stringify({
+      slot: 0,
+      model: 'text-only-model',
+      status: 200,
+      request_id: 'req-text-0',
+      usage: { input_tokens: 3, output_tokens: 9, characters: 15 },
+      cost_micros: 40,
+      cost_known: true,
+      duration_ms: 120,
+    })}\n\n`
+}
+
+function stubRunFetch(body: string = videoDoneBody()): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(() =>
     Promise.resolve(
       new Response(new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode(videoDoneBody()))
+          controller.enqueue(new TextEncoder().encode(body))
           controller.close()
         },
       }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } }),
@@ -321,6 +338,43 @@ describe('PlaygroundPage video seconds axis', () => {
     expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
     expectIdleRunControls(columnsBefore)
   })
+
+  it('a typed -1 survives the field unclamped and is refused at send with the field still showing -1', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    await typeSeconds('-1')
+    // The lower bound is unclamped like the upper one: a min on the field
+    // would silently rewrite -1 into the range floor and let the run
+    // through — the ask must meet its warning instead.
+    expect(findSecondsInput().props('value'), 'the field must not raise -1 up into the range').toBe(-1)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the field keeps showing the typed -1').toBe('-1')
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the below-range run never opened').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+    expectIdleRunControls(columnsBefore)
+  })
+
+  it('after a finished run, an out-of-range re-run is refused and the finished result stays put', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    await sendOnce(fetchMock)
+    // Settle the first run: the button flips to resend only once the run
+    // has ended with columns on screen.
+    await vi.waitFor(() => expect(sendButton().text()).toBe(copy.en.resend))
+    expect(wrapper!.findAll('article.pg-column').length, 'the first run settled into one column').toBe(1)
+    expect(wrapper!.findAll('[data-testid="pg-video-card"]').length, 'the finished clip is on screen').toBe(1)
+    await typeSeconds('31')
+    expect(findSecondsInput().props('value'), 'the re-run ask is out of range').toBe(31)
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the refused re-run never opened a second request').toHaveBeenCalledTimes(1)
+    expect(wrapper!.find('[data-testid="pg-stop"]').exists(), 'the refused re-run must not enter the running state').toBe(false)
+    expect(sendButton().text(), 'the refused re-run keeps the button on resend').toBe(copy.en.resend)
+    expect(wrapper!.findAll('article.pg-column').length, 'the refusal leaves the finished column set untouched').toBe(1)
+    expect(wrapper!.findAll('[data-testid="pg-video-card"]').length, 'the finished result stays untouched').toBe(1)
+  })
 })
 
 describe('PlaygroundPage video size axis', () => {
@@ -445,10 +499,18 @@ describe('PlaygroundPage video controls: locale, presence, scoping', () => {
     expect(wrapper!.find('[data-testid="pg-video-size-custom"]').exists(), 'the custom input unpacks under Custom').toBe(true)
   })
 
-  it('a stale out-of-range duration only gates video runs, never text runs', async () => {
-    const fetchMock = stubRunFetch()
+  it('a stale out-of-range duration and an ill-spelled custom size only gate video runs, never text runs', async () => {
+    // The text run's own stream shape answers (a text-shaped done, not the
+    // video one), so the column settles as text on screen as well.
+    const fetchMock = stubRunFetch(textDoneBody())
     await driveVideoBench()
     await typeSeconds('31')
+    // An ill-spelled custom size (capital X) joins the stale duration on
+    // the video bench — neither axis may gate the other modality.
+    findSelect('pg-video-size').vm.$emit('update:value', 'custom')
+    await nextTick()
+    findCustomSizeInput().vm.$emit('update:value', '1280X720')
+    await nextTick()
     // Back to the text bench: the tab switch empties the selection, so a
     // text-capable model is picked afresh — the only sendable combination.
     wrapper!.findAllComponents(NTabs)[0].vm.$emit('update:value', 'text')
@@ -457,5 +519,11 @@ describe('PlaygroundPage video controls: locale, presence, scoping', () => {
     await nextTick()
     await sendButton().trigger('click')
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const payload = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as { modality: string }
+    expect(payload.modality, 'the run that went out is a text run').toBe('text')
+    // The text column renders its streamed text, not a video card.
+    await vi.waitFor(() => expect(wrapper!.find('[data-testid="pg-column-output"]').exists()).toBe(true))
+    expect(wrapper!.find('[data-testid="pg-column-output"]').text(), 'the streamed text is on screen').toBe('a calico answer')
+    expect(wrapper!.find('[data-testid="pg-video-card"]').exists(), 'a text column must not render a video card').toBe(false)
   })
 })
