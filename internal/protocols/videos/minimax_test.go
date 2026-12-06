@@ -123,8 +123,8 @@ func TestMiniMaxSecondsRange(t *testing.T) {
 	if accepts(MiniMaxH3MaxModel, 16) {
 		t.Error("H3-Max must refuse 16 seconds")
 	}
-	// A name the table does not list is not judged: the gate lets the ask
-	// pass for the upstream to answer.
+	// A name the table does not list has no range to read: the name gate
+	// refuses it locally before any seconds are judged.
 	if _, listed := MiniMaxModelCapability("MiniMax-Hailuo-2.3"); listed {
 		t.Error("a name outside the enum must not be listed")
 	}

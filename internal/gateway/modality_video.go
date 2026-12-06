@@ -142,10 +142,11 @@ func (p *videoPayload) Routing() RoutingIntent {
 }
 
 // EstimateCost cannot be known at submit time in the token-priced view
-// the kernel asks about — a video bill is seconds × a resolution-tier
-// price, settled when completion is observed. The estimate the budget
-// gate needs is computed from the request's own seconds and the
-// candidate's tier table on the task path, not from this view.
+// the kernel asks about — a video bill is settled when completion is
+// observed, from the observed seconds or the reported token count times
+// the candidate's tier price. The estimate the budget gate needs is
+// computed from the request's own seconds and the candidate's tier table
+// on the task path, not from this view.
 func (p *videoPayload) EstimateCost(PricingView) CostEstimate { return CostEstimate{} }
 
 // failVideoBudgetExceeded is the fail reason both budget refusals of this
