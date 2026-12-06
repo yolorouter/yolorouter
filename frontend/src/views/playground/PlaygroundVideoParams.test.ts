@@ -9,8 +9,8 @@
 // no request, an explained warning in the active locale, the page still
 // idle (no stop button, run button unchanged, column set untouched),
 // and a legal retry afterwards lands exactly one request. Field-typed
-// cases go through the real inner input so a commit-on-blur bug cannot
-// hide behind direct emit helpers.
+// cases go through the real inner input so a blur-time clamp or a
+// rounding step cannot hide behind direct emit helpers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -143,13 +143,15 @@ function expectIdleRunControls(columnsBefore: number) {
   expect(wrapper!.findAll('article.pg-column').length, 'the refusal leaves the column set untouched').toBe(columnsBefore)
 }
 
-// The seconds field's real inner <input>: setValue types into it and the
-// blur that follows is what makes the control commit — with an explicit
-// format and no parse, naive-ui does not commit while typing. Taking the
-// real path matters because it is where a clamp or a rounding step would
-// fire; a direct emit helper bypasses the control entirely.
+// The seconds field's real inner <input>, driven the way a browser does:
+// focus, type, then leave the field. With an explicit format and no
+// parse, naive-ui commits nothing while the text is being typed — the
+// blur is the commit. Taking the real path matters because it is where
+// a clamp or a rounding step would fire; a direct emit helper bypasses
+// the control entirely.
 async function typeSeconds(text: string) {
   const innerInput = findSecondsInput().find('input')
+  await innerInput.trigger('focus')
   await innerInput.setValue(text)
   await innerInput.trigger('blur')
   await nextTick()
@@ -285,12 +287,47 @@ describe('PlaygroundPage video seconds axis', () => {
   it('a typed fractional duration survives the field unrounded and is refused at send', async () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
-    await typeSeconds('4.5')
-    expect(findSecondsInput().props('value'), 'the field must keep 4.5 as typed, not a whole second').toBe(4.5)
+    // Three decimals: a precision of 0, 1 or 2 on the field would each
+    // rewrite this value somewhere else.
+    await typeSeconds('4.567')
+    expect(findSecondsInput().props('value'), 'the field must keep 4.567 as typed, neither rounded nor cut').toBe(4.567)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the box keeps showing 4.567 as typed').toBe('4.567')
     await sendButton().trigger('click')
     await nextTick()
     expect(fetchMock, 'the fractional run never opened').not.toHaveBeenCalled()
     expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+  })
+
+  it("the control's own respelling keeps the number: 04 reads 4 and 1e2 reads 100", async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    // The field respells what was typed its own way — a leading 0 drops,
+    // an exponent is written out. The number meant does not change, and
+    // the send gate judges that number, not the spelling.
+    await typeSeconds('04')
+    expect(findSecondsInput().props('value'), 'a leading 0 is spelling, not another number').toBe(4)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value).toBe('4')
+    await typeSeconds('1e2')
+    expect(findSecondsInput().props('value'), 'an exponent is spelling for the number it names').toBe(100)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value).toBe('100')
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, '100 seconds is out of range whatever spelling produced it').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+  })
+
+  it('what is typed is not committed until the field is left', async () => {
+    await driveVideoBench()
+    const innerInput = findSecondsInput().find('input')
+    await innerInput.setValue('20')
+    // The text is in the box, but the value behind the field is still the
+    // old one: nothing commits while the typing is going on.
+    expect((innerInput.element as HTMLInputElement).value).toBe('20')
+    expect(findSecondsInput().props('value'), 'typing alone commits nothing').toBe(4)
+    await innerInput.trigger('blur')
+    await nextTick()
+    expect(findSecondsInput().props('value'), 'leaving the field commits what was typed').toBe(20)
+    expect((innerInput.element as HTMLInputElement).value, 'the box keeps showing the typed 20').toBe('20')
   })
 
   it('a duration of 31 is refused before the wire with the explained warning, no request', async () => {
@@ -327,9 +364,12 @@ describe('PlaygroundPage video seconds axis', () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
     await typeSeconds('0')
-    // The typed 0 must still read as 0: an empty-looking box means "walk
-    // the dialect default", and a 0 ask is an out-of-range ask — it must
-    // meet its warning, not impersonate a cleared field.
+    // A typed 0 must still read as 0 once the field is left. The
+    // library's blur path first writes an empty string into the box
+    // (String(value || '')), and an empty-looking box means the
+    // dialect's default stays in force — while a 0 ask is an
+    // out-of-range ask that must meet its warning, not impersonate a
+    // cleared field.
     expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the box keeps showing the typed 0 after the blur').toBe('0')
     expect(findSecondsInput().props('value'), 'the component value is the typed 0').toBe(0)
     const columnsBefore = wrapper!.findAll('article.pg-column').length
