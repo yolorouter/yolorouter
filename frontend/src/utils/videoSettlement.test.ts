@@ -9,10 +9,12 @@ import zhRequestLogs from '../locales/zh-CN/requestLogs'
 
 // Reading helpers for the video settlement digest a request-log row
 // carries. The snapshot parser's refusal list (empty string, broken JSON,
-// missing fields, unknown billing mode, non-finite or negative unit price)
-// pins "no snapshot" as the honest rendering of an unusable value; the
-// second formatter pins the millisecond-vs-rounded-second contract the
-// list usage cell and the detail duration field share.
+// a missing billing mode or unit price, an unknown billing mode, a
+// non-finite or negative unit price) pins "no snapshot" as the honest
+// rendering of an unusable value — a missing resolution tier is priced,
+// not refused, because the display never reads it; the second formatter
+// pins the millisecond-vs-rounded-second contract the list usage cell and
+// the detail duration field share.
 //
 // The translator mirrors what the pages inject (the vue-i18n global t):
 // a lookup over the real locale strings with named-arg interpolation, so
@@ -156,9 +158,18 @@ describe('formatVideoSeconds', () => {
     expect(formatVideoSeconds(null, 0)).toBe('0')
   })
 
+  it('reads a zero millisecond observation as unobserved, like null', () => {
+    // Zero milliseconds is "nothing observed" — the same reading the
+    // pages' display conditions apply ((usage_ms ?? 0) > 0) — not a
+    // zero-second delivery, so the whole-second column is the fallback.
+    expect(formatVideoSeconds(0, 5)).toBe('5')
+    expect(formatVideoSeconds(0, 0)).toBe('0')
+  })
+
   it('reads the millisecond column in preference to a stale whole-second value', () => {
-    // The two columns can disagree on rows written across upgrades; the
-    // millisecond observation is the precise one and always wins.
+    // What is pinned here is the precedence itself: whenever a
+    // millisecond observation exists it is the precise reading and wins
+    // over the rounded whole-second column beside it.
     expect(formatVideoSeconds(12000, 5)).toBe('12')
   })
 })

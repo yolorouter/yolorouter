@@ -366,6 +366,17 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogListPage video usage cell (%s)
     expect(document.body.textContent ?? '').not.toContain(secondsLine(locale, '0', perSecondPrice(locale, '1.2')))
   })
 
+  it('reads a zero-millisecond row from the whole-second column', async () => {
+    // usage_ms 0 with a non-zero whole-second column: the zero reading is
+    // "not observed", so the cell renders the rounded seconds — not a
+    // "0 s × price" line.
+    listMock.mockResolvedValue(
+      pageOf(rowFixture({ usage_ms: 0, usage_seconds: 5, video_pricing_snapshot: SNAPSHOT_VIDEO })),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() => expect(document.body.textContent).toContain(secondsLine(locale, '5', perSecondPrice(locale, '1.2'))))
+  })
+
   it('reads a token-billed row only by tokens even when it carries duration numbers', async () => {
     // One row, one unit: the token branch returns before the seconds line
     // can render, so a stray duration on a token-billed row stays hidden.
@@ -383,9 +394,10 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogListPage video usage cell (%s)
     await mountHost(ListHost, locale, '/')
     await vi.waitFor(() => expect(document.body.textContent).toContain(perMillionPrice(locale, '70')))
     const text = document.body.textContent ?? ''
-    // Price-independent skeleton of the seconds line (the {n} slot filled,
-    // the {price} slot empty) — it must not appear in any form.
-    const secondsSkeleton = copy[locale].usageVideoLine.replaceAll('{price}', '').replaceAll('{n}', '5.5')
+    // Price-independent skeleton of the seconds line with an empty {n}
+    // slot — no rendering of the line (whatever fills {n}) may appear for
+    // this token-billed row.
+    const secondsSkeleton = copy[locale].usageVideoLine.replaceAll('{price}', '').replaceAll('{n}', '')
     expect(text, 'a token-billed row shows no seconds line, duration or not').not.toContain(secondsSkeleton)
     expect(text, 'the per-million price still renders').toContain(perMillionPrice(locale, '70'))
   })
@@ -584,6 +596,52 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogDetailPage video usage fields 
     expect(text).toContain(`${copy[locale].fieldVideoSeconds}7`)
     expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}${perSecondPrice(locale, '1.2')}`)
   })
+
+  it('shows the duration and the no-snapshot mark together when duration exists without a snapshot', async () => {
+    // A milliseconds-only row (400 ms) with no readable snapshot: the
+    // duration field renders from the millisecond observation and the
+    // unit-price field shows the em-dash mark beside it.
+    detailMock.mockResolvedValue(detailFixture({ usage_ms: 400, usage_seconds: 0, video_pricing_snapshot: '' }))
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain(`${copy[locale].fieldVideoSeconds}0.4`)
+    expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}—`)
+  })
+
+  it('shows the legacy rounded-seconds duration and the no-snapshot mark together', async () => {
+    // A pre-millisecond legacy row (usage_ms null, 7 whole seconds) with
+    // no readable snapshot — how rows written across the upgrade read:
+    // duration from the rounded column, unit price the em-dash mark.
+    detailMock.mockResolvedValue(detailFixture({ usage_ms: null, usage_seconds: 7, video_pricing_snapshot: '' }))
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain(`${copy[locale].fieldVideoSeconds}7`)
+    expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}—`)
+  })
+
+  it('shows neither video field when nothing was observed and no snapshot exists', async () => {
+    detailMock.mockResolvedValue(detailFixture({ usage_ms: 0, usage_seconds: 0, video_pricing_snapshot: '' }))
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text).not.toContain(copy[locale].fieldVideoSeconds)
+    expect(text).not.toContain(copy[locale].fieldVideoUnitPrice)
+  })
+
+  it('reads a zero-millisecond row from the whole-second column', async () => {
+    detailMock.mockResolvedValue(
+      detailFixture({ usage_ms: 0, usage_seconds: 5, video_pricing_snapshot: SNAPSHOT_VIDEO }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    expect(document.body.textContent ?? '').toContain(`${copy[locale].fieldVideoSeconds}5`)
+  })
 })
 
 // The exact user-facing wording of the video keys, pinned as escaped
@@ -594,12 +652,14 @@ describe('requestLogs video wording literals', () => {
     expect(zhCN.requestLogs.usageVideoSecondsUnitPrice).toBe('{price} \u5143/\u79d2')
     expect(zhCN.requestLogs.usageVideoTokenUnitPrice).toBe('{price} \u5143/\u767e\u4e07 token')
     expect(zhCN.requestLogs.fieldVideoUnitPrice).toBe('\u89c6\u9891\u5355\u4ef7')
+    expect(zhCN.requestLogs.usageVideoLine).toBe('{n} \u79d2 \u00d7 {price}')
   })
 
   it('pins the en copy', () => {
     expect(en.requestLogs.usageVideoSecondsUnitPrice).toBe('{price} CNY/s')
     expect(en.requestLogs.usageVideoTokenUnitPrice).toBe('{price} CNY/M tokens')
     expect(en.requestLogs.fieldVideoUnitPrice).toBe('Video unit price')
+    expect(en.requestLogs.usageVideoLine).toBe('{n} s \u00d7 {price}')
   })
 
   it('keeps the yen sign out of the video usage wording in both locales', () => {
@@ -607,6 +667,9 @@ describe('requestLogs video wording literals', () => {
       expect(messages.usageVideoSecondsUnitPrice).not.toContain('\u00A5')
       expect(messages.usageVideoTokenUnitPrice).not.toContain('\u00A5')
       expect(messages.usageVideoLine).not.toContain('\u00A5')
+      expect(messages.usageVideoSecondsUnitPrice).not.toContain('\uFFE5')
+      expect(messages.usageVideoTokenUnitPrice).not.toContain('\uFFE5')
+      expect(messages.usageVideoLine).not.toContain('\uFFE5')
     }
   })
 })

@@ -59,8 +59,12 @@ export function parseVideoPricingSnapshot(raw: string): VideoPricingSnapshot | n
 // the millisecond observation when present (whole seconds read as an
 // integer — 12000 reads "12"; everything else keeps exactly one decimal,
 // 999 rounding up to "1.0", 5500 reading "5.5"), falling back to the
-// rounded whole-second column for rows that predate the millisecond
-// field. The one-decimal rounding goes through integer tenths
+// rounded whole-second column otherwise. Null counts as "not observed"
+// (rows that predate the millisecond field), and so does zero: a 0 ms
+// reading is an unmeasured write, not a zero-second delivery — the same
+// reading the pages' display conditions apply ((usage_ms ?? 0) > 0) — so
+// both fall back to the whole-second column instead of rendering "0" over
+// observed seconds. The one-decimal rounding goes through integer tenths
 // (Math.round(usageMs / 100)) so an exact half-tenth (x.x5 s) always
 // rounds up: 1550 and 2550 sit on opposite sides of the binary
 // representation boundary, and a float toFixed would read them "1.6" and
@@ -68,7 +72,7 @@ export function parseVideoPricingSnapshot(raw: string): VideoPricingSnapshot | n
 // detail duration field share this one function, so a row never reads
 // "5.5" on one surface and "6" (the rounded value) on the other.
 export function formatVideoSeconds(usageMs: number | null, usageSeconds: number): string {
-  if (usageMs == null) return String(usageSeconds)
+  if (usageMs == null || usageMs === 0) return String(usageSeconds)
   if (usageMs % 1000 === 0) return String(usageMs / 1000)
   const tenths = Math.round(usageMs / 100)
   return `${Math.floor(tenths / 10)}.${tenths % 10}`
