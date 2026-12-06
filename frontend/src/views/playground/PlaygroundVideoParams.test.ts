@@ -273,6 +273,20 @@ describe('PlaygroundPage video seconds axis', () => {
     expect(payload.params.seconds).toBe(20)
   })
 
+  it('a decimal that ends in a zero settles when the field is left', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    // While it is being typed, "20.0" is held back as unfinished (the
+    // control waits for the number to be complete); leaving the field is
+    // what commits it and respells the box — so this case only holds
+    // when the typed cases really leave the field.
+    await typeSeconds('20.0')
+    expect(findSecondsInput().props('value'), 'the settled decimal commits its value').toBe(20)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the box settles on the plain spelling once the field is left').toBe('20')
+    const payload = await sendOnce(fetchMock)
+    expect(payload.params.seconds).toBe(20)
+  })
+
   it('a duration typed while the field still has focus rides the run', async () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
