@@ -143,10 +143,11 @@ function expectIdleRunControls(columnsBefore: number) {
   expect(wrapper!.findAll('article.pg-column').length, 'the refusal leaves the column set untouched').toBe(columnsBefore)
 }
 
-// The seconds field's real inner <input>: setValue types into it so the
-// value travels the control's own commit path — with no precision set,
-// naive-ui commits while typing, and blur is where a clamp or a round
-// would fire. A direct emit helper would bypass all of that.
+// The seconds field's real inner <input>: setValue types into it and the
+// blur that follows is what makes the control commit — with an explicit
+// format and no parse, naive-ui does not commit while typing. Taking the
+// real path matters because it is where a clamp or a rounding step would
+// fire; a direct emit helper bypasses the control entirely.
 async function typeSeconds(text: string) {
   const innerInput = findSecondsInput().find('input')
   await innerInput.setValue(text)
