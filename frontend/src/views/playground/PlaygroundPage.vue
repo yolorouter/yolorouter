@@ -192,13 +192,14 @@
                    into 5 on blur, dressing a fractional ask up as a
                    legal one; a fraction passes through intact and the
                    same send gate refuses it with its own warning. The
-                   explicit :format covers the one hole the library's own
-                   blur path leaves: it writes String(value || '') into
-                   the box, which paints a typed 0 as an empty-looking
-                   field — and empty means "walk the default", not 0.
-                   Formatting on our own keeps the typed 0 visible as 0
-                   instead of leaning on the next re-render to paint it
-                   back. -->
+                   explicit :format moves the commit from each keystroke
+                   to the blur (an Enter press commits too). The
+                   library's blur path writes String(value || '') into
+                   the box, which leaves a typed 0 looking empty until
+                   something repaints — and an empty box reads as "leave
+                   the default", not as 0. A blur that commits repaints
+                   the box itself, so the typed 0 stays a 0 instead of
+                   depending on whichever event repaints next. -->
               <NInputNumber
                 v-model:value="videoSeconds"
                 class="pg-video-seconds"
@@ -518,14 +519,15 @@ const audioFormatOptions = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'].map((f) 
 // typed VALUE is neither clamped nor rounded on its way to the send
 // gate: a 31 or a 4.5 reaches it unchanged and meets its own warning
 // there (a whole-second-only precision would collapse 4.5 into 5 on
-// blur, dressing a fractional ask up as a legal one). The control's own
-// text normalization (a leading 0 drops, 1e2 spells 100) reshapes the
-// displayed spelling only — never the number. Size offers the
-// common WIDTHxHEIGHT presets plus a Custom branch whose free input is
-// judged by the backend's own pattern (videoVocabulary.ts); submitting
-// it trimmed is what the payload sends. Unset (cleared) leaves the
-// dialect's own defaults in force upstream — the page refuses to invent
-// values on the dialect's behalf.
+// blur, dressing a fractional ask up as a legal one). What is typed
+// commits when the field is left (the control's explicit format in the
+// template is what moves the commit there), and the control respells it
+// its own way as it does — a leading 0 drops, 1e2 spells 100. Size
+// offers the common WIDTHxHEIGHT presets plus a Custom branch whose
+// free input is judged by the backend's own pattern
+// (videoVocabulary.ts); submitting it trimmed is what the payload
+// sends. Unset (cleared) leaves the dialect's own defaults in force
+// upstream — the page refuses to invent values on the dialect's behalf.
 const videoSeconds = ref<number | null>(4)
 const videoSize = ref<string | null>(null)
 const videoSizeCustom = ref('')
