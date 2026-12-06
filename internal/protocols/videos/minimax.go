@@ -118,22 +118,6 @@ func MapMiniMaxSize(providerModel, dialectSize string) (resolution, ratio string
 	return mapSizeFor(MiniMaxModelCapability, providerModel, dialectSize, func(string) (string, bool) { return "", false })
 }
 
-// MiniMaxDurationSupported is the seconds axis of the capability table as a
-// predicate: a thin read of the listed model's documented range, answering
-// whether a seconds ask sits inside it — H3 generates four-to-fifteen-second
-// clips, H3-Max five-to-fifteen, so a 4-second ask is legal on H3 and outside
-// H3-Max. The range itself lives on the table (MiniMaxModelCapability), which
-// is what the per-candidate judging reads; this wrapper stays for callers
-// that want the one-axis question answered. A name the table does not list
-// is not judged — it passes for the upstream to answer.
-func MiniMaxDurationSupported(providerModel string, seconds int) bool {
-	capability, listed := MiniMaxModelCapability(providerModel)
-	if !listed {
-		return true
-	}
-	return capability.SupportsSeconds(seconds)
-}
-
 // MiniMaxSubmitRequest is one video submit, already mapped: resolution
 // and ratio came from MapMiniMaxSize, duration is the dialect's seconds
 // verbatim. Reference is the caller's input_reference already resolved

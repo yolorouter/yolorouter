@@ -91,34 +91,42 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 	}
 }
 
-func TestMiniMaxDurationSupported(t *testing.T) {
-	// H3 generates 4..15; H3-Max 5..15 — the edges and one step past
-	// them are the whole judgment.
+func TestMiniMaxSecondsRange(t *testing.T) {
+	// H3 generates 4..15; H3-Max 5..15 — the edges and one step past them
+	// are the whole judgment, read off the table the per-candidate gate
+	// judges by (ModelCapability.SupportsSeconds).
+	accepts := func(model string, seconds int) bool {
+		capability, listed := MiniMaxModelCapability(model)
+		if !listed {
+			t.Fatalf("the table must list %s", model)
+		}
+		return capability.SupportsSeconds(seconds)
+	}
 	for _, seconds := range []int{4, 8, 12, 15} {
-		if !MiniMaxDurationSupported(MiniMaxH3Model, seconds) {
+		if !accepts(MiniMaxH3Model, seconds) {
 			t.Errorf("H3 must accept %d seconds", seconds)
 		}
 	}
 	for _, seconds := range []int{3, 16} {
-		if MiniMaxDurationSupported(MiniMaxH3Model, seconds) {
+		if accepts(MiniMaxH3Model, seconds) {
 			t.Errorf("H3 must refuse %d seconds", seconds)
 		}
 	}
-	if MiniMaxDurationSupported(MiniMaxH3MaxModel, 4) {
+	if accepts(MiniMaxH3MaxModel, 4) {
 		t.Error("H3-Max must refuse 4 seconds — its documented floor is 5")
 	}
 	for _, seconds := range []int{5, 8, 12, 15} {
-		if !MiniMaxDurationSupported(MiniMaxH3MaxModel, seconds) {
+		if !accepts(MiniMaxH3MaxModel, seconds) {
 			t.Errorf("H3-Max must accept %d seconds", seconds)
 		}
 	}
-	if MiniMaxDurationSupported(MiniMaxH3MaxModel, 16) {
+	if accepts(MiniMaxH3MaxModel, 16) {
 		t.Error("H3-Max must refuse 16 seconds")
 	}
-	// A name the table does not list is not judged: it passes for the
-	// upstream to answer.
-	if !MiniMaxDurationSupported("MiniMax-Hailuo-2.3", 4) {
-		t.Error("an unlisted name must pass unjudged")
+	// A name the table does not list is not judged: the gate lets the ask
+	// pass for the upstream to answer.
+	if _, listed := MiniMaxModelCapability("MiniMax-Hailuo-2.3"); listed {
+		t.Error("a name outside the enum must not be listed")
 	}
 }
 
