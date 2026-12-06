@@ -43,6 +43,21 @@ func TestVideoSellPriceNormalization(t *testing.T) {
 		t.Fatalf("a generic tier listed first must win by table order, got %v %v", price, ok)
 	}
 
+	// The generic tier is the EMPTY name, not one that merely reads empty
+	// once trimmed: a legacy tier stored under a blank name before names
+	// were validated matches nothing. Reading it as the generic tier would
+	// turn it into a catch-all.
+	blankNamed := &VideoPricingTiers{Tiers: []VideoPricingTier{
+		{Resolution: " ", SellPrice: 9.9},
+		{Resolution: "720P", SellPrice: 0.5},
+	}}
+	if price, ok := blankNamed.ResolveSellPrice("1080P"); ok {
+		t.Fatalf("a blank-named legacy tier must not answer as the generic tier, got %v %v", price, ok)
+	}
+	if price, ok := blankNamed.ResolveSellPrice("720P"); !ok || price != 0.5 {
+		t.Fatalf("the named tier beside a blank-named one must still price, got %v %v", price, ok)
+	}
+
 	var nilTable *VideoPricingTiers
 	if _, ok := nilTable.ResolveSellPrice("720P"); ok {
 		t.Fatal("a nil table prices nothing")
