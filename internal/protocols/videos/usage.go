@@ -22,7 +22,7 @@ import (
 // what lets a poller fall back to the seconds the task itself asked for.
 func usageMilliseconds(v any) *int64 {
 	f, ok := observationNumber(v)
-	if !ok || f <= 0 || f > maxObservedSeconds || math.IsNaN(f) || math.IsInf(f, 0) {
+	if !ok || f <= 0 || f > maxObservedFigure || math.IsNaN(f) || math.IsInf(f, 0) {
 		return nil
 	}
 	ms := int64(math.Round(f * 1000))
@@ -65,7 +65,7 @@ func usageSeconds(ms *int64) int {
 // duration reader refuses them.
 func usageTokenCount(v any) *int64 {
 	f, ok := observationNumber(v)
-	if !ok || f <= 0 || f > maxObservedSeconds || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+	if !ok || f <= 0 || f > maxObservedFigure || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
 		return nil
 	}
 	tokens := int64(f)
@@ -88,7 +88,7 @@ func observationNumber(v any) (float64, bool) {
 	}
 }
 
-// maxObservedSeconds bounds one duration or token figure: no real clip is
-// anywhere near it, and the cap keeps an absurd literal from overflowing
-// the int64 the observation lands in.
-const maxObservedSeconds = 1e9
+// maxObservedFigure bounds one observed figure, a duration in seconds or a
+// token count: no real clip is anywhere near it, and the cap keeps an
+// absurd literal from overflowing the int64 the observation lands in.
+const maxObservedFigure = 1e9
