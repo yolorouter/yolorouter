@@ -167,7 +167,7 @@ and books a known zero cost.
   unknown instead of a known zero.
 
 - A MiniMax task whose completion reports neither `output_seconds` nor a
-  duration echo bills at the requested seconds; it used to be booked as zero
+  `duration` echo bills at the requested seconds; it used to be booked as zero
   seconds and a known zero cost.
 
 ## [0.2.9] - 2026-10-27
