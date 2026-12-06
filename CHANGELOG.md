@@ -9,15 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Upgrading:** enabled mappings on video-output models that still bill in the
-plain per-token chat mode are no longer routed — video requests to them answer
-the gateway's 400 described under Changed — so move each one to per-second or
-per-million-tokens video billing with a filled-in price table, or disable it.
-While one stays enabled, saving the model or any other mapping on it is
-refused with error 12114 until that mapping is fixed. Before rolling back to
-a build that predates the mode, disable `video_token` mappings first: an
-older gateway routes them as ordinary per-token candidates and books a known
-zero cost.
+**Upgrading:** on a model whose only output is video, an enabled mapping that
+still bills in the plain per-token chat mode is no longer routed — a video
+request that only such mappings could serve now answers the gateway's 400
+described under Changed — so move each one to per-second or per-million-tokens
+video billing with a filled-in price table, or disable it. While one stays
+enabled, saving the model or any other mapping on it is refused with error
+12114 until that mapping is fixed. Before rolling back to a build that predates
+the mode, disable `video_token` mappings first: an older gateway routes them as
+ordinary per-token candidates and books a known zero cost.
 
 ### Added
 
@@ -29,11 +29,12 @@ zero cost.
   Only a successfully generated video bills; failed, cancelled, and expired
   tasks still bill nothing. A key's budget reserves every in-flight task's
   priced bound, and a token-billed task's reserve is an upper bound: the
-  tier's widest documented pixel cell folded through the token estimate at 24
-  frames a second, priced, and padded with a tenth again, so it covers every
-  aspect the tier can render. The actual charge is usually lower, and a spend
-  past the reserve is billed as observed rather than clipped — a key can
-  finish a task slightly over its budget.
+  tier's largest frame in pixels, times the clip length at 24 frames a
+  second, divided by 1024 as the vendor estimates tokens, priced at the
+  tier's rate and raised by a tenth, so it covers every aspect ratio the tier
+  can render. The actual charge is usually lower, and a spend past the
+  reserve is billed as observed rather than clipped — a key can finish a
+  task slightly over its budget.
 
 - The Playground's video panel follows the wider request vocabulary: seconds
   accepts 1–30, and size offers common presets per resolution tier plus a
@@ -51,16 +52,16 @@ zero cost.
   lands on 480P, below 1,497,600 on 720P, below 5,184,000 on 1080P, and from
   5,184,000 up on 4K — so the 480P and 4K tiers are reachable end to end.
 
-- A video request that every candidate refused in-gateway — the mapping bills
-  some other quantity, the request's reference image does not match what the
-  model generates from, or the requested tier or clip length sits outside the
-  model's documented range — and that got no submit sent upstream now answers
-  400 with the error code `no_route_supports_request` and the last refusal as
-  its reason. The exhausted chain used to answer 502
-  `all_candidates_failed`, an upstream-failure shape that sent callers to
-  debug providers that never took part. The MiniMax-H3-Max four-second
-  refusal names the model as configured (`MiniMax-H3-Max generates 5 to 15
-  second clips…`).
+- A video request for which every candidate the router reaches is refused at
+  the gateway's own gates — the mapping bills some other quantity, the
+  request's reference image does not match what the model generates from, or
+  the requested tier or clip length sits outside the model's documented
+  range — with no submit sent upstream, now answers 400 with the error code
+  `no_route_supports_request` and the last refusal as its reason. The
+  exhausted chain used to answer 502 `all_candidates_failed`, an
+  upstream-failure shape that sent callers to debug providers that never took
+  part. The MiniMax-H3-Max four-second refusal names the model as configured
+  (`MiniMax-H3-Max generates 5 to 15 second clips…`).
 
 - MiniMax-H3-Max no longer silently downgrades a 1080P- or 4K-tier ask to
   768P: the mapping is skipped, and a model with no other route gets the 400
@@ -72,24 +73,40 @@ zero cost.
   only, is skipped for one that carries a reference. Both used to be
   submitted and refused by the upstream.
 
-- On a model whose only declared output is video, every path that leaves a
-  mapping enabled — saving it enabled, the enable switch, and the automatic
-  enable after a first-passing retest — requires the mapping to bill per
-  second or per million tokens of video and to carry a price table.
+- On a model whose only output is video, every path that leaves a mapping
+  enabled — saving it enabled, the enable switch, and the automatic enable
+  after a first-passing retest — requires the mapping to bill per second or
+  per million tokens of video and to carry a price table.
 
-- While a video-output model still carries an enabled mapping billed in the
-  plain per-token chat mode, saving the model or any other mapping on it is
-  refused with error 12114 until that mapping is switched to a video billing
-  mode or disabled.
+- While a model whose only output is video still carries an enabled mapping
+  billed in the plain per-token chat mode, saving the model or any other
+  mapping on it is refused with error 12114 until that mapping is switched to
+  a video billing mode or disabled.
 
-- Enabled mappings on video-output models that still bill in the plain
-  per-token chat mode are no longer routed: video requests to them answer the
-  400 above instead of being submitted and booked as a known zero cost.
+- Enabled mappings that still bill in the plain per-token chat mode are no
+  longer routed on a model whose only output is video: a video request that
+  only such mappings could serve answers the 400 above instead of being
+  submitted and booked as a known zero cost.
+
+- The console follows the new mode. The mapping editor lists it in the
+  billing-mode dropdown — pre-selected by upstream for a model that outputs
+  video, and selectable only on Volcengine Ark — picks the tier from a
+  dropdown, and clears the price boxes whenever the billing unit changes. On a
+  model whose only output is video, a mapping that cannot be enabled under
+  the rule above is greyed out with a note naming the billing mode it needs.
+
+- Model import offers video as an output modality and derives the billing
+  mode for a video-only model from its upstream: per million tokens on
+  Volcengine Ark, per second on DashScope, Kling and MiniMax; other upstreams
+  keep per-token billing as before. A row priced by tier arrives with an
+  empty price table and waits to be priced and enabled by hand, and the
+  import dialog greys out its token price boxes and marks it as priced by
+  resolution tier.
 
 - Video price tables accept only the four tier names — `480P`, `720P`,
-  `1080P`, `4K` — plus the generic tier, and tier names match
-  case-insensitively. Previously any name could be saved, and names matched
-  case-sensitively.
+  `1080P`, `4K` — plus the catch-all tier the console lists as Generic, and
+  tier names match case-insensitively. Previously any name could be saved,
+  and names matched case-sensitively.
 
 - The per-million-tokens video mode can only be saved on Volcengine Ark
   upstreams — the dialect whose query answers report token usage — and
@@ -104,12 +121,12 @@ zero cost.
   snapshot instead of back-deriving it from cost and seconds, and an observed
   duration with a fractional second shows as `5.5 s`.
 
-- The budget pre-gate counts only the candidates routing would admit. A
-  request whose every candidate the capability gates skipped — reference
-  image, tier, or clip length — and whose remaining mapping prices past the
-  key's ceiling now answers the route's 400 above instead of an ingress 429,
-  and a request to a purely token-billed model that prices past the ceiling
-  answers 429 at the door instead of reaching the upstream first.
+- The budget check before submission counts only the candidates routing could
+  actually submit. An over-budget request is refused with 429 before anything
+  reaches an upstream even when a cheaper candidate that routing would have
+  skipped sits on the same model, and a request that no candidate can serve
+  is left to answer the 400 above instead of being refused with 429 for
+  reserves those candidates would never hold.
 
 - Ark submits no longer carry the `camera_fixed` field.
 
