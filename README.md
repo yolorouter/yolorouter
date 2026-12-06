@@ -271,8 +271,8 @@ between two integers from 1 to 99999, written without leading zeros (an
 omitted or empty value means the `720x1280` default). A size prices at the
 resolution tier its total pixel area sits nearest to, clamped at both ends:
 under 665,760 pixels lands on 480P, below 1,497,600 on 720P, below 5,184,000
-on 1080P, and from 5,184,000 up on 4K. A `seconds` outside 1 to 30, or a
-`size` not spelled as above, is refused locally with a 400
+on 1080P, and from 5,184,000 up on 4K. A non-zero `seconds` outside 1 to 30,
+or a `size` not spelled as above, is refused locally with a 400
 `invalid_request_error`.
 
 Billing runs in one of two modes, whichever the routed mapping declares. Both
@@ -297,30 +297,31 @@ lower, and a spend past the reservation is billed as observed rather than
 clipped, so a key can end one job slightly over its budget.
 
 Each candidate is judged before anything is submitted — whether the upstream
-speaks a video task dialect the gateway knows and the model is one it serves,
-whether its billing mode can settle a video at all, whether the request's
-reference image matches what the model generates from, and whether the
-requested tier and clip length sit inside the model's documented range — and
-a candidate that fails a gate is skipped for the next. Beyond that dialect
-and model check, a model the gateway holds no documented range for is not
-judged on reference image, tier or clip length: they pass through for the
-upstream to decide. When every candidate the router reaches is refused at
-these gates and nothing is sent upstream, the answer is 400 with the error
-code `no_route_supports_request` and the last refusal as its reason — not the
-502 that a chain which did submit and then failed returns. Video upstreams
-are task dialects (DashScope wan, Ark Seedance, Kling new-design endpoints,
-MiniMax V2); submitted jobs are never re-submitted to another candidate,
-because an accepted task renders at the operator's cost whether or not the
-caller is ever billed. MiniMax notes: `MiniMax-H3-Max` serves only the 480P
-and 720P tiers (it renders 720P as 768P) and takes 5–15 second clips, so a
-4-second ask — or one at the 1080P or 4K tier — is refused locally, with the
-reason in the response when no other route can serve it; `MiniMax-H3` serves
-the 480P, 720P and 1080P tiers, answering 1080P-tier asks with its 2K
-output; and task queries are answerable for 7 days — beyond that a pending
-job expires unbilled — and finished-clip links are time-limited (the vendor
-states no duration), so download or re-host promptly. Video generation on
-MiniMax bills the pay-as-you-go balance (Token Plan subscriptions, credit
-packs, and the Hailuo video resource packs do not cover the H3 models).
+speaks a video task dialect the gateway knows and the model is one the
+gateway serves, whether its billing mode can settle a video at all, whether
+the request's reference image matches what the model generates from, and
+whether the requested tier and clip length sit inside the model's documented
+range — and a candidate that fails a gate is skipped for the next. Beyond
+that dialect and model check, a model the gateway holds no documented range
+for is not judged on reference image, tier or clip length: they pass
+through for the upstream to decide. When every candidate the router reaches
+is refused at these gates and nothing is sent upstream, the answer is 400
+with the error code `no_route_supports_request` and the last refusal as its
+reason — not the 502 that a chain which did submit and then failed
+returns. Video upstreams are task dialects (DashScope wan, Ark Seedance,
+Kling new-design endpoints, MiniMax V2); submitted jobs are never
+re-submitted to another candidate, because an accepted task renders at the
+operator's cost whether or not the caller is ever billed. MiniMax notes:
+`MiniMax-H3-Max` serves only the 480P and 720P tiers (it renders 720P as
+768P) and takes 5–15 second clips, so a 4-second ask — or one at the 1080P
+or 4K tier — is refused locally, with the reason in the response when no
+other route can serve it; `MiniMax-H3` serves the 480P, 720P and 1080P
+tiers, answering 1080P-tier asks with its 2K output; and task queries are
+answerable for 7 days — beyond that a pending job expires unbilled — and
+finished-clip links are time-limited (the vendor states no duration), so
+download or re-host promptly. Video generation on MiniMax bills the
+pay-as-you-go balance (Token Plan subscriptions, credit packs, and the
+Hailuo video resource packs do not cover the H3 models).
 
 The speech ingress serves models declared with the **audio** output modality:
 one JSON request in the OpenAI shape — `model`, `input`, and `voice` required,

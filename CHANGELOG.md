@@ -56,21 +56,21 @@ and books a known zero cost.
   5,184,000 up on 4K — so the 480P and 4K tiers are reachable end to end.
 
 - A video request for which every candidate the router reaches is refused at
-  the gateway's own gates — the upstream's dialect or the model is not one
-  the gateway serves, the mapping bills some other quantity, the request's
-  reference image does not match what the model generates from, or the
-  requested tier or clip length sits outside the model's documented range —
-  with no submit sent upstream, now answers 400 with the error code
-  `no_route_supports_request` and the last refusal as its reason. The
-  exhausted chain used to answer 502 `all_candidates_failed`, an
-  upstream-failure shape that sent callers to debug providers that never
-  took part. The MiniMax-H3-Max four-second refusal names the model as
-  configured (`MiniMax-H3-Max generates 5 to 15 second clips…`).
+  the gateway's own gates — the upstream speaks none of the gateway's video
+  dialects or the model is not one it serves, the mapping bills some other
+  quantity, the request's reference image does not match what the model
+  generates from, or the requested tier or clip length sits outside the
+  model's documented range — with no submit sent upstream, now answers 400
+  with the error code `no_route_supports_request` and the last refusal as
+  its reason. The exhausted chain used to answer 502
+  `all_candidates_failed`, an upstream-failure shape that sent callers to
+  debug providers that never took part. The MiniMax-H3-Max four-second
+  refusal names the model as configured
+  (`MiniMax-H3-Max generates 5 to 15 second clips…`).
 
 - MiniMax-H3-Max no longer silently downgrades a 1080P-tier ask to 768P: the
   mapping is skipped — a 4K-tier ask, which the wider vocabulary now allows,
-  is skipped the same way — and a model with no
-  other route gets the 400 above.
+  is skipped the same way — and a model with no other route gets the 400 above.
 
 - The wan 2.7 models' reference-image requirements are judged before submit:
   `wan2.7-i2v`, which generates from a first frame, is skipped for a request
@@ -90,27 +90,27 @@ and books a known zero cost.
   video billing mode or disabled.
 
 - Enabled mappings that still bill in the ordinary chat mode are no longer
-  used for video requests: a video request that only such mappings could
-  serve answers the 400 above instead of being submitted and booked as a
-  known zero cost. On a model that also outputs text, the same
+  used for video requests on a video model: a video request that only such
+  mappings could serve answers the 400 above instead of being submitted and
+  booked as a known zero cost. On a model that also outputs text, the same
   mapping keeps serving chat.
 
 - The console follows the new mode. The mapping editor offers it in the
   billing-mode dropdown, selectable only on Volcengine Ark, and pre-selects
   a new mapping's mode from the upstream when the model outputs video — per
-  million tokens on Ark, per second on DashScope, Kling and MiniMax; it
-  picks the tier from a dropdown and clears the price boxes whenever the
-  billing unit changes. On a model whose only output is video, a mapping
-  that cannot be enabled under the rule above is greyed out with a note
-  naming the billing mode it needs.
+  million tokens on Ark, per second on DashScope, Kling and MiniMax, and the
+  chat mode elsewhere; the tier is picked from a dropdown, and the price
+  boxes are cleared whenever the billing unit changes. On a model whose only
+  output is video, a mapping that cannot be enabled under the rule above is
+  greyed out with a note naming the billing mode it needs.
 
 - Model import offers video as an output modality and derives the billing
   mode for a video-only model from its upstream: per million tokens on
-  Volcengine Ark, per second on DashScope, Kling and MiniMax; other upstreams
-  keep per-token billing as before. A row priced by tier arrives with an
-  empty price table and waits to be priced and enabled by hand, and the
-  import dialog greys out its token price boxes and marks it as
-  priced by resolution tier.
+  Volcengine Ark, per second on DashScope, Kling and MiniMax; other
+  upstreams keep the ordinary chat mode as before. A row priced by tier
+  arrives with an empty price table and waits to be priced and enabled by
+  hand, and the import dialog greys out its token price boxes and marks it
+  as priced by resolution tier.
 
 - Video price tables accept only the four tier names — `480P`, `720P`,
   `1080P`, `4K` — plus the catch-all tier the console lists as Generic, and
@@ -133,7 +133,7 @@ and books a known zero cost.
 - The budget check before submission counts only the candidates that pass
   the same billing-mode and range gates as routing. An over-budget request
   is refused with 429 before anything reaches an upstream even when a
-  cheaper candidate that routing would have skipped sits on the same model,
+  cheaper candidate those gates would have skipped sits on the same model,
   and a request that no candidate can serve is left to answer the 400 above
   instead of being refused with 429 for reserves those
   candidates would never hold.
