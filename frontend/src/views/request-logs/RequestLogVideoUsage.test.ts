@@ -74,8 +74,9 @@ const SNAPSHOT_TOKEN = '{"billing_mode":"video_token","resolution":"720P","unit_
 type Locale = 'en' | 'zh-CN'
 const copy = { en: en.requestLogs, 'zh-CN': zhCN.requestLogs } as const
 
-// Expected cell strings, composed from the locale module values — never
-// re-typed inline, so copy drift or a wrong key fails the assertion.
+// Expected cell strings, composed from the locale module values: these pin
+// the key names and the {price}/{n} assembly; the literal wording itself is
+// pinned by the escaped-literal cases at the bottom of this file.
 function perSecondPrice(locale: Locale, price: string): string {
   return copy[locale].usageVideoSecondsUnitPrice.replaceAll('{price}', price)
 }
@@ -407,6 +408,44 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogListPage video usage cell (%s)
     await mountHost(ListHost, locale, '/')
     await vi.waitFor(() => expect(document.body.textContent).toContain(perMillionPrice(locale, '70')))
   })
+
+  it('reads a milliseconds-only row as a fraction of a second', async () => {
+    // 400 ms with a zeroed whole-second column: the fraction comes from the
+    // millisecond observation, the price from the snapshot.
+    listMock.mockResolvedValue(
+      pageOf(rowFixture({ usage_ms: 400, usage_seconds: 0, video_pricing_snapshot: SNAPSHOT_VIDEO })),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(secondsLine(locale, '0.4', perSecondPrice(locale, '1.2'))),
+    )
+  })
+
+  it('keeps a plain token row on the token breakdown with no video decoration', async () => {
+    listMock.mockResolvedValue(
+      pageOf(
+        rowFixture({
+          input_tokens: 12000,
+          output_tokens: 340,
+          usage_seconds: 0,
+          usage_ms: null,
+          video_pricing_snapshot: '',
+        }),
+      ),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() => expect(document.body.textContent).toContain(`${copy[locale].tokenRowIn}12000`))
+    const text = document.body.textContent ?? ''
+    expect(text, 'the output token count renders in the vertical breakdown').toContain(
+      `${copy[locale].tokenRowOut}340`,
+    )
+    // Price-independent skeleton of the seconds line with an empty {n} slot
+    // — no variant of the seconds line may render for this row.
+    const emptySecondsSkeleton = copy[locale].usageVideoLine.replaceAll('{price}', '').replaceAll('{n}', '')
+    expect(text, 'no seconds line for a plain token row').not.toContain(emptySecondsSkeleton)
+    expect(text, 'no per-second price on a snapshotless row').not.toContain(perSecondPrice(locale, '1.2'))
+    expect(text, 'no per-token price without a token snapshot').not.toContain(perMillionPrice(locale, '70'))
+  })
 })
 
 describe.each<Locale>(['zh-CN', 'en'])('RequestLogDetailPage video usage fields (%s)', (locale) => {
@@ -519,5 +558,55 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogDetailPage video usage fields 
     const text = document.body.textContent ?? ''
     expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}${perMillionPrice(locale, '70')}`)
     expect(text).not.toContain(copy[locale].fieldVideoSeconds)
+  })
+
+  it('shows a milliseconds-only row as a fractional duration', async () => {
+    detailMock.mockResolvedValue(
+      detailFixture({ usage_ms: 400, usage_seconds: 0, video_pricing_snapshot: SNAPSHOT_VIDEO }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    expect(document.body.textContent ?? '').toContain(`${copy[locale].fieldVideoSeconds}0.4`)
+  })
+
+  it('shows a legacy row from the rounded whole-second column with its per-second price', async () => {
+    // A row written before the millisecond column existed: the duration
+    // falls back to the rounded seconds, the price still reads the
+    // snapshot.
+    detailMock.mockResolvedValue(
+      detailFixture({ usage_ms: null, usage_seconds: 7, video_pricing_snapshot: SNAPSHOT_VIDEO }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain(`${copy[locale].fieldVideoSeconds}7`)
+    expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}${perSecondPrice(locale, '1.2')}`)
+  })
+})
+
+// The exact user-facing wording of the video keys, pinned as escaped
+// literals (same shape as utils/candidatePriceLines.test.ts) so the copy is
+// on record in this file without any non-escaped locale text.
+describe('requestLogs video wording literals', () => {
+  it('pins the zh-CN copy as escaped literals', () => {
+    expect(zhCN.requestLogs.usageVideoSecondsUnitPrice).toBe('{price} \u5143/\u79d2')
+    expect(zhCN.requestLogs.usageVideoTokenUnitPrice).toBe('{price} \u5143/\u767e\u4e07 token')
+    expect(zhCN.requestLogs.fieldVideoUnitPrice).toBe('\u89c6\u9891\u5355\u4ef7')
+  })
+
+  it('pins the en copy', () => {
+    expect(en.requestLogs.usageVideoSecondsUnitPrice).toBe('{price} CNY/s')
+    expect(en.requestLogs.usageVideoTokenUnitPrice).toBe('{price} CNY/M tokens')
+    expect(en.requestLogs.fieldVideoUnitPrice).toBe('Video unit price')
+  })
+
+  it('keeps the yen sign out of the video usage wording in both locales', () => {
+    for (const messages of [zhCN.requestLogs, en.requestLogs]) {
+      expect(messages.usageVideoSecondsUnitPrice).not.toContain('\u00A5')
+      expect(messages.usageVideoTokenUnitPrice).not.toContain('\u00A5')
+      expect(messages.usageVideoLine).not.toContain('\u00A5')
+    }
   })
 })

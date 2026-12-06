@@ -16,8 +16,9 @@ import zhRequestLogs from '../locales/zh-CN/requestLogs'
 //
 // The translator mirrors what the pages inject (the vue-i18n global t):
 // a lookup over the real locale strings with named-arg interpolation, so
-// the assertions pin the exact user-facing wording per locale without
-// re-typing the copy inline.
+// these assertions pin the key names and the {price} interpolation per
+// locale; the literal wording itself is pinned by the escaped-literal
+// cases in the request-logs page tests.
 
 type MessageTable = Record<string, string>
 
@@ -30,8 +31,9 @@ const localeT = (messages: MessageTable) => (key: string, named?: Record<string,
 const tZh = localeT(zhRequestLogs as unknown as MessageTable)
 const tEn = localeT(enRequestLogs as unknown as MessageTable)
 
-// The exact user-facing unit-price wording, composed from the locale
-// module values (never re-typed inline, so copy drift fails here first).
+// Unit-price expectations composed from the locale module values: these
+// pin the key names and the {price} assembly; the literal wording is
+// pinned by the escaped-literal cases in the request-logs page tests.
 const perSecondPriceZh = zhRequestLogs.usageVideoSecondsUnitPrice.replaceAll('{price}', '1.2')
 const perSecondPriceEn = enRequestLogs.usageVideoSecondsUnitPrice.replaceAll('{price}', '1.2')
 const perMillionPriceZh = zhRequestLogs.usageVideoTokenUnitPrice.replaceAll('{price}', '70')
@@ -86,6 +88,10 @@ describe('parseVideoPricingSnapshot', () => {
 
   it('reads a snapshot missing the billing mode as no snapshot', () => {
     expect(parseVideoPricingSnapshot('{"resolution":"720P","unit_price":1.2}')).toBeNull()
+  })
+
+  it('reads an out-of-range unit price (parses to Infinity) as no snapshot', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","unit_price":1e400}')).toBeNull()
   })
 
   it('reads an unknown billing mode as no snapshot (image and token are not video modes)', () => {
@@ -149,6 +155,12 @@ describe('formatVideoSeconds', () => {
     expect(formatVideoSeconds(null, 7)).toBe('7')
     expect(formatVideoSeconds(null, 0)).toBe('0')
   })
+
+  it('reads the millisecond column in preference to a stale whole-second value', () => {
+    // The two columns can disagree on rows written across upgrades; the
+    // millisecond observation is the precise one and always wins.
+    expect(formatVideoSeconds(12000, 5)).toBe('12')
+  })
 })
 
 describe('videoUnitPriceLine', () => {
@@ -167,5 +179,13 @@ describe('videoUnitPriceLine', () => {
   it('renders the em-dash no-snapshot mark when there is nothing to price from', () => {
     expect(videoUnitPriceLine(null, tZh)).toBe('—')
     expect(videoUnitPriceLine(null, tEn)).toBe('—')
+  })
+
+  it('formats the price through the console money format (four-decimal rounding)', () => {
+    const snapshot = parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P","unit_price":1.234567}')
+    // The zh expectation is pinned as an escaped literal so the wording is
+    // on record without locale copy in this source file.
+    expect(videoUnitPriceLine(snapshot, tZh)).toBe('1.2346 \u5143/\u79d2')
+    expect(videoUnitPriceLine(snapshot, tEn)).toBe('1.2346 CNY/s')
   })
 })
