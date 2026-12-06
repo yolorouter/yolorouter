@@ -210,14 +210,19 @@ const tokenReserveMargin = 1.1
 // snapshot names: per-second rows reserve exactly seconds × unit (that
 // bill is computable at submit to the micro), and token rows reserve the
 // vendors' own token-estimate formula — floor(pixels × seconds × frames ÷
-// 1024) at the tier's pixel ceiling — priced and margined.
+// 1024) at the tier's pixel ceiling — priced and margined. Each estimate
+// goes through the conversion guard the bills use: a price whose estimate
+// the money column cannot hold reserves nothing — the unpriced mapping's
+// own behaviour — instead of wrapping into a negative that would pass the
+// budget gate and credit the key's in-flight sum.
 func reserveMicros(snap pricingSnapshot, seconds int) int64 {
 	if seconds <= 0 {
 		return 0
 	}
 	switch snap.BillingMode {
 	case rows.BillingModeVideo:
-		return int64(math.Round(snap.UnitPrice*microsPerYuan)) * int64(seconds)
+		ask, _ := microsOf(math.Round(snap.UnitPrice*microsPerYuan) * float64(seconds))
+		return ask
 	case rows.BillingModeVideoToken:
 		pixels, ok := tierMaxPixels[snap.Resolution]
 		if !ok {
@@ -228,7 +233,8 @@ func reserveMicros(snap pricingSnapshot, seconds int) int64 {
 		// is exact in binary floating point, so the floor never wobbles on
 		// rounding.
 		tokens := math.Floor(float64(int64(pixels)*int64(seconds)*tokenBillingFrameRate) / 1024)
-		return int64(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
+		ask, _ := microsOf(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
+		return ask
 	}
 	return 0
 }
@@ -688,17 +694,6 @@ func billableDurationMs(task *rows.VideoTask) int64 {
 // value, so the row always documents the exact basis of its own bill.
 // No duration anywhere means the delivered length is unknown: the cost
 // stays unknown, not a known zero.
-// microUnit converts a snapshot's unit price into integer micros. A price
-// so large the conversion itself overflows does not wrap into a usable
-// unit — an int64 conversion of an out-of-range float is undefined, and on
-// this platform produces the most negative value, so a negative unit marks
-// the overflow: such a price bills nothing and reads as cost unknown,
-// never a negative that would credit the key's spend.
-func microUnit(unitPrice float64) (unit int64, ok bool) {
-	unit = int64(math.Round(unitPrice * microsPerYuan))
-	return unit, unit >= 0
-}
-
 func perSecondBill(task *rows.VideoTask, unitPrice float64) videoBill {
 	ms := billableDurationMs(task)
 	if ms <= 0 {
@@ -709,12 +704,47 @@ func perSecondBill(task *rows.VideoTask, unitPrice float64) videoBill {
 		return unknownBill(task)
 	}
 	seconds := int(math.Round(float64(ms) / 1000))
+	// The product is converted through the same guard: a unit that converts
+	// cleanly can still price past what the column holds once the observed
+	// milliseconds multiply it.
+	cost, ok := microsOf(math.Round(float64(unit) * float64(ms) / 1000))
+	if !ok {
+		return unknownBill(task)
+	}
 	return videoBill{
-		costMicros:   int64(math.Round(float64(unit) * float64(ms) / 1000)),
+		costMicros:   cost,
 		costKnown:    true,
 		usageSeconds: seconds,
 		usageMs:      &ms,
 	}
+}
+
+// maxMicros is the first whole amount of micros an int64 cannot hold. Every
+// float below it converts the same way on every platform.
+var maxMicros = float64(uint64(1) << 63)
+
+// microsOf converts an amount of micros into the integer the money columns
+// hold. An amount the column cannot hold — negative, NaN, infinite, or at
+// or past the int64 ceiling — reports false instead of converting: Go
+// leaves an out-of-range float-to-integer conversion undefined, and what
+// it produces differs by platform (amd64 yields the most negative value,
+// arm64 saturates), so no caller may read the conversion's own result as
+// the overflow signal. Such an amount always means no representable money
+// is here: it bills nothing, reads as cost unknown, and never moves a
+// key's spend in either direction.
+func microsOf(amount float64) (micros int64, ok bool) {
+	if !(amount >= 0 && amount < maxMicros) {
+		return 0, false
+	}
+	return int64(amount), true
+}
+
+// microUnit converts a snapshot's unit price into integer micros. A price
+// so large the conversion itself cannot be held is not a usable unit: such
+// a price bills nothing and reads as cost unknown, never a negative that
+// would credit the key's spend.
+func microUnit(unitPrice float64) (unit int64, ok bool) {
+	return microsOf(math.Round(unitPrice * microsPerYuan))
 }
 
 // tokenBill prices a per-million-tokens row from the token count the
