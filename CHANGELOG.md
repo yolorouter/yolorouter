@@ -44,6 +44,10 @@ per-million-tokens candidates and books a known zero cost.
   accepts 1–30, and size offers common presets per resolution tier plus a
   custom `WIDTHxHEIGHT` entry.
 
+- The embedded price-catalog seed re-syncs from the 2026-12-05 live
+  catalog: one listing arrived, minimax-m4; nothing was retired or
+  repriced.
+
 ### Changed
 
 - The request vocabulary of `POST /v1/videos` is wider. `seconds` takes any
