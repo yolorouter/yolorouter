@@ -163,8 +163,9 @@ func (b *imagePricingTiersBody) toModel() *model.ImagePricingTiers {
 	return &model.ImagePricingTiers{Mode: b.Mode, Tiers: tiers, DefaultPrice: b.DefaultPrice}
 }
 
-// videoPricingTiersBody is the wire form of a per-second video price
-// table — the exact shape the shared admin frontend's editor emits.
+// videoPricingTiersBody is the wire form of a video price table — per
+// second or per million tokens, whichever the mapping's mode bills — the
+// exact shape the shared admin frontend's editor emits.
 type videoPricingTiersBody struct {
 	Tiers []videoPricingTierBody `json:"tiers"`
 }

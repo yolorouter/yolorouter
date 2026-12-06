@@ -1786,9 +1786,9 @@ func TestVideoTokenCandidateIsRoutable(t *testing.T) {
 	})
 	t.Run("per-million-tokens mapping", func(t *testing.T) {
 		rig := newVideoArkRig(t, "doubao-seedance-2-5-260128")
-		// The token-priced table stays empty here: pricing per million
-		// tokens is its own work, and until it lands the mapping simply
-		// prices nothing — which routes all the same.
+		// The token-priced table stays empty here: this case is about
+		// routing through the billing gate, and a mapping that prices
+		// nothing routes all the same.
 		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
 			Update("billing_mode", BillingModeVideoToken).Error; err != nil {
 			t.Fatalf("seed token billing: %v", err)
