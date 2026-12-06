@@ -194,7 +194,7 @@
                    same send gate refuses it with its own warning. No
                    :format or :parse either: either one moves the commit
                    from each keystroke to the blur, and the send gate
-                   below must read what the box shows even where a click
+                   below must carry a typed duration even where a click
                    on Run never blurs the field. -->
               <NInputNumber v-model:value="videoSeconds" class="pg-video-seconds" data-testid="pg-video-seconds" />
             </NFormItem>
@@ -512,13 +512,14 @@ const audioFormatOptions = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'].map((f) 
 // there (a whole-second-only precision would collapse 4.5 into 5 on
 // blur, dressing a fractional ask up as a legal one). What is typed
 // commits as it is typed — the control is left on the library default,
-// so the send gate never reads a value from before the typing — and the
-// control respells it its own way as it goes: a leading 0 drops, 1e2
-// spells 100. Size offers the common WIDTHxHEIGHT presets plus a Custom
-// branch whose free input is judged by the backend's own pattern
-// (videoVocabulary.ts); submitting it trimmed is what the payload
-// sends. Unset (cleared) leaves the dialect's own defaults in force
-// upstream — the page refuses to invent values on the dialect's behalf.
+// so a typed duration reaches the send gate without the field being
+// left first — and the control respells it its own way as it goes: a
+// leading 0 drops, 1e2 spells 100. Size offers the common WIDTHxHEIGHT
+// presets plus a Custom branch whose free input is judged by the
+// backend's own pattern (videoVocabulary.ts); submitting it trimmed is
+// what the payload sends. Unset (cleared) leaves the dialect's own
+// defaults in force upstream — the page refuses to invent values on the
+// dialect's behalf.
 const videoSeconds = ref<number | null>(4)
 const videoSize = ref<string | null>(null)
 const videoSizeCustom = ref('')
