@@ -7,7 +7,7 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-06
 
 **Upgrading:** an enabled mapping on a video model that still bills in the
 ordinary chat mode (Per million tokens in the console) is no longer used for
@@ -1461,7 +1461,8 @@ failover, and observe usage and cost.
 - Single binary with the web console embedded via `go:embed`; SQLite or PostgreSQL storage; upstream keys encrypted at rest (AES-256).
 - Self-update via the `update` command and update-check API.
 
-[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/yolorouter/yolorouter/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/yolorouter/yolorouter/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/yolorouter/yolorouter/compare/v0.2.6...v0.2.7

@@ -7,7 +7,7 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/spec/v2.0.0.html)。
 
-## [Unreleased]
+## [0.3.0] - 2026-12-06
 
 **升级注意：** 视频模型上仍按普通对话方式计费（控制台里叫「按每百万
 token」）的已启用映射不再用于视频请求——只会落到这类映射上的视频请求，会
@@ -1097,7 +1097,8 @@ Yolorouter 走向多协议：现在接受四种线上协议，并能在去往供
   静态加密（AES-256）。
 - 经 `update` 命令与更新检查 API 自更新。
 
-[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/yolorouter/yolorouter/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/yolorouter/yolorouter/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/yolorouter/yolorouter/compare/v0.2.6...v0.2.7
