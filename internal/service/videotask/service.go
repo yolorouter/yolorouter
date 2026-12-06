@@ -81,9 +81,10 @@ type Store interface {
 // across a package boundary this service does not import.
 const microsPerYuan = 1_000_000
 
-// Poll pacing: one upstream query per task per interval, no matter how
-// eagerly the caller polls. Two seconds is the SDK create_and_poll rhythm
-// made safe — an answer newer than the interval is served from the row.
+// DefaultPollInterval paces polling: one upstream query per task per
+// interval, no matter how eagerly the caller polls. Two seconds is the SDK
+// create_and_poll rhythm made safe — an answer newer than the interval is
+// served from the row.
 const DefaultPollInterval = 2 * time.Second
 
 // ZombieHorizon is how long a non-terminal task may live before the
@@ -211,10 +212,11 @@ const tokenReserveMargin = 1.1
 // bill is computable at submit to the micro), and token rows reserve the
 // vendors' own token-estimate formula — floor(pixels × seconds × frames ÷
 // 1024) at the tier's pixel ceiling — priced and margined. Each estimate
-// goes through the conversion guard the bills use: a price whose estimate
-// the money column cannot hold reserves nothing — the unpriced mapping's
-// own behaviour — instead of wrapping into a negative that would pass the
-// budget gate and credit the key's in-flight sum.
+// goes through the conversion guard the bills use: an estimate the money
+// column cannot hold reserves nothing — a zero hold, not a wrapped negative
+// that would pass the budget gate and credit the key's in-flight sum. Only
+// the estimate is bounded here; what the task is billed is settled from
+// what is observed, under the same guard.
 func reserveMicros(snap pricingSnapshot, seconds int) int64 {
 	if seconds <= 0 {
 		return 0
