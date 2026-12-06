@@ -1,6 +1,6 @@
 // Pins the playground's local mirror of the backend's video vocabulary
-// (videoSize.ts). The backend judges a video run's two axes before the
-// stream starts — seconds must be a whole number from 1 to 30, and a
+// (videoVocabulary.ts). The backend judges a video run's two axes before
+// the stream starts — seconds must be a whole number from 1 to 30, and a
 // size must be WIDTHxHEIGHT with a lowercase x joining two decimal
 // integers of up to five digits each with no leading zero — and the
 // page refuses an out-of-vocabulary ask up front so the console never
@@ -9,7 +9,7 @@
 // range here would let a doomed run leave the page.
 import { describe, expect, it } from 'vitest'
 
-import { VIDEO_SIZE_PATTERN, isValidVideoSeconds, isValidVideoSize } from './videoSize'
+import { VIDEO_SIZE_PATTERN, isValidVideoSeconds, isValidVideoSize } from './videoVocabulary'
 
 describe('isValidVideoSize', () => {
   it.each([

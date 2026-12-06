@@ -31,13 +31,14 @@ export default {
     'Per column: voices are vendor-private ids, so each column picks from its own model’s vendors. Custom ids (e.g. cloned voices) can be typed in; a value the vendor does not know is refused by its upstream.',
   needVoice: 'Pick a voice for every selected model first',
   videoSeconds: 'Seconds',
-  videoSeconds_tip: 'Clip duration in whole seconds, 1 to 30 (default 4), applied to every selected model.',
+  videoSeconds_tip:
+    'Clip duration in whole seconds, 1 to 30 (default 4), applied to every selected model; empty leaves the default.',
   videoSize: 'Size',
   videoSize_tip:
-    'Resolution: pick a common size, or choose Custom and type WIDTHxHEIGHT (e.g. 1280x720); applied to every selected model.',
+    'Resolution: pick a common size, or choose Custom and type WIDTHxHEIGHT (e.g. 1280x720); applied to every selected model; empty leaves the default (720x1280).',
   videoSizeCustom: 'Custom',
   videoSizeCustomPlaceholder: 'WIDTHxHEIGHT, e.g. 1280x720',
-  videoSecondsInvalid: 'Duration must be a whole number of seconds from 1 to 30',
+  videoSecondsInvalid: 'Seconds must be a whole number from 1 to 30',
   videoSizeInvalid: 'Size must be WIDTHxHEIGHT, e.g. 1280x720 (lowercase x; each side a whole number from 1 to 99999)',
   stopWaiting: 'Stop waiting',
   columnStateStopped: 'Stopped waiting',

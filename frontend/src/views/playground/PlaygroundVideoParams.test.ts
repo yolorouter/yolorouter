@@ -229,6 +229,23 @@ describe('PlaygroundPage video seconds axis', () => {
     expect('seconds' in payload.params, 'cleared seconds stay off the wire').toBe(false)
   })
 
+  it('a typed fractional duration survives the field unrounded and is refused at send', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    // Typed through the real inner input: a number input only commits its
+    // displayed text on blur (or Enter / stepper), so blur is the moment a
+    // field-side rounding bug would fire.
+    const innerInput = findSecondsInput().find('input')
+    await innerInput.setValue('4.5')
+    await innerInput.trigger('blur')
+    await nextTick()
+    expect(findSecondsInput().props('value'), 'the field must keep 4.5 as typed, not a whole second').toBe(4.5)
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the fractional run never opened').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+  })
+
   it('a duration of 31 is refused before the wire with the explained warning, no request', async () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()

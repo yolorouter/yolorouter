@@ -187,8 +187,12 @@
                    any whole second from 1 to 30. No :min/:max — a clamp
                    would quietly rewrite 31 into 30 on blur, and an
                    out-of-range ask must meet its warning (the send gate
-                   below), not a silent different clip. -->
-              <NInputNumber v-model:value="videoSeconds" class="pg-video-seconds" :precision="0" data-testid="pg-video-seconds" />
+                   below), not a silent different clip. No :precision
+                   either — a whole-second-only field would collapse 4.5
+                   into 5 on blur, dressing a fractional ask up as a
+                   legal one; a fraction passes through intact and the
+                   same send gate refuses it with its own warning. -->
+              <NInputNumber v-model:value="videoSeconds" class="pg-video-seconds" data-testid="pg-video-seconds" />
             </NFormItem>
             <NFormItem>
               <template #label>
@@ -454,7 +458,7 @@ import {
 import { foldEvent, initialColumns, type DemuxColumn, type DemuxColumnState } from '../../api/playgroundDemux'
 import { formatMicros } from '../../utils/money'
 import { formatDuration } from '../../utils/format'
-import { isValidVideoSeconds, isValidVideoSize } from '../../utils/videoSize'
+import { isValidVideoSeconds, isValidVideoSize } from '../../utils/videoVocabulary'
 import { maxAttachableImageBytes } from './attachLimit'
 
 const { t } = useI18n()
@@ -498,11 +502,15 @@ const audioFormatOptions = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'].map((f) 
 // The video modality's two shared axes. Seconds is a free whole-second
 // input (default 4): the dialect's vocabulary is the 1–30 range itself,
 // not a preset list, and the value is judged at send time rather than
-// clamped by the field. Size offers the common WIDTHxHEIGHT presets plus
-// a Custom branch whose free input is judged by the backend's own
-// pattern (videoSize.ts); submitting it trimmed is what the payload
-// sends. Unset (cleared) leaves the dialect's own defaults in force
-// upstream — the page refuses to invent values on the dialect's behalf.
+// rewritten by the field — no min/max clamp and no precision, so a 31 or
+// a 4.5 arrives at the send gate exactly as typed and meets its warning
+// there (a whole-second-only precision would collapse 4.5 into 5 on
+// blur, dressing a fractional ask up as a legal one). Size offers the
+// common WIDTHxHEIGHT presets plus a Custom branch whose free input is
+// judged by the backend's own pattern (videoVocabulary.ts); submitting
+// it trimmed is what the payload sends. Unset (cleared) leaves the
+// dialect's own defaults in force upstream — the page refuses to invent
+// values on the dialect's behalf.
 const videoSeconds = ref<number | null>(4)
 const videoSize = ref<string | null>(null)
 const videoSizeCustom = ref('')
@@ -782,11 +790,12 @@ async function onSend() {
   }
 
   // The video run's two axes are judged against the backend's own
-  // vocabulary (videoSize.ts is the exact mirror) BEFORE the request
-  // leaves: the endpoint 400s the whole run on either axis, so the send
-  // click is the last place a refusal can still be explained.
-  // Duration: the field deliberately does not clamp, so an out-of-range
-  // ask arrives here intact and is refused with its own warning.
+  // vocabulary (videoVocabulary.ts is the exact mirror) BEFORE the
+  // request leaves: the endpoint 400s the whole run on either axis, so
+  // the send click is the last place a refusal can still be explained.
+  // Duration: the field deliberately neither clamps nor rounds, so an
+  // out-of-range or fractional ask arrives here intact and is refused
+  // with its own warning.
   if (modality.value === 'video' && videoSeconds.value != null && !isValidVideoSeconds(videoSeconds.value)) {
     message.warning(t('playground.videoSecondsInvalid'))
     return
