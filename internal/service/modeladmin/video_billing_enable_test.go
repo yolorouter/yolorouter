@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -924,6 +925,55 @@ func TestVideoBillingArmedEnable(t *testing.T) {
 		if stored.VerificationStatus != model.ModelVerificationStatusPassed || stored.ManagementStatus != model.ModelCandidateStatusDisabled {
 			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
 				stored.VerificationStatus, stored.ManagementStatus)
+		}
+	})
+
+	t.Run("a re-judge that cannot read the model fails the call and stores nothing", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		// From the probe onward the next read of a model fails once, standing
+		// in for a transient database fault at the moment the requested enable
+		// is judged again. That judgment cannot be made, so the call fails with
+		// that error and nothing is stored — neither an enabled row nor a
+		// disabled one carrying a verdict nobody asked for.
+		textID := consistencyCreateModel(t, svc, modeladmin.CreateModelInput{Name: "vidarm-midprobe-blip"})
+		blip := errors.New("transient read blip")
+		var armed, readFailed atomic.Bool
+		if err := db.Callback().Query().Before("gorm:query").Register("test:fail-the-rejudge-read", func(tx *gorm.DB) {
+			if _, isModel := tx.Statement.Dest.(*model.Model); !isModel || !armed.Load() {
+				return
+			}
+			if !readFailed.CompareAndSwap(false, true) {
+				return
+			}
+			_ = tx.AddError(blip)
+		}); err != nil {
+			t.Fatalf("register query fault: %v", err)
+		}
+		defer func() {
+			if err := db.Callback().Query().Remove("test:fail-the-rejudge-read"); err != nil {
+				t.Fatalf("remove query fault: %v", err)
+			}
+		}()
+		client.SideEffect = func() { armed.Store(true) }
+		defer func() { client.SideEffect = nil }()
+		res, err := svc.TestAndCreateCandidate(t.Context(), textID, modeladmin.CreateCandidateInput{
+			ProviderID: plain.ID, ProviderModelName: "vidarm-midprobe-blip-real",
+			BillingMode:      model.BillingModeToken,
+			ManagementStatus: model.ModelCandidateStatusEnabled,
+		}, now)
+		if !errors.Is(err, blip) {
+			t.Fatalf("an enable that could not be judged again must fail the call with the read's error, got created=%v err=%v",
+				res != nil && res.Created, err)
+		}
+		if !readFailed.Load() {
+			t.Fatal("the fault never fired: no model read reached the re-judge after the probe")
+		}
+		var stored int64
+		if err := db.Model(&model.ModelCandidate{}).Where("model_id = ?", textID).Count(&stored).Error; err != nil {
+			t.Fatalf("count candidates: %v", err)
+		}
+		if stored != 0 {
+			t.Fatalf("%d candidate row(s) stored for an enable that could not be judged, want none", stored)
 		}
 	})
 
