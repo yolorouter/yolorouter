@@ -2,11 +2,15 @@
 //
 // Mounted-DOM coverage for the Playground page's video parameter axes:
 // the seconds field (a free whole-second number input, default 4, no
-// min/max clamping) and the size control (WIDTHxHEIGHT presets plus a
-// Custom branch whose spelling is judged against the backend's own
-// pattern before the run leaves). The payload is the assertion surface;
-// the refusal cases pin the pre-wire gate — no request, an explained
-// warning in the active locale.
+// min/max clamping and no precision rounding) and the size control
+// (WIDTHxHEIGHT presets plus a Custom branch whose spelling is judged
+// against the backend's own pattern before the run leaves). The payload
+// is the assertion surface; the refusal cases pin the pre-wire gate —
+// no request, an explained warning in the active locale, the page still
+// idle (no stop button, run button unchanged, column set untouched),
+// and a legal retry afterwards lands exactly one request. Field-typed
+// cases go through the real inner input so a commit-on-blur bug cannot
+// hide behind direct emit helpers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -39,7 +43,12 @@ import zhCN from '../../locales/zh-CN'
 const copy = { en: en.playground, 'zh-CN': zhCN.playground } as const
 
 let wrapper: VueWrapper | null = null
-let i18n: ReturnType<typeof createI18n> | null = null
+// Typed through the factory below so legacy: false resolves global to a
+// Composer, whose locale is a writable ref — the locale-switch lever.
+function createPageI18n(locale: 'en' | 'zh-CN') {
+  return createI18n({ legacy: false, locale, fallbackLocale: 'zh-CN', messages: { en, 'zh-CN': zhCN } })
+}
+let i18n: ReturnType<typeof createPageI18n> | null = null
 
 // App.vue nests pages under n-config-provider > n-message-provider; the
 // page's useMessage() throws without that ancestry.
@@ -63,7 +72,7 @@ function stubDesktopMatchMedia() {
 }
 
 async function mountPage(locale: 'en' | 'zh-CN') {
-  i18n = createI18n({ legacy: false, locale, fallbackLocale: 'zh-CN', messages: { en, 'zh-CN': zhCN } })
+  i18n = createPageI18n(locale)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -82,7 +91,13 @@ async function mountPage(locale: 'en' | 'zh-CN') {
 
 const keyFixture: PlaygroundKeyOption[] = [{ id: 7, key_prefix: 'sk-yr-aaaa', remark: 'daily driver' }]
 
-const modelFixture: PlaygroundModelOption[] = [{ name: 'video-only-model', output_modalities: ['video'] }]
+const modelFixture: PlaygroundModelOption[] = [
+  { name: 'video-only-model', output_modalities: ['video'] },
+  // The text bench's row: the video-gate-scoping case sends a text run
+  // after leaving the video tab, and the picker only offers a model that
+  // declares the tab's own modality.
+  { name: 'text-only-model', output_modalities: ['text'] },
+]
 
 type SelectProps = {
   value?: string | number | null
@@ -106,7 +121,7 @@ function findSecondsInput(): NumberInputWrapper {
 
 // The Custom branch's free spelling input, addressed by its testid (the
 // prompt's textarea NInput shares the component type).
-type TextInputWrapper = VueWrapper<unknown, ComponentPublicInstance<{ value?: string }>>
+type TextInputWrapper = VueWrapper<unknown, ComponentPublicInstance<{ value?: string; placeholder?: string }>>
 function findCustomSizeInput(): TextInputWrapper {
   const inp = wrapper!.findAllComponents(NInput).find((s) => s.attributes('data-testid') === 'pg-video-size-custom')
   expect(inp, 'custom size input rendered').toBeTruthy()
@@ -117,6 +132,24 @@ function sendButton() {
   const btn = wrapper!.findAll('button').find((b) => b.text() === copy.en.send)
   expect(btn, 'run button rendered').toBeTruthy()
   return btn!
+}
+
+// The page state a refused click must leave untouched: no stop button
+// (it only renders mid-run), the run button still reading send (first
+// run) or resend (a re-run), and the previous column set unchanged.
+function expectIdleRunControls(columnsBefore: number) {
+  expect(wrapper!.find('[data-testid="pg-stop"]').exists(), 'a refused run must not enter the running state').toBe(false)
+  expect([copy.en.send, copy.en.resend], 'the run button keeps an idle label').toContain(sendButton().text())
+  expect(wrapper!.findAll('article.pg-column').length, 'the refusal leaves the column set untouched').toBe(columnsBefore)
+}
+
+// The seconds field's real inner <input>: setValue types into it, blur
+// is what commits the displayed text to the component value.
+async function typeSeconds(text: string) {
+  const innerInput = findSecondsInput().find('input')
+  await innerInput.setValue(text)
+  await innerInput.trigger('blur')
+  await nextTick()
 }
 
 // A sent run settles immediately: the stream answers with one done frame
@@ -161,8 +194,8 @@ function modelsSelect(): SelectWrapper {
 
 // Opens the video bench: the video tab, the key, the one video model,
 // and the prompt — the bare minimum for a sendable run.
-async function driveVideoBench() {
-  await mountPage('en')
+async function driveVideoBench(locale: 'en' | 'zh-CN' = 'en') {
+  await mountPage(locale)
   await vi.waitFor(() => expect(modelsMock).toHaveBeenCalledTimes(1))
   wrapper!.findAllComponents(NTabs)[0].vm.$emit('update:value', 'video')
   await nextTick()
@@ -232,13 +265,7 @@ describe('PlaygroundPage video seconds axis', () => {
   it('a typed fractional duration survives the field unrounded and is refused at send', async () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
-    // Typed through the real inner input: a number input only commits its
-    // displayed text on blur (or Enter / stepper), so blur is the moment a
-    // field-side rounding bug would fire.
-    const innerInput = findSecondsInput().find('input')
-    await innerInput.setValue('4.5')
-    await innerInput.trigger('blur')
-    await nextTick()
+    await typeSeconds('4.5')
     expect(findSecondsInput().props('value'), 'the field must keep 4.5 as typed, not a whole second').toBe(4.5)
     await sendButton().trigger('click')
     await nextTick()
@@ -251,10 +278,29 @@ describe('PlaygroundPage video seconds axis', () => {
     await driveVideoBench()
     findSecondsInput().vm.$emit('update:value', 31)
     await nextTick()
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
     await sendButton().trigger('click')
     await nextTick()
     expect(fetchMock, 'the out-of-range run never opened').not.toHaveBeenCalled()
     expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+    expectIdleRunControls(columnsBefore)
+    // The refusal is not a wedge: a legal value runs normally afterwards.
+    findSecondsInput().vm.$emit('update:value', 20)
+    await nextTick()
+    await sendButton().trigger('click')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('a typed 31 survives the field unclamped and is refused at send with the field still showing 31', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    await typeSeconds('31')
+    expect(findSecondsInput().props('value'), 'the field must not clamp 31 down to 30').toBe(31)
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the out-of-range run never opened').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the field keeps showing what was typed').toBe('31')
   })
 })
 
@@ -287,10 +333,37 @@ describe('PlaygroundPage video size axis', () => {
     await nextTick()
     findCustomSizeInput().vm.$emit('update:value', '1280X720')
     await nextTick()
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
     await sendButton().trigger('click')
     await nextTick()
     expect(fetchMock, 'the ill-spelled run never opened').not.toHaveBeenCalled()
     expect(document.body.textContent ?? '').toContain(copy.en.videoSizeInvalid)
+    expectIdleRunControls(columnsBefore)
+    // The refusal is not a wedge: a legal spelling runs normally after.
+    findCustomSizeInput().vm.$emit('update:value', '1280x720')
+    await nextTick()
+    await sendButton().trigger('click')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  })
+
+  it.each(['', '   '])('a Custom spelling left %j (empty or blank only) is blocked before the wire with the explained warning', async (spelling) => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    findSelect('pg-video-size').vm.$emit('update:value', 'custom')
+    await nextTick()
+    findCustomSizeInput().vm.$emit('update:value', spelling)
+    await nextTick()
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the empty-spelling run never opened').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSizeInvalid)
+    expectIdleRunControls(columnsBefore)
+    // The refusal is not a wedge: a legal spelling runs normally after.
+    findCustomSizeInput().vm.$emit('update:value', '1280x720')
+    await nextTick()
+    await sendButton().trigger('click')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
   })
 
   it('the size dropdown offers exactly the ten presets followed by Custom', async () => {
@@ -312,5 +385,58 @@ describe('PlaygroundPage video size axis', () => {
     // A preset's label is the size string itself; only Custom gets prose.
     for (const o of options.slice(0, 10)) expect(o.label).toBe(o.value)
     expect(options[10].label).toBe(copy.en.videoSizeCustom)
+  })
+})
+
+describe('PlaygroundPage video controls: locale, presence, scoping', () => {
+  it('the Custom branch reads in the active locale: the option label and the free input placeholder', async () => {
+    await driveVideoBench('zh-CN')
+    const options = findSelect('pg-video-size').props('options')!
+    expect(options[10].value).toBe('custom')
+    expect(options[10].label, 'the Custom option reads in Chinese').toBe('\u81ea\u5b9a\u4e49')
+    findSelect('pg-video-size').vm.$emit('update:value', 'custom')
+    await nextTick()
+    expect(findCustomSizeInput().props('placeholder'), 'the placeholder reads in Chinese').toBe(
+      '\u5bbdx\u9ad8\uff0c\u5982 1280x720',
+    )
+  })
+
+  it('a picked size keeps its value across a locale switch while the Custom label follows the locale', async () => {
+    await driveVideoBench('en')
+    findSelect('pg-video-size').vm.$emit('update:value', '1280x720')
+    await nextTick()
+    expect(findSelect('pg-video-size').props('value')).toBe('1280x720')
+    expect(findSelect('pg-video-size').props('options')![10].label).toBe(copy.en.videoSizeCustom)
+    i18n!.global.locale.value = 'zh-CN'
+    await nextTick()
+    expect(findSelect('pg-video-size').props('options')![10].label, 'the Custom option follows the locale').toBe(
+      '\u81ea\u5b9a\u4e49',
+    )
+    expect(findSelect('pg-video-size').props('value'), 'the picked preset outlives the switch').toBe('1280x720')
+  })
+
+  it('the Custom branch free input exists only while Custom is picked', async () => {
+    await driveVideoBench()
+    expect(wrapper!.find('[data-testid="pg-video-size-custom"]').exists(), 'no custom input with the dropdown empty').toBe(false)
+    findSelect('pg-video-size').vm.$emit('update:value', '1920x1080')
+    await nextTick()
+    expect(wrapper!.find('[data-testid="pg-video-size-custom"]').exists(), 'no custom input while a preset is picked').toBe(false)
+    findSelect('pg-video-size').vm.$emit('update:value', 'custom')
+    await nextTick()
+    expect(wrapper!.find('[data-testid="pg-video-size-custom"]').exists(), 'the custom input unpacks under Custom').toBe(true)
+  })
+
+  it('a stale out-of-range duration only gates video runs, never text runs', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    await typeSeconds('31')
+    // Back to the text bench: the tab switch empties the selection, so a
+    // text-capable model is picked afresh — the only sendable combination.
+    wrapper!.findAllComponents(NTabs)[0].vm.$emit('update:value', 'text')
+    await nextTick()
+    modelsSelect().vm.$emit('update:value', ['text-only-model'])
+    await nextTick()
+    await sendButton().trigger('click')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
   })
 })
