@@ -9,6 +9,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Upgrading:** enabled mappings on video-output models that still bill in the
+plain per-token chat mode are no longer routed — video requests to them answer
+the gateway's 400 described under Changed — so move each one to per-second or
+per-million-tokens video billing with a filled-in price table, or disable it.
+While one stays enabled, saving the model or any other mapping on it is
+refused with error 12114 until that mapping is fixed. Before rolling back to
+a build that predates the mode, disable `video_token` mappings first: an
+older gateway routes them as ordinary per-token candidates and books a known
+zero cost.
+
+### Added
+
+- Video billing by million tokens, a new mode a video mapping can declare
+  (`video_token`). Its price table prices each resolution tier per million
+  tokens, and settlement multiplies the token count the upstream reports for
+  the finished task by that tier's price — the way the Volcengine Ark
+  Seedance models actually bill, with the query answer carrying the count.
+  Only a successfully generated video bills; failed, cancelled, and expired
+  tasks still bill nothing. A key's budget reserves every in-flight task's
+  priced bound, and a token-billed task's reserve is an upper bound: the
+  tier's widest documented pixel cell folded through the token estimate at 24
+  frames a second, priced, and padded with a tenth again, so it covers every
+  aspect the tier can render. The actual charge is usually lower, and a spend
+  past the reserve is billed as observed rather than clipped — a key can
+  finish a task slightly over its budget.
+
+- The Playground's video panel follows the wider request vocabulary: seconds
+  accepts 1–30, and size offers common presets per resolution tier plus a
+  custom `WIDTHxHEIGHT` entry.
+
+### Changed
+
+- The request vocabulary of `POST /v1/videos` is wider. `seconds` takes any
+  integer from 1 to 30 (an omitted or zero value still means the 4-second
+  default; the API previously took only 4, 8, and 12), and `size` takes any
+  `WIDTHxHEIGHT` — a lower-case `x` between two integers from 1 to 99999,
+  written without leading zeros (previously four fixed sizes; the default
+  `720x1280` is unchanged). A size prices at the resolution tier its total
+  pixel area sits nearest to, clamped at both ends: under 665,760 pixels
+  lands on 480P, below 1,497,600 on 720P, below 5,184,000 on 1080P, and from
+  5,184,000 up on 4K — so the 480P and 4K tiers are reachable end to end.
+
+- A video request that every candidate refused in-gateway — the mapping bills
+  some other quantity, the request's reference image does not match what the
+  model generates from, or the requested tier or clip length sits outside the
+  model's documented range — and that got no submit sent upstream now answers
+  400 with the error code `no_route_supports_request` and the last refusal as
+  its reason. The exhausted chain used to answer 502
+  `all_candidates_failed`, an upstream-failure shape that sent callers to
+  debug providers that never took part. The MiniMax-H3-Max four-second
+  refusal names the model as configured (`MiniMax-H3-Max generates 5 to 15
+  second clips…`).
+
+- MiniMax-H3-Max no longer silently downgrades a 1080P- or 4K-tier ask to
+  768P: the mapping is skipped, and a model with no other route gets the 400
+  above.
+
+- The wan 2.7 models' reference-image requirements are judged before submit:
+  `wan2.7-i2v`, which generates from a first frame, is skipped for a request
+  without a reference image, and `wan2.7-t2v`, which generates from text
+  only, is skipped for one that carries a reference. Both used to be
+  submitted and refused by the upstream.
+
+- On a model whose only declared output is video, every path that leaves a
+  mapping enabled — saving it enabled, the enable switch, and the automatic
+  enable after a first-passing retest — requires the mapping to bill per
+  second or per million tokens of video and to carry a price table.
+
+- While a video-output model still carries an enabled mapping billed in the
+  plain per-token chat mode, saving the model or any other mapping on it is
+  refused with error 12114 until that mapping is switched to a video billing
+  mode or disabled.
+
+- Enabled mappings on video-output models that still bill in the plain
+  per-token chat mode are no longer routed: video requests to them answer the
+  400 above instead of being submitted and booked as a known zero cost.
+
+- Video price tables accept only the four tier names — `480P`, `720P`,
+  `1080P`, `4K` — plus the generic tier, and tier names match
+  case-insensitively. Previously any name could be saved, and names matched
+  case-sensitively.
+
+- The per-million-tokens video mode can only be saved on Volcengine Ark
+  upstreams — the dialect whose query answers report token usage — and
+  switching a mapping between per-second and per-million-tokens billing
+  requires re-entering its price table, so a per-second number is never
+  reinterpreted as a per-million-tokens one.
+
+- Kling video tasks bill on the observed duration at millisecond precision;
+  the observed duration used to be rounded to whole seconds before pricing.
+
+- A video row in the request log reads its unit price from the task's pricing
+  snapshot instead of back-deriving it from cost and seconds, and an observed
+  duration with a fractional second shows as `5.5 s`.
+
+- The budget pre-gate counts only the candidates routing would admit. A
+  request whose every candidate the capability gates skipped — reference
+  image, tier, or clip length — and whose remaining mapping prices past the
+  key's ceiling now answers the route's 400 above instead of an ingress 429,
+  and a request to a purely token-billed model that prices past the ceiling
+  answers 429 at the door instead of reaching the upstream first.
+
+- Ark submits no longer carry the `camera_fixed` field.
+
 ### Fixed
 
 - The audit rows a request leaves behind can no longer come apart on a busy
@@ -23,6 +127,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cancellation and from every budget already spent, and the recorder pass's
   outer bound became a per-recorder runaway net sized never to bind a healthy
   write.
+
+- Wan 3.0 video tasks complete. The model reports its usage duration as a
+  decimal (`5.0`), which the completion parser refused — a task froze in
+  processing until it expired. Durations now parse as integers or decimals,
+  and a usage field that fails to parse no longer holds a completed task
+  hostage: the task completes and delivers its clip, with the cost recorded
+  as unknown.
+
+- A video task that completes without a price — no tier matched, or no tier
+  configured — or without observable usage records its cost as unknown
+  instead of a known zero.
+
+- A MiniMax task whose completion reports neither `output_seconds` nor a
+  duration echo bills at the requested seconds; it used to be booked as zero
+  seconds and a known zero cost.
 
 ## [0.2.9] - 2026-10-27
 
