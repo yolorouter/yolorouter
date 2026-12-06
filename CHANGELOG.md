@@ -9,12 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Upgrading:** a mapping on a video model that still bills in the ordinary
-chat mode (Per million tokens in the console) is no longer used for video
-requests — a video request that only such mappings could serve now answers
-the gateway's 400 described under Changed. On a model whose only output is
-video, move each such mapping to per-second or per-million-tokens video
-billing with a filled-in price table, or disable it; while one stays
+**Upgrading:** an enabled mapping on a video model that still bills in the
+ordinary chat mode (Per million tokens in the console) is no longer used for
+video requests — a video request that only such mappings could serve now
+answers the gateway's 400 described under Changed. On a model whose only
+output is video, move each such mapping to per-second or per-million-tokens
+video billing with a filled-in price table, or disable it; while one stays
 enabled, saving the model or any other mapping on it is refused with error
 12114 until that mapping is fixed. A model that also outputs text keeps
 using such a mapping for chat. Before rolling back to a build that predates
