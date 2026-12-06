@@ -1058,7 +1058,10 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 	// asking for an enabled row is judged against the enabled rules even
 	// though a failing probe would have left nothing stored. Resolving the
 	// billing declaration here also surfaces its own rejections before the
-	// probe rather than after it.
+	// probe rather than after it. The row this path inserts exists only once
+	// the verdict is in, so the same rules are asserted again right before
+	// that insert (createCandidateWithProbeResults), against the model as it
+	// stands by then.
 	upstreamBaseURL, err := s.billingDeclarationUpstream(input.ProviderID, input.BillingMode)
 	if err != nil {
 		return nil, err
@@ -1126,6 +1129,26 @@ func (s *ModelService) createCandidateWithProbeResults(
 	managementStatus := model.ModelCandidateStatusDisabled
 	if input.ManagementStatus == model.ModelCandidateStatusEnabled && report.Basic.Passed() {
 		managementStatus = model.ModelCandidateStatusEnabled
+		// The enable was judged before the probe went upstream, against the
+		// model as it stood then. A probe is seconds of round trips, so the
+		// same save rules are asserted once more against the model as it
+		// stands now, the moment before the row lands. A refusal stores the
+		// row disabled with its verdict — what a save asking for a disabled
+		// row always produces — instead of enabling it into a state the
+		// rules refuse. Any other failure is the error it is.
+		if err := s.validateCandidateSaveConsistency(modelID, 0, candidateDeclaration{
+			providerID:     input.ProviderID,
+			enabled:        true,
+			billingMode:    billingMode,
+			imageTiersJSON: tiersJSON,
+			videoTiersJSON: videoTiersJSON,
+			maxOutput:      input.MaxOutput,
+		}); err != nil {
+			if !isSaveRuleRefusal(err) {
+				return nil, err
+			}
+			managementStatus = model.ModelCandidateStatusDisabled
+		}
 	}
 	commit := toProbeCommit(report)
 	// A brand-new row has no stored status to preserve, so an inconclusive probe

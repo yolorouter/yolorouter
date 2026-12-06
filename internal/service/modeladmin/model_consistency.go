@@ -14,7 +14,8 @@ package modeladmin
 // background queue's probe commit and its already-passed fulfill, a retest's
 // armed mode, a discarded verdict's recommit, and the probe an edit
 // triggers. A probe's enable legs are judged once more after the probe, the
-// moment before its verdict commits: a probe is seconds upstream, and the
+// moment before its verdict commits — for a mapping that does not exist yet,
+// the moment before it is inserted: a probe is seconds upstream, and the
 // model's declaration may have moved while it ran. The save-time rules
 // re-assert the siblings; the enable-path gates judge only the row being
 // flipped, because nothing else changed.
@@ -203,6 +204,16 @@ func (s *ModelService) rejudgeEnableAfterProbe(ctx context.Context, candidateID 
 		}
 	}
 	return false, false, nil
+}
+
+// isSaveRuleRefusal reports whether an error raised by the consistency rules
+// is one of their verdicts — a declaration the rules refuse — rather than a
+// failed read. A save that has already spent its probe turns a refusal into a
+// disabled row; a failed read stays the error it is.
+func isSaveRuleRefusal(err error) bool {
+	return errors.Is(err, errcode.ErrModelImageBillingMismatch) ||
+		errors.Is(err, errcode.ErrModelVideoBillingMismatch) ||
+		errors.Is(err, errcode.ErrModelMaxOutputExceedsContext)
 }
 
 // validateModelCandidateConsistency applies the cross-entity invariants

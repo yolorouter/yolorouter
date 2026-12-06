@@ -904,6 +904,29 @@ func TestVideoBillingArmedEnable(t *testing.T) {
 		}
 	})
 
+	t.Run("the model turning video-only during a test-and-create probe lands the row disabled with its verdict", func(t *testing.T) {
+		client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
+		// This path has no row to re-judge while the probe is upstream — the
+		// row is inserted only once the verdict is in — so the enable it was
+		// asked for is judged again right before that insert.
+		textID := consistencyCreateModel(t, svc, modeladmin.CreateModelInput{Name: "vidarm-midprobe-testcreate"})
+		client.SideEffect = func() { modelToVideoOnly(t, textID) }
+		defer func() { client.SideEffect = nil }()
+		res, err := svc.TestAndCreateCandidate(t.Context(), textID, modeladmin.CreateCandidateInput{
+			ProviderID: plain.ID, ProviderModelName: "vidarm-midprobe-testcreate-real",
+			BillingMode:      model.BillingModeToken,
+			ManagementStatus: model.ModelCandidateStatusEnabled,
+		}, now)
+		if err != nil || !res.Created {
+			t.Fatalf("test-and-create with enable: created=%v err=%v", res.Created, err)
+		}
+		stored := loadCandidate(t, db, res.Candidate.ID)
+		if stored.VerificationStatus != model.ModelVerificationStatusPassed || stored.ManagementStatus != model.ModelCandidateStatusDisabled {
+			t.Fatalf("verdict = verification %d / status %d, want the pass recorded, the row disabled",
+				stored.VerificationStatus, stored.ManagementStatus)
+		}
+	})
+
 	t.Run("startup recovery settles an already-passed armed row without enabling", func(t *testing.T) {
 		id := videoBillingModel(t, svc, "vidarm-recovery")
 		row := seedVideoCandidate(t, db, id, videoCandidateSeed{
