@@ -258,12 +258,13 @@ func TestVideoPayloadSupportsVerdicts(t *testing.T) {
 		t.Fatalf("openai-dialect candidate must be refused, got %+v", v)
 	}
 	// A DashScope candidate of a family the dialect does not encode is
-	// refused per candidate.
+	// refused per candidate — locally, which is what the terminal 400 keys
+	// on when every candidate is refused this way.
 	prev := isDashScopeBase
 	isDashScopeBase = func(string) bool { return true }
 	t.Cleanup(func() { isDashScopeBase = prev })
-	if v := payload.Supports(Candidate{ProviderModelName: "qwen-video-9", BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); v.OK {
-		t.Fatalf("non-wan family must be refused, got %+v", v)
+	if v := payload.Supports(Candidate{ProviderModelName: "qwen-video-9", BillingMode: BillingModeVideo, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}); v.OK || !v.LocalRefusal {
+		t.Fatalf("non-wan family must be refused locally, got %+v", v)
 	}
 	// The frameless ask is served by every wan family except the
 	// first-frame model, whose gate refuses it.
@@ -469,14 +470,41 @@ func TestVideoPayloadKlingWhitelistVerdicts(t *testing.T) {
 	t.Cleanup(func() { isKlingBase = prev })
 	// The model name rides in the submit path, so a name without an
 	// endpoint would dial a route that does not exist — refused per
-	// candidate, the same shape the wan family gate takes.
+	// candidate, locally, with its own reason: the same shape the wan
+	// family gate takes.
 	v := payload.Supports(Candidate{ProviderModelName: "kling-2.6", BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"})
-	if v.OK || v.Reason != klingModelUnsupported {
-		t.Fatalf("a model off the endpoint list must be refused with its own reason, got %+v", v)
+	if v.OK || v.Reason != klingModelUnsupported || !v.LocalRefusal {
+		t.Fatalf("a model off the endpoint list must be refused locally with its own reason, got %+v", v)
 	}
 	for _, name := range []string{"kling-3.0", "kling-3.0-turbo"} {
 		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"}); !v.OK {
 			t.Fatalf("endpoint-listed model %q must be supported, got %+v", name, v)
+		}
+	}
+}
+
+// The MiniMax name gate takes the shape the wan family and Kling endpoint
+// gates do: a model name outside the dialect's enum is refused locally —
+// nothing is sent upstream — and the listed names pass it on to the gates
+// after it.
+func TestVideoPayloadMiniMaxNameVerdict(t *testing.T) {
+	// An eight-second ask: inside both listed models' range, so what the
+	// verdict reports below is the name gate alone.
+	payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{"model": "m", "prompt": "p", "seconds": 8}))
+	if rej != nil {
+		t.Fatalf("admit refused: %+v", rej)
+	}
+	prev := isMiniMaxBase
+	isMiniMaxBase = func(string) bool { return true }
+	t.Cleanup(func() { isMiniMaxBase = prev })
+	const base = "https://api.minimax.io"
+	v := payload.Supports(Candidate{ProviderModelName: "MiniMax-Hailuo-2.3", BillingMode: BillingModeVideo, BaseURL: base})
+	if v.OK || v.Reason != minimaxModelUnsupported || !v.LocalRefusal {
+		t.Fatalf("a model outside the enum must be refused locally with its own reason, got %+v", v)
+	}
+	for _, name := range []string{"MiniMax-H3", "MiniMax-H3-Max"} {
+		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: base}); !v.OK {
+			t.Fatalf("enum model %q must pass the name gate, got %+v", name, v)
 		}
 	}
 }
