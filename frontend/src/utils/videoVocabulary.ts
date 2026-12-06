@@ -15,8 +15,9 @@
 //     of up to five digits each, no leading zeros, no sign, no
 //     whitespace. One spelling, no repair guessed at. Mirrors the
 //     sizePattern regular expression in
-//     internal/protocols/videos/videos.go (whose copy keeps two extra
-//     capture groups for reading the two sides back out).
+//     internal/protocols/videos/videos.go — the backend's pattern has
+//     two extra capture groups for reading the two sides back out; this
+//     one drops them.
 //
 // videoVocabulary.test.ts pins both edges.
 

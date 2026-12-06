@@ -143,8 +143,10 @@ function expectIdleRunControls(columnsBefore: number) {
   expect(wrapper!.findAll('article.pg-column').length, 'the refusal leaves the column set untouched').toBe(columnsBefore)
 }
 
-// The seconds field's real inner <input>: setValue types into it, blur
-// is what commits the displayed text to the component value.
+// The seconds field's real inner <input>: setValue types into it so the
+// value travels the control's own commit path — with no precision set,
+// naive-ui commits while typing, and blur is where a clamp or a round
+// would fire. A direct emit helper would bypass all of that.
 async function typeSeconds(text: string) {
   const innerInput = findSecondsInput().find('input')
   await innerInput.setValue(text)
@@ -301,6 +303,23 @@ describe('PlaygroundPage video seconds axis', () => {
     expect(fetchMock, 'the out-of-range run never opened').not.toHaveBeenCalled()
     expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
     expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the field keeps showing what was typed').toBe('31')
+  })
+
+  it('a typed 0 stays visible in the field after the blur and is refused at send', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    await typeSeconds('0')
+    // The typed 0 must still read as 0: an empty-looking box means "walk
+    // the dialect default", and a 0 ask is an out-of-range ask — it must
+    // meet its warning, not impersonate a cleared field.
+    expect((findSecondsInput().find('input').element as HTMLInputElement).value, 'the box keeps showing the typed 0 after the blur').toBe('0')
+    expect(findSecondsInput().props('value'), 'the component value is the typed 0').toBe(0)
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the zero run never opened').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+    expectIdleRunControls(columnsBefore)
   })
 })
 

@@ -33,7 +33,7 @@ export default {
   videoSeconds: '时长（秒）',
   videoSeconds_tip: '视频时长，填 1–30 的整数秒（默认 4），统一应用于全部所选模型；留空按默认。',
   videoSize: '尺寸',
-  videoSize_tip: '视频分辨率：从常用尺寸里选，或选「自定义」填「宽x高」（如 1280x720）；统一应用于全部所选模型，留空按默认（720x1280）。',
+  videoSize_tip: '视频分辨率：从常用尺寸里选，或选「自定义」填「宽x高」（如 1280x720）；统一应用于全部所选模型；留空按默认（720x1280）。',
   videoSizeCustom: '自定义',
   videoSizeCustomPlaceholder: '宽x高，如 1280x720',
   videoSecondsInvalid: '视频时长须为 1–30 的整数秒',

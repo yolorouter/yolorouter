@@ -191,8 +191,20 @@
                    either — a whole-second-only field would collapse 4.5
                    into 5 on blur, dressing a fractional ask up as a
                    legal one; a fraction passes through intact and the
-                   same send gate refuses it with its own warning. -->
-              <NInputNumber v-model:value="videoSeconds" class="pg-video-seconds" data-testid="pg-video-seconds" />
+                   same send gate refuses it with its own warning. The
+                   explicit :format covers the one hole the library's own
+                   blur path leaves: it writes String(value || '') into
+                   the box, which paints a typed 0 as an empty-looking
+                   field — and empty means "walk the default", not 0.
+                   Formatting on our own keeps the typed 0 visible as 0
+                   instead of leaning on the next re-render to paint it
+                   back. -->
+              <NInputNumber
+                v-model:value="videoSeconds"
+                class="pg-video-seconds"
+                :format="(v: number | null) => (v === null ? '' : String(v))"
+                data-testid="pg-video-seconds"
+              />
             </NFormItem>
             <NFormItem>
               <template #label>
@@ -502,10 +514,13 @@ const audioFormatOptions = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'].map((f) 
 // The video modality's two shared axes. Seconds is a free whole-second
 // input (default 4): the dialect's vocabulary is the 1–30 range itself,
 // not a preset list, and the value is judged at send time rather than
-// rewritten by the field — no min/max clamp and no precision, so a 31 or
-// a 4.5 arrives at the send gate exactly as typed and meets its warning
+// rewritten by the field — no min/max clamp and no precision, so the
+// typed VALUE is neither clamped nor rounded on its way to the send
+// gate: a 31 or a 4.5 reaches it unchanged and meets its own warning
 // there (a whole-second-only precision would collapse 4.5 into 5 on
-// blur, dressing a fractional ask up as a legal one). Size offers the
+// blur, dressing a fractional ask up as a legal one). The control's own
+// text normalization (a leading 0 drops, 1e2 spells 100) reshapes the
+// displayed spelling only — never the number. Size offers the
 // common WIDTHxHEIGHT presets plus a Custom branch whose free input is
 // judged by the backend's own pattern (videoVocabulary.ts); submitting
 // it trimmed is what the payload sends. Unset (cleared) leaves the
