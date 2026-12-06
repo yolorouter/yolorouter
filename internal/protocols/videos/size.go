@@ -36,7 +36,10 @@ const (
 // tier; the ends clamp, so a count below the first midpoint is the base
 // tier and one above the last is the top tier.
 func SizeToTier(width, height int) string {
-	pixels := width * height
+	// The pixel count and its double are held in int64 before they compare:
+	// the widest legal size is about ten billion pixels, which a 32-bit int
+	// cannot hold, and an overflowed count would fold onto the wrong tier.
+	pixels := int64(width) * int64(height)
 	switch {
 	case 2*pixels < tier480PArea+tier720PArea:
 		return Tier480P
