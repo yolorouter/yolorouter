@@ -124,10 +124,12 @@
                EVERY selected column of the run — a comparison varies the
                model, not the sampling. Only parameters the gateway dialects
                actually declare are exposed: the text family below, the
-               image family's two axes (size and count), or the audio
-               family's one axis (the response format). The VOICE is not
-               here by design — it is the run's one per-column exception,
-               and each column gets its own control below. -->
+               image family's two axes (size and count), the audio
+               family's one axis (the response format), or the video
+               family's two axes (whole-second duration and WIDTHxHEIGHT
+               size). The VOICE is not here by design — it is the run's
+               one per-column exception, and each column gets its own
+               control below. -->
           <div v-if="modality === 'text'" class="pg-params">
             <NFormItem>
               <template #label>
@@ -181,13 +183,30 @@
               <template #label>
                 <HelpLabel :tip="t('playground.videoSeconds_tip')">{{ t('playground.videoSeconds') }}</HelpLabel>
               </template>
-              <NSelect v-model:value="videoSeconds" class="pg-video-seconds" clearable :options="videoSecondsOptions" data-testid="pg-video-seconds" />
+              <!-- A number input, not a preset dropdown: the dialect takes
+                   any whole second from 1 to 30. No :min/:max — a clamp
+                   would quietly rewrite 31 into 30 on blur, and an
+                   out-of-range ask must meet its warning (the send gate
+                   below), not a silent different clip. -->
+              <NInputNumber v-model:value="videoSeconds" class="pg-video-seconds" :precision="0" data-testid="pg-video-seconds" />
             </NFormItem>
             <NFormItem>
               <template #label>
                 <HelpLabel :tip="t('playground.videoSize_tip')">{{ t('playground.videoSize') }}</HelpLabel>
               </template>
-              <NSelect v-model:value="videoSize" class="pg-video-size" clearable :options="videoSizeOptions" data-testid="pg-video-size" />
+              <!-- Presets first, then the Custom branch: picking Custom
+                   unpacks the free WIDTHxHEIGHT input right below, judged
+                   by the same pattern the backend judges it by. -->
+              <div class="pg-video-size-block">
+                <NSelect v-model:value="videoSize" class="pg-video-size" clearable :options="videoSizeOptions" data-testid="pg-video-size" />
+                <NInput
+                  v-if="videoSize === 'custom'"
+                  v-model:value="videoSizeCustom"
+                  class="pg-video-size-custom"
+                  :placeholder="t('playground.videoSizeCustomPlaceholder')"
+                  data-testid="pg-video-size-custom"
+                />
+              </div>
             </NFormItem>
           </div>
 
@@ -435,6 +454,7 @@ import {
 import { foldEvent, initialColumns, type DemuxColumn, type DemuxColumnState } from '../../api/playgroundDemux'
 import { formatMicros } from '../../utils/money'
 import { formatDuration } from '../../utils/format'
+import { isValidVideoSeconds, isValidVideoSize } from '../../utils/videoSize'
 import { maxAttachableImageBytes } from './attachLimit'
 
 const { t } = useI18n()
@@ -475,13 +495,33 @@ const imageSizeOptions = ['512x512', '768x768', '1024x1024', '1024x1536', '1536x
 const audioFormat = ref<string | null>(null)
 const audioFormatOptions = ['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm'].map((f) => ({ label: f, value: f }))
 
-// The video modality's two shared axes, in the videos dialect's own
-// vocabulary. Unset (cleared) leaves the dialect's own defaults in force
+// The video modality's two shared axes. Seconds is a free whole-second
+// input (default 4): the dialect's vocabulary is the 1–30 range itself,
+// not a preset list, and the value is judged at send time rather than
+// clamped by the field. Size offers the common WIDTHxHEIGHT presets plus
+// a Custom branch whose free input is judged by the backend's own
+// pattern (videoSize.ts); submitting it trimmed is what the payload
+// sends. Unset (cleared) leaves the dialect's own defaults in force
 // upstream — the page refuses to invent values on the dialect's behalf.
-const videoSeconds = ref<number | null>(null)
-const videoSecondsOptions = [4, 8, 12].map((s) => ({ label: String(s), value: s }))
+const videoSeconds = ref<number | null>(4)
 const videoSize = ref<string | null>(null)
-const videoSizeOptions = ['720x1280', '1280x720', '1024x1792', '1792x1024'].map((s) => ({ label: s, value: s }))
+const videoSizeCustom = ref('')
+const VIDEO_SIZE_PRESETS = [
+  '854x480',
+  '480x854',
+  '1280x720',
+  '720x1280',
+  '1920x1080',
+  '1080x1920',
+  '3840x2160',
+  '2160x3840',
+  '1024x1792',
+  '1792x1024',
+]
+const videoSizeOptions = computed(() => [
+  ...VIDEO_SIZE_PRESETS.map((s) => ({ label: s, value: s })),
+  { label: t('playground.videoSizeCustom'), value: 'custom' },
+])
 
 // The video run's elapsed-render clock. A video column's only honest
 // in-progress facts are "still rendering" and how long it has been — its
@@ -741,6 +781,23 @@ async function onSend() {
     return
   }
 
+  // The video run's two axes are judged against the backend's own
+  // vocabulary (videoSize.ts is the exact mirror) BEFORE the request
+  // leaves: the endpoint 400s the whole run on either axis, so the send
+  // click is the last place a refusal can still be explained.
+  // Duration: the field deliberately does not clamp, so an out-of-range
+  // ask arrives here intact and is refused with its own warning.
+  if (modality.value === 'video' && videoSeconds.value != null && !isValidVideoSeconds(videoSeconds.value)) {
+    message.warning(t('playground.videoSecondsInvalid'))
+    return
+  }
+  // Custom size: judged on the trimmed value — the trim is exactly what
+  // the payload would send, so the gate judges what would hit the wire.
+  if (modality.value === 'video' && videoSize.value === 'custom' && !isValidVideoSize(videoSizeCustom.value.trim())) {
+    message.warning(t('playground.videoSizeInvalid'))
+    return
+  }
+
   // A (re)run starts from a fresh column set built from the CURRENT
   // selection — the previous run's columns are replaced, never appended
   // to, so stale results cannot masquerade as part of the new comparison.
@@ -794,7 +851,10 @@ async function onSend() {
               request: { prompt: prompt.value },
               params: {
                 seconds: videoSeconds.value ?? undefined,
-                size: videoSize.value || undefined,
+                size:
+                  videoSize.value === 'custom'
+                    ? videoSizeCustom.value.trim() || undefined
+                    : videoSize.value || undefined,
               },
             }
           : {
@@ -1036,6 +1096,21 @@ function applyEvent(ev: Parameters<typeof foldEvent>[1]) {
 
 .pg-param-number {
   width: 100%;
+}
+
+/* The video axes: the seconds input fills the row like the other
+   parameter controls, and the size form item stacks the Custom branch's
+   spelling input directly beneath the select inside the same row. */
+.pg-video-seconds,
+.pg-video-size-block,
+.pg-video-size-custom {
+  width: 100%;
+}
+
+.pg-video-size-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 /* The bench's pinned foot: outside the scrolling body, so the run

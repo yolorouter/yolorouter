@@ -146,6 +146,18 @@ function findSelect(marker: string): SelectWrapper {
 const modelsSelect = () => findSelect('pg-models-select')
 const keySelect = () => findSelect('pg-key-select')
 
+// The NInputNumber controls, located by marker class (the temperature /
+// max-tokens pair shares one unmarked class, so position stays their
+// address; this helper is for the one marked input, the video seconds
+// field).
+type NumberInputProps = { value?: number | null }
+type NumberInputWrapper = VueWrapper<unknown, ComponentPublicInstance<NumberInputProps>>
+function findNumberInput(marker: string): NumberInputWrapper {
+  const inp = wrapper!.findAllComponents(NInputNumber).find((s) => s.classes().includes(marker))
+  expect(inp, `number input with class ${marker} rendered`).toBeTruthy()
+  return inp as unknown as NumberInputWrapper
+}
+
 // The modality tab group's current value (the controlled half of the tab
 // switch; the tests emit the update half directly).
 function modalityTabValue(): string | number | undefined {
@@ -531,9 +543,10 @@ describe('PlaygroundPage video modality', () => {
     keySelect().vm.$emit('update:value', 7)
     modelsSelect().vm.$emit('update:value', ['video-only-model'])
     await nextTick()
-    // The shared parameter row is the video family: seconds and size.
+    // The shared parameter row is the video family: the seconds number
+    // input and the size preset select.
     expect(document.querySelector('[data-testid="pg-video-params"]')).not.toBeNull()
-    findSelect('pg-video-seconds').vm.$emit('update:value', 8)
+    findNumberInput('pg-video-seconds').vm.$emit('update:value', 8)
     findSelect('pg-video-size').vm.$emit('update:value', '1280x720')
     await nextTick()
     const promptBox = wrapper!.findAll('textarea')[0]

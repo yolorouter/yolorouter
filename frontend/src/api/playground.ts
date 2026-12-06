@@ -76,10 +76,12 @@ export interface PlaygroundAudioParams {
 }
 
 /**
- * The video modality's two shared axes — clip seconds and size, both in
- * the videos dialect's own vocabulary (seconds 4/8/12; the four
- * WIDTHxHEIGHT sizes). Unset members leave the dialect's own defaults in
- * force upstream.
+ * The video modality's two shared axes — clip seconds and size. Seconds
+ * is a whole number from 1 to 30; size is one of the console's
+ * WIDTHxHEIGHT presets or any custom WIDTHxHEIGHT spelling the videos
+ * dialect accepts (lowercase x, each side a whole number from 1 to
+ * 99999). Unset members leave the dialect's own defaults in force
+ * upstream.
  */
 export interface PlaygroundVideoParams {
   seconds?: number
