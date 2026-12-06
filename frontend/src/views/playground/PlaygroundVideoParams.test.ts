@@ -144,11 +144,10 @@ function expectIdleRunControls(columnsBefore: number) {
 }
 
 // The seconds field's real inner <input>, driven the way a browser does:
-// focus, type, then leave the field. With an explicit format and no
-// parse, naive-ui commits nothing while the text is being typed — the
-// blur is the commit. Taking the real path matters because it is where
-// a clamp or a rounding step would fire; a direct emit helper bypasses
-// the control entirely.
+// focus, type, then leave the field. Taking the real path matters
+// because the blur is where a clamp or a rounding step would fire and
+// it is the moment the typed-0 display is judged; a direct emit helper
+// bypasses the control entirely.
 async function typeSeconds(text: string) {
   const innerInput = findSecondsInput().find('input')
   await innerInput.trigger('focus')
@@ -269,10 +268,37 @@ describe('PlaygroundPage video seconds axis', () => {
   it('a typed duration of 20 rides the payload as seconds 20', async () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
-    findSecondsInput().vm.$emit('update:value', 20)
-    await nextTick()
+    await typeSeconds('20')
     const payload = await sendOnce(fetchMock)
     expect(payload.params.seconds).toBe(20)
+  })
+
+  it('a duration typed while the field still has focus rides the run', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    const innerInput = findSecondsInput().find('input')
+    await innerInput.trigger('focus')
+    await innerInput.setValue('20')
+    // No blur in between: the text commits as it is typed, so the run
+    // carries what the box shows — the send gate must never read a
+    // value from before the typing, wherever a click leaves the focus.
+    expect(findSecondsInput().props('value'), 'the typed text is committed while typing').toBe(20)
+    const payload = await sendOnce(fetchMock)
+    expect(payload.params.seconds, 'the run carries the duration still in the box').toBe(20)
+  })
+
+  it('an out-of-range duration typed while the field still has focus is refused before the wire', async () => {
+    const fetchMock = stubRunFetch()
+    await driveVideoBench()
+    const innerInput = findSecondsInput().find('input')
+    await innerInput.trigger('focus')
+    await innerInput.setValue('31')
+    const columnsBefore = wrapper!.findAll('article.pg-column').length
+    await sendButton().trigger('click')
+    await nextTick()
+    expect(fetchMock, 'the out-of-range run never opened, focused field or not').not.toHaveBeenCalled()
+    expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
+    expectIdleRunControls(columnsBefore)
   })
 
   it('a cleared duration rides no seconds field at all (the dialect default applies upstream)', async () => {
@@ -302,8 +328,9 @@ describe('PlaygroundPage video seconds axis', () => {
     const fetchMock = stubRunFetch()
     await driveVideoBench()
     // The field respells what was typed its own way — a leading 0 drops,
-    // an exponent is written out. The number meant does not change, and
-    // the send gate judges that number, not the spelling.
+    // an exponent is written out. The number these two spellings name
+    // does not change, and the send gate judges that number, not the
+    // spelling.
     await typeSeconds('04')
     expect(findSecondsInput().props('value'), 'a leading 0 is spelling, not another number').toBe(4)
     expect((findSecondsInput().find('input').element as HTMLInputElement).value).toBe('4')
@@ -314,20 +341,6 @@ describe('PlaygroundPage video seconds axis', () => {
     await nextTick()
     expect(fetchMock, '100 seconds is out of range whatever spelling produced it').not.toHaveBeenCalled()
     expect(document.body.textContent ?? '').toContain(copy.en.videoSecondsInvalid)
-  })
-
-  it('what is typed is not committed until the field is left', async () => {
-    await driveVideoBench()
-    const innerInput = findSecondsInput().find('input')
-    await innerInput.setValue('20')
-    // The text is in the box, but the value behind the field is still the
-    // old one: nothing commits while the typing is going on.
-    expect((innerInput.element as HTMLInputElement).value).toBe('20')
-    expect(findSecondsInput().props('value'), 'typing alone commits nothing').toBe(4)
-    await innerInput.trigger('blur')
-    await nextTick()
-    expect(findSecondsInput().props('value'), 'leaving the field commits what was typed').toBe(20)
-    expect((innerInput.element as HTMLInputElement).value, 'the box keeps showing the typed 20').toBe('20')
   })
 
   it('a duration of 31 is refused before the wire with the explained warning, no request', async () => {
