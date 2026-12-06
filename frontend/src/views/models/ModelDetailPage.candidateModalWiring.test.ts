@@ -1,21 +1,20 @@
 // @vitest-environment happy-dom
 //
-// The model detail page's wiring of the mapping editor: the editor judges a
-// mapping's billing against the model's declared outputs — which video
-// billing modes it may offer, whether the row can be enabled — and that
-// declaration reaches the adding editor through exactly one seam: the page
-// passing the loaded model's output_modalities as the editor's prop. The
-// editor's own suite injects the prop through a test host, so without this
-// case a page that dropped the binding would go unnoticed. The editor is
-// stubbed out here: the page's props are the subject, not the editor's
-// behavior.
+// The model detail page's wiring of the mapping editor: when the model
+// outputs video, the editor preselects a NEW mapping's billing mode from the
+// chosen provider, and it knows the model's outputs only through what the
+// page passes it — the loaded model's output_modalities, handed to the adding
+// editor as a prop. The editor's own suite injects the prop through a test
+// host, so without this case a page that dropped the binding would go
+// unnoticed. The editor is stubbed out here: the page's props are the
+// subject, not the editor's behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createRouter, createMemoryHistory } from 'vue-router'
 import { createI18n } from 'vue-i18n'
 import naive from 'naive-ui'
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent } from 'vue'
 
 import { getModel, getModelImpact, type Model } from '../../api/models'
 import { listModelsForProvider } from '../../api/providers'
@@ -142,6 +141,5 @@ describe('ModelDetailPage mapping-editor wiring', () => {
       expect(editors, 'mapping editors rendered').toHaveLength(2)
       expect(editors[0].props('outputModalities')).toEqual(['video'])
     })
-    await nextTick()
   })
 })
