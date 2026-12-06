@@ -15,12 +15,13 @@ video requests — a video request that only such mappings could serve now
 answers the gateway's 400 described under Changed. On a model whose only
 output is video, move each such mapping to per-second or per-million-tokens
 video billing with a filled-in price table, or disable it; while one stays
-enabled, saving the model or any other mapping on it is refused with error
-12114 until that mapping is fixed. A model that also outputs text keeps
-using such a mapping for chat. Before rolling back to a build that predates
-the mode, disable `video_token` mappings first: an older gateway uses them
-for video as ordinary per-million-tokens candidates
-and books a known zero cost.
+enabled, saving the model or any other mapping on it is refused until that
+mapping is fixed — with error 12114, which the console shows as a sentence
+naming the billing mode the mapping needs rather than as the number. A
+model that also outputs text keeps using such a mapping for chat. Before
+rolling back to a build that predates the mode, disable `video_token`
+mappings first: an older gateway uses them for video as ordinary
+per-million-tokens candidates and books a known zero cost.
 
 ### Added
 
@@ -127,8 +128,12 @@ and books a known zero cost.
   the observed duration used to be rounded to whole seconds before pricing.
 
 - A video row in the request log reads its unit price from the task's pricing
-  snapshot instead of back-deriving it from cost and seconds, and an observed
-  duration with a fractional second shows as `5.5 s`.
+  snapshot instead of back-deriving it from cost and seconds: a per-second row
+  shows `CNY/s`, a token-billed row keeps its token breakdown with
+  `CNY/M tokens` underneath, and a row with no readable snapshot shows an
+  em-dash rather than a derived price. The detail page gains a Video unit
+  price field reading the same snapshot, and an observed duration with a
+  fractional second shows as `5.5 s`.
 
 - The budget check before submission counts only the candidates that pass
   the same billing-mode and range gates as routing. An over-budget request
