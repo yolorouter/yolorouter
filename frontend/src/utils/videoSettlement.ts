@@ -27,10 +27,13 @@ export interface VideoPricingSnapshot {
 // parseVideoPricingSnapshot reads the raw snapshot JSON a video settlement
 // wrote. Anything that is not a well-formed snapshot — empty string (rows
 // not billed as video, or settled before the snapshot existed), broken
-// JSON, a missing field, an unknown billing mode, or a unit price that is
-// not a finite non-negative number — reads as "no snapshot" (null). Null,
-// never a fabricated zero: the same honesty rule the settled_* price
-// display follows, because an absent price must not render as "0 CNY".
+// JSON, a missing billing mode or unit price, an unknown billing mode, or
+// a unit price that is not a finite non-negative number — reads as "no
+// snapshot" (null). Null, never a fabricated zero: the same honesty rule
+// the settled_* price display follows, because an absent price must not
+// render as "0 CNY". The resolution tier is display metadata the UI never
+// reads, so it is not required: a snapshot without it (or with a
+// non-string value) still prices the row and carries resolution "".
 export function parseVideoPricingSnapshot(raw: string): VideoPricingSnapshot | null {
   if (!raw) return null
   let parsed: unknown
@@ -43,23 +46,32 @@ export function parseVideoPricingSnapshot(raw: string): VideoPricingSnapshot | n
   const record = parsed as Record<string, unknown>
   const billingMode = record.billing_mode
   if (billingMode !== 'video' && billingMode !== 'video_token') return null
-  if (typeof record.resolution !== 'string') return null
   const unitPrice = record.unit_price
   if (typeof unitPrice !== 'number' || !Number.isFinite(unitPrice) || unitPrice < 0) return null
-  return { billing_mode: billingMode, resolution: record.resolution, unit_price: unitPrice }
+  return {
+    billing_mode: billingMode,
+    resolution: typeof record.resolution === 'string' ? record.resolution : '',
+    unit_price: unitPrice,
+  }
 }
 
 // formatVideoSeconds renders a video row's delivered duration for display:
-// the millisecond observation when present (one decimal only when the
-// milliseconds are not whole seconds — 5500 reads "5.5", 12000 reads
-// "12"), falling back to the rounded whole-second column for rows that
-// predate the millisecond field. The list usage cell and the detail
-// duration field share this one function, so a row never reads "5.5" on
-// one surface and "6" (the rounded value) on the other.
+// the millisecond observation when present (whole seconds read as an
+// integer — 12000 reads "12"; everything else keeps exactly one decimal,
+// 999 rounding up to "1.0", 5500 reading "5.5"), falling back to the
+// rounded whole-second column for rows that predate the millisecond
+// field. The one-decimal rounding goes through integer tenths
+// (Math.round(usageMs / 100)) so an exact half-tenth (x.x5 s) always
+// rounds up: 1550 and 2550 sit on opposite sides of the binary
+// representation boundary, and a float toFixed would read them "1.6" and
+// "2.5" — the integer path reads both "…6". The list usage cell and the
+// detail duration field share this one function, so a row never reads
+// "5.5" on one surface and "6" (the rounded value) on the other.
 export function formatVideoSeconds(usageMs: number | null, usageSeconds: number): string {
   if (usageMs == null) return String(usageSeconds)
   if (usageMs % 1000 === 0) return String(usageMs / 1000)
-  return (usageMs / 1000).toFixed(1)
+  const tenths = Math.round(usageMs / 100)
+  return `${Math.floor(tenths / 10)}.${tenths % 10}`
 }
 
 // videoUnitPriceLine renders the snapshot's unit price in the row's own

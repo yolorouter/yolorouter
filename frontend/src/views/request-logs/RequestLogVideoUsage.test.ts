@@ -352,6 +352,61 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogListPage video usage cell (%s)
       secondsLine(locale, '0', perMillionPrice(locale, '70')),
     )
   })
+
+  it('treats zero milliseconds as unobserved and shows no seconds line', async () => {
+    // usage_ms 0 is "nothing observed", not a zero-second delivery — the
+    // cell falls through to the unmeasured rendering instead of a
+    // "0 s × price" line.
+    listMock.mockResolvedValue(
+      pageOf(rowFixture({ usage_ms: 0, usage_seconds: 0, video_pricing_snapshot: SNAPSHOT_VIDEO })),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() => expect(document.body.textContent).toContain('demo-provider'))
+    expect(document.body.textContent ?? '').not.toContain(secondsLine(locale, '0', perSecondPrice(locale, '1.2')))
+  })
+
+  it('reads a token-billed row only by tokens even when it carries duration numbers', async () => {
+    // One row, one unit: the token branch returns before the seconds line
+    // can render, so a stray duration on a token-billed row stays hidden.
+    listMock.mockResolvedValue(
+      pageOf(
+        rowFixture({
+          usage_ms: 5500,
+          usage_seconds: 6,
+          input_tokens: 12000,
+          output_tokens: 108000,
+          video_pricing_snapshot: SNAPSHOT_TOKEN,
+        }),
+      ),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() => expect(document.body.textContent).toContain(perMillionPrice(locale, '70')))
+    const text = document.body.textContent ?? ''
+    // Price-independent skeleton of the seconds line (the {n} slot filled,
+    // the {price} slot empty) — it must not appear in any form.
+    const secondsSkeleton = copy[locale].usageVideoLine.replaceAll('{price}', '').replaceAll('{n}', '5.5')
+    expect(text, 'a token-billed row shows no seconds line, duration or not').not.toContain(secondsSkeleton)
+    expect(text, 'the per-million price still renders').toContain(perMillionPrice(locale, '70'))
+  })
+
+  it('renders just the per-token unit price when settlement stamped no usage numbers', async () => {
+    // When the completion response carried no usable token counts,
+    // settlement still stamps the snapshot but writes no usage numbers —
+    // such a row shows only the unit-price line, on purpose.
+    listMock.mockResolvedValue(
+      pageOf(
+        rowFixture({
+          usage_ms: null,
+          usage_seconds: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          video_pricing_snapshot: SNAPSHOT_TOKEN,
+        }),
+      ),
+    )
+    await mountHost(ListHost, locale, '/')
+    await vi.waitFor(() => expect(document.body.textContent).toContain(perMillionPrice(locale, '70')))
+  })
 })
 
 describe.each<Locale>(['zh-CN', 'en'])('RequestLogDetailPage video usage fields (%s)', (locale) => {
@@ -406,5 +461,63 @@ describe.each<Locale>(['zh-CN', 'en'])('RequestLogDetailPage video usage fields 
     const text = document.body.textContent ?? ''
     expect(text).not.toContain(copy[locale].fieldVideoSeconds)
     expect(text).not.toContain(copy[locale].fieldVideoUnitPrice)
+  })
+
+  it('treats zero milliseconds as unobserved: no duration field, price only via the snapshot', async () => {
+    detailMock.mockResolvedValue(
+      detailFixture({ usage_ms: 0, usage_seconds: 0, video_pricing_snapshot: SNAPSHOT_VIDEO }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text, 'a zero-millisecond row carries no duration field').not.toContain(copy[locale].fieldVideoSeconds)
+    expect(text, 'the readable snapshot still prices the row').toContain(
+      `${copy[locale].fieldVideoUnitPrice}${perSecondPrice(locale, '1.2')}`,
+    )
+  })
+
+  it('shows no duration field for a token-billed row even when it carries duration numbers', async () => {
+    // One row, one unit: a token-billed row never grows the duration field,
+    // even when settlement stamped milliseconds on it.
+    detailMock.mockResolvedValue(
+      detailFixture({
+        usage_ms: 5500,
+        usage_seconds: 6,
+        input_tokens: 12000,
+        output_tokens: 108000,
+        video_pricing_snapshot: SNAPSHOT_TOKEN,
+      }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text, 'the duration field stays hidden for a token-billed row').not.toContain(copy[locale].fieldVideoSeconds)
+    expect(text, 'the per-million price still renders').toContain(
+      `${copy[locale].fieldVideoUnitPrice}${perMillionPrice(locale, '70')}`,
+    )
+  })
+
+  it('renders just the unit-price field when settlement stamped no usage numbers', async () => {
+    // When the completion response carried no usable token counts,
+    // settlement still stamps the snapshot but writes no usage numbers —
+    // the detail page mirrors the list cell: the unit-price field shows,
+    // no duration field.
+    detailMock.mockResolvedValue(
+      detailFixture({
+        usage_ms: null,
+        usage_seconds: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        video_pricing_snapshot: SNAPSHOT_TOKEN,
+      }),
+    )
+    await mountHost(DetailHost, locale, `/request-logs/${REQUEST_ID}`)
+    await vi.waitFor(() => expect(detailMock).toHaveBeenCalledTimes(1))
+    await nextTick()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain(`${copy[locale].fieldVideoUnitPrice}${perMillionPrice(locale, '70')}`)
+    expect(text).not.toContain(copy[locale].fieldVideoSeconds)
   })
 })

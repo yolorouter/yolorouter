@@ -849,18 +849,23 @@ function tokenBreakdownLines(row: RequestLogRow) {
 // The usage cell renders one billing unit per row: a per-image settlement
 // reads "count × unit price"; a per-second video job reads "seconds ×
 // unit price" with both numbers read straight off the settlement digest
-// (the millisecond duration, and the pricing snapshot's unit price — the
-// cost ÷ seconds quotient is never re-derived here, because the rounded
-// second count would misstate every job that did not land on a whole
-// second); a token-billed video row keeps the vertical token breakdown
-// and appends its per-million-tokens unit price underneath (its snapshot
-// is the only place the row names its billing mode — usage_seconds reads
-// 0 on those rows); a speech synthesis row shows its character count
-// (the per-character price is too small to read); everything else keeps
-// the vertical token breakdown. An unpriced image row carries no snapshot
-// (and usually no token counts), so it lands on the same '-' as any
-// unmeasured row — as does a video row whose settlement has not landed
-// yet, whose price slot reads the em-dash no-snapshot mark.
+// (the millisecond duration — a zero millisecond value counts as
+// unobserved, not as a zero-second delivery — and the pricing snapshot's
+// unit price; the cost ÷ seconds quotient is never re-derived here,
+// because the rounded second count would misstate every job that did not
+// land on a whole second); a token-billed video row keeps the vertical
+// token breakdown and appends its per-million-tokens unit price
+// underneath (its snapshot is the only place the row names its billing
+// mode — usage_seconds reads 0 on those rows); a speech synthesis row
+// shows its character count (the per-character price is too small to
+// read); everything else keeps the vertical token breakdown. An unpriced
+// image row carries no snapshot (and usually no token counts), so it
+// lands on the same '-' as any unmeasured row — and so does a video row
+// whose settlement has not landed yet: both the duration and the
+// snapshot are stamped at settlement, so an unsettled row has nothing to
+// read anywhere and falls to '-' alongside the unmeasured rows; the
+// em-dash no-snapshot mark belongs to the row that carries a duration
+// but no readable snapshot.
 function usageCell(row: RequestLogRow) {
   if (row.image_count > 0 && row.image_unit_price != null) {
     return h(
@@ -870,6 +875,12 @@ function usageCell(row: RequestLogRow) {
     )
   }
   const videoSnapshot = parseVideoPricingSnapshot(row.video_pricing_snapshot)
+  // A token-billed row reads only by tokens: this early return also keeps
+  // any stray duration numbers off the cell. When the completion response
+  // carried no usable token counts, settlement still stamps the snapshot
+  // but writes no usage numbers — such a row then renders just the
+  // unit-price line, on purpose, matching the detail page's reading (the
+  // unit-price field shows, the duration field does not).
   if (videoSnapshot?.billing_mode === 'video_token') {
     const lines = tokenBreakdownLines(row)
     lines.push(
@@ -881,7 +892,7 @@ function usageCell(row: RequestLogRow) {
     )
     return h('div', { style: 'display:inline-flex; flex-direction:column; align-items:flex-start; font-size:12px; line-height:1.5;' }, lines)
   }
-  if (row.usage_seconds > 0 || row.usage_ms != null) {
+  if (row.usage_seconds > 0 || (row.usage_ms ?? 0) > 0) {
     return h(
       'span',
       { style: 'font-variant-numeric: tabular-nums; font-size:12px; white-space:nowrap;' },

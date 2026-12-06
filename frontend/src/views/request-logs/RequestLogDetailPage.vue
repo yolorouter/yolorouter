@@ -159,8 +159,15 @@
                list's usage column shows (5500 ms renders "5.5", not the
                rounded "6"); rows predating the millisecond column fall
                back to the rounded whole-second value. The condition must
-               catch rows that carry only the millisecond observation. -->
-          <NDescriptionsItem v-if="detail.usage_seconds > 0 || detail.usage_ms != null" :label="t('requestLogs.fieldVideoSeconds')">
+               catch rows that carry only the millisecond observation, a
+               zero millisecond value counts as unobserved, and a
+               token-billed row never grows this field — a row reads by
+               one unit, so it stays hidden even when such a row carries
+               duration numbers. -->
+          <NDescriptionsItem
+            v-if="videoSnapshot?.billing_mode !== 'video_token' && (detail.usage_seconds > 0 || (detail.usage_ms ?? 0) > 0)"
+            :label="t('requestLogs.fieldVideoSeconds')"
+          >
             {{ formatVideoSeconds(detail.usage_ms, detail.usage_seconds) }}
           </NDescriptionsItem>
           <!-- Video unit price: what the settlement billed by, read from
@@ -169,9 +176,11 @@
                rows carry no duration field (their snapshot is the only
                place the billing mode is named) but do carry this one; a
                video row without a readable snapshot renders the em-dash
-               no-snapshot mark rather than a fabricated price. -->
+               no-snapshot mark rather than a fabricated price; and zero
+               milliseconds alone (no readable snapshot, no whole
+               seconds) shows neither video field. -->
           <NDescriptionsItem
-            v-if="videoSnapshot || detail.usage_seconds > 0 || detail.usage_ms != null"
+            v-if="videoSnapshot || detail.usage_seconds > 0 || (detail.usage_ms ?? 0) > 0"
             :label="t('requestLogs.fieldVideoUnitPrice')"
           >
             {{ videoUnitPriceLine(videoSnapshot, t) }}

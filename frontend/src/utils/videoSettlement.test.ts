@@ -101,8 +101,25 @@ describe('parseVideoPricingSnapshot', () => {
     expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":"720P","unit_price":true}')).toBeNull()
   })
 
-  it('reads a snapshot missing the resolution as no snapshot (the writer always stamps it)', () => {
-    expect(parseVideoPricingSnapshot('{"billing_mode":"video","unit_price":1.2}')).toBeNull()
+  it('prices a snapshot without a resolution (the display never reads the tier)', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","unit_price":1.2}')).toEqual({
+      billing_mode: 'video',
+      resolution: '',
+      unit_price: 1.2,
+    })
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video_token","unit_price":70}')).toEqual({
+      billing_mode: 'video_token',
+      resolution: '',
+      unit_price: 70,
+    })
+  })
+
+  it('prices a snapshot whose resolution is not a string', () => {
+    expect(parseVideoPricingSnapshot('{"billing_mode":"video","resolution":720,"unit_price":1.2}')).toEqual({
+      billing_mode: 'video',
+      resolution: '',
+      unit_price: 1.2,
+    })
   })
 })
 
@@ -110,6 +127,17 @@ describe('formatVideoSeconds', () => {
   it('shows one decimal when the millisecond observation is not whole seconds', () => {
     expect(formatVideoSeconds(5500, 6)).toBe('5.5')
     expect(formatVideoSeconds(500, 1)).toBe('0.5')
+  })
+
+  it('rounds an exact half-tenth upward in both directions of the binary drift', () => {
+    // 1550 and 2550 are both exact half-tenths (x.x5 s); their binary
+    // representations sit on opposite sides of the boundary, so a naive
+    // float rounding reads one as 1.6 and the other as 2.5. Both must
+    // round up the same way.
+    expect(formatVideoSeconds(1550, 2)).toBe('1.6')
+    expect(formatVideoSeconds(2550, 3)).toBe('2.6')
+    expect(formatVideoSeconds(999, 1)).toBe('1.0')
+    expect(formatVideoSeconds(49, 0)).toBe('0.0')
   })
 
   it('shows a whole number when the millisecond observation lands on a second', () => {
