@@ -316,9 +316,9 @@ operator's cost whether or not the caller is ever billed. Kling notes:
 `kling-4.0-flash` runs 3–20 second clips at the 720P tier only; text-to-video
 asks take six aspects (21:9, 16:9, 9:16, 4:3, 3:4, 1:1), and a first-frame
 image is optional — an image-to-video request carries no aspect setting.
-The `kling-3.0` pair runs 3–15 second clips in 16:9, 9:16 and 1:1 only.
-When a 4.x task completes, settlement follows the
-billable duration the answer itself states (`usage.output_duration`),
+The `kling-3.0` and `kling-3.0-turbo` pair runs 3–15 second clips in 16:9,
+9:16 and 1:1 only. When a 4.0-family task completes, settlement follows
+the billable duration the answer itself states (`usage.output_duration`),
 falling back to the delivered clip's own duration and then to the seconds
 the request asked for; 3.0-family answers carry no such field, so their
 settlement is unchanged. HDR output, intermediate frames and tail frames

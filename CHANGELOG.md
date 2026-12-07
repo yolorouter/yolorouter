@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 **Upgrading:** callers that rely on `MiniMax-H3` for 480P output get a 400
-from this build on — the tier is refused at the gateway. The way out is the
-first entry under Changed.
+from this build on when no other route can serve the model — the tier is
+refused at the gateway. The way out is the first entry under Changed.
 
 ### Added
 
@@ -19,31 +19,35 @@ first entry under Changed.
   clips at the 720P, 1080P and 4K tiers, and `kling-4.0-flash` takes
   3–20 second clips at the 720P tier only — six text-to-video aspects each
   (21:9, 16:9, 9:16, 4:3, 3:4, 1:1), with a first-frame image optional.
-  Both names were refused with a 400 before.
+  Neither name was routable before: the gateway's Kling model list did not
+  carry it, so a mapping under it could not pass verification.
 
 - Two MiniMax H3 siblings are served: `MiniMax-H3-Highspeed` and
   `MiniMax-H3-Lite`, each taking 4–15 second clips at the 480P and 720P
-  tiers (720P renders as 768P). Both names were refused with a 400 before.
+  tiers (720P renders as 768P). Neither name was routable before, for the
+  same reason: it was not on the gateway's MiniMax model list.
 
 ### Changed
 
-- A 480P-tier ask on `MiniMax-H3` is refused at the gateway with a 400 —
-  the official lineup gives H3 the 720P and 1080P tiers only (rendering
-  768P and 2K). **If you rely on `MiniMax-H3` for 480P output, upgrading
-  changes your answers to 400s:** request the 720P tier instead, or move
-  to `MiniMax-H3-Max`, `MiniMax-H3-Highspeed` or `MiniMax-H3-Lite`, which
-  serve 480P.
+- A 480P-tier ask on `MiniMax-H3` is refused at the gateway with a 400
+  when no other route can serve it; previously the tier was passed through
+  to MiniMax as `480P`. The official lineup gives H3 only 768P and 2K
+  output, which the gateway's 720P and 1080P tiers map to. **If you rely on
+  `MiniMax-H3` for 480P output, upgrading changes your answers to 400s:**
+  request the 720P tier instead, or move to `MiniMax-H3-Max`,
+  `MiniMax-H3-Highspeed` or `MiniMax-H3-Lite`, which serve 480P.
 
 - A completed Kling task settles by the billable duration its answer
-  states (`usage.output_duration`, the figure the 4.x usage block
+  states (`usage.output_duration`, the figure the 4.0-family usage block
   carries), falling back to the delivered clip's own duration and then to
   the seconds the request asked for. Previously the stated figure was
   never read. Kling 3.0-family answers carry no such field, so their
   settlement is unchanged.
 
-- The verification probe for `MiniMax-H3-Highspeed` and `MiniMax-H3-Lite`
-  submits a 480P, 4-second clip — the cheapest legal combination for
-  either model.
+- The video probe for `MiniMax-H3-Highspeed` and `MiniMax-H3-Lite` asks
+  for a 480P, 4-second generation — the cheapest legal combination for
+  either model. A mapping under either name is verified by this probe, and
+  so is a key when the chat probe cannot serve the model.
 
 ## [0.3.0] - 2026-12-06
 
