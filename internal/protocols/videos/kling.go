@@ -5,10 +5,13 @@ package videos
 // there is exactly one query route for every capability. Each model row
 // accepts any integer duration inside its own window — 3..15 on the 3.0
 // pair, 3..30 on 4.0 and 3..20 on flash — so the dialect's seconds pass
-// through verbatim with no mapping. The poll side reports the
-// delivered clip's own duration as a decimal string, kept at its native
-// precision; only when it arrives empty (or unreadable) does the task's
-// echo of what was asked stand in — the same stance the Ark half takes.
+// through verbatim with no mapping. The poll side reads the task's
+// billable duration from the billing figure the answer itself states —
+// usage.output_duration, the chargeable seconds the 4.x usage block
+// carries — falling back to the delivered clip's own duration, a decimal
+// string kept at its native precision; only when neither is readable
+// does the task's echo of what was asked stand in — the same stance the
+// Ark half takes.
 
 import (
 	"encoding/base64"
@@ -286,10 +289,10 @@ func ParseKlingSubmitResponse(body []byte) (taskID string, biz *KlingBizError, e
 
 // KlingTaskObservation is one poll's answer in normalized form; the
 // status spellings are the gateway's, and the billable duration is the
-// delivered clip's own figure at its native precision when the upstream
-// states it. CompletionTokens is the token-count slot of the shared
-// observation shape; these endpoints price by the second, so it stays
-// empty here.
+// billing figure the upstream states when it states one, the delivered
+// clip's own figure at its native precision otherwise. CompletionTokens
+// is the token-count slot of the shared observation shape; these
+// endpoints price by the second, so it stays empty here.
 type KlingTaskObservation struct {
 	Status           string
 	VideoURL         string
@@ -302,9 +305,10 @@ type KlingTaskObservation struct {
 
 // klingTaskResponse is the wire shape of a poll answer: the envelope plus
 // a data array — one element per task id asked about, this dialect asks
-// about one. The delivered duration is captured raw and read leniently:
-// an unreadable figure — including a literal too large for a float64 —
-// must not cost a finished task its completion.
+// about one. The delivered duration and the usage block beside it are
+// captured raw and read leniently: an unreadable figure — including a
+// literal too large for a float64 — or a usage block that is not an
+// object at all must not cost a finished task its completion.
 type klingTaskResponse struct {
 	klingEnvelope
 	Data []struct {
@@ -316,7 +320,32 @@ type klingTaskResponse struct {
 			URL      string          `json:"url"`
 			Duration json.RawMessage `json:"duration"`
 		} `json:"outputs"`
+		Usage json.RawMessage `json:"usage"`
 	} `json:"data"`
+}
+
+// klingTaskUsage is the usage block a 4.x poll answer may carry beside
+// the delivered clip: the input video's total seconds and the chargeable
+// output seconds, the figure the provider bills by. It is decoded
+// leniently out of the raw capture — a block that is not an object at
+// all, or any unreadable spelling of either figure, reads as no usage
+// rather than failing the answer it rode in on.
+type klingTaskUsage struct {
+	InputDuration  json.RawMessage `json:"input_duration"`
+	OutputDuration json.RawMessage `json:"output_duration"`
+}
+
+// klingUsageMs reads the stated billing figure out of a poll answer's
+// raw usage capture with the shared lenient reader: a number or numeric
+// string is an observation in milliseconds; a missing, zero, negative,
+// non-numeric, or oversized figure — and a capture that never decodes —
+// is no observation at all.
+func klingUsageMs(raw json.RawMessage) *int64 {
+	var usage klingTaskUsage
+	if len(raw) > 0 && json.Unmarshal(raw, &usage) == nil {
+		return usageMillisecondsRaw(usage.OutputDuration)
+	}
+	return nil
 }
 
 // mapKlingTaskStatus maps the vendor's status word onto the gateway's
@@ -365,13 +394,21 @@ func ParseKlingTaskResponse(body []byte) (KlingTaskObservation, *KlingBizError, 
 		obs.ErrorMessage = task.Message
 		obs.ErrorCode = "kling_task_failed"
 	}
+	// The video output's address is the deliverable, and its own duration
+	// is the observation's fallback; the billing figure the answer states
+	// outranks it whenever the answer states a readable one.
+	var deliveredMs *int64
 	for _, out := range task.Outputs {
 		if out.Type == "video" {
 			obs.VideoURL = out.URL
-			obs.UsageMs = usageMillisecondsRaw(out.Duration)
-			obs.UsageSecs = usageSeconds(obs.UsageMs)
+			deliveredMs = usageMillisecondsRaw(out.Duration)
 			break
 		}
 	}
+	obs.UsageMs = klingUsageMs(task.Usage)
+	if obs.UsageMs == nil {
+		obs.UsageMs = deliveredMs
+	}
+	obs.UsageSecs = usageSeconds(obs.UsageMs)
 	return obs, nil, nil
 }

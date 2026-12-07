@@ -123,8 +123,9 @@ func (q *videoTaskQuerier) pollKling(ctx context.Context, provider Provider, tas
 			Status: VideoTaskFailed, ErrorCode: biz.Code, ErrorMessage: biz.Message,
 		}, nil
 	}
-	// The delivered duration string is the observed length; a completion
-	// that arrives without one still bills the task's echo of what was
+	// The billing duration the answer states is the observed length, the
+	// delivered clip's own figure when none is stated; a completion that
+	// arrives without either still bills the task's echo of what was
 	// asked — the same stance the ark poll takes.
 	obs.fallBackToRequestedSeconds(task.Seconds)
 	return obs.result(), nil

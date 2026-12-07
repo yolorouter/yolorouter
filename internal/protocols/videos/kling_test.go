@@ -352,8 +352,9 @@ func TestParseKlingTaskResponseVocabulary(t *testing.T) {
 		}
 	}
 
-	// The delivered-duration string is the billable seconds, and it is a
-	// string on the wire: whole and decimal spellings both parse.
+	// Without a usage block the delivered-duration string is the billable
+	// seconds, and it is a string on the wire: whole and decimal spellings
+	// both parse.
 	obs, biz, err := ParseKlingTaskResponse([]byte(`{"code":0,"data":[{"id":"1","status":"succeeded","outputs":[{"type":"video","url":"https://v","duration":"8"}]}]}`))
 	if err != nil || biz != nil || obs.VideoURL != "https://v" || obs.UsageSecs != 8 {
 		t.Fatalf("completion must carry url and delivered seconds: %+v biz=%v err=%v", obs, biz, err)
@@ -414,6 +415,70 @@ func TestKlingDecimalMillis(t *testing.T) {
 		if obs.UsageSecs != want.secs || obs.UsageMs == nil || *obs.UsageMs != want.ms {
 			t.Fatalf("duration %q: usage = %ds/%vms, want %ds/%dms", spelling, obs.UsageSecs, obs.UsageMs, want.secs, want.ms)
 		}
+	}
+}
+
+func TestKlingBillingDuration(t *testing.T) {
+	// The 4.x poll answer states the seconds the provider bills by in a
+	// usage block beside the delivered clip, the documented success
+	// sample's spelling: decimal-string durations everywhere, the billing
+	// figure in usage.output_duration. The stated billing figure is the
+	// observation; every unreadable spelling of it — empty, non-numeric,
+	// zero, negative, an object, null, a literal past float64, a usage
+	// block that is not an object at all — falls back to the delivered
+	// clip's own duration, and no spelling fails the parse.
+	build := func(usage, duration string) []byte {
+		body := `{"code":0,"data":[{"id":"893605946402811985","status":"succeeded","outputs":[{"type":"video","id":"v1","url":"https://v","duration":"` + duration + `"}]`
+		if usage != "" {
+			body += `,"usage":` + usage
+		}
+		return []byte(body + `}]}`)
+	}
+	positive := func(v int64) *int64 { return &v }
+	cases := []struct {
+		name     string
+		usage    string // the raw usage block; "" leaves it out of the answer
+		duration string
+		wantMs   *int64
+		wantSecs int
+	}{
+		{"stated billing figure wins", `{"input_duration":"8.03","output_duration":"5"}`, "4.2", positive(5000), 5},
+		{"decimal billing figure", `{"output_duration":"5.5"}`, "4.2", positive(5500), 6},
+		{"numeric billing figure", `{"output_duration":5}`, "4.2", positive(5000), 5},
+		{"no usage block", "", "4.2", positive(4200), 4},
+		{"empty billing figure", `{"output_duration":""}`, "4.2", positive(4200), 4},
+		{"non-numeric billing figure", `{"output_duration":"abc"}`, "4.2", positive(4200), 4},
+		{"zero billing figure", `{"output_duration":"0"}`, "4.2", positive(4200), 4},
+		{"negative billing figure", `{"output_duration":"-1"}`, "4.2", positive(4200), 4},
+		{"object billing figure", `{"output_duration":{}}`, "4.2", positive(4200), 4},
+		{"null billing figure", `{"output_duration":null}`, "4.2", positive(4200), 4},
+		{"billing figure past float64", `{"output_duration":1e400}`, "4.2", positive(4200), 4},
+		{"usage block is an array", `[]`, "4.2", positive(4200), 4},
+		{"usage block without an output figure", `{"input_duration":"8.03"}`, "4.2", positive(4200), 4},
+		{"neither figure anywhere", "", "", nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obs, biz, err := ParseKlingTaskResponse(build(tc.usage, tc.duration))
+			if err != nil || biz != nil {
+				t.Fatalf("biz=%v err=%v", biz, err)
+			}
+			if obs.Status != "completed" || obs.VideoURL != "https://v" {
+				t.Fatalf("status and video address must read as usual: %+v", obs)
+			}
+			if obs.UsageSecs != tc.wantSecs {
+				t.Fatalf("usage %s duration %q: secs = %d, want %d", tc.usage, tc.duration, obs.UsageSecs, tc.wantSecs)
+			}
+			if tc.wantMs == nil {
+				if obs.UsageMs != nil {
+					t.Fatalf("usage %s duration %q: ms = %v, want none", tc.usage, tc.duration, obs.UsageMs)
+				}
+				return
+			}
+			if obs.UsageMs == nil || *obs.UsageMs != *tc.wantMs {
+				t.Fatalf("usage %s duration %q: ms = %v, want %d", tc.usage, tc.duration, obs.UsageMs, *tc.wantMs)
+			}
+		})
 	}
 }
 
