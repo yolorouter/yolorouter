@@ -17,9 +17,9 @@ first entry under Changed.
 
 - The Kling 4.0 video models are served: `kling-4.0` takes 3–30 second
   clips at the 720P, 1080P and 4K tiers, and `kling-4.0-flash` takes
-  3–20 second clips at the 720P tier only — both across the six aspects
-  (21:9, 16:9, 9:16, 4:3, 3:4, 1:1) and each with or without a reference
-  image. Both names were refused with a 400 before.
+  3–20 second clips at the 720P tier only — six text-to-video aspects each
+  (21:9, 16:9, 9:16, 4:3, 3:4, 1:1), with a first-frame image optional.
+  Both names were refused with a 400 before.
 
 - Two MiniMax H3 siblings are served: `MiniMax-H3-Highspeed` and
   `MiniMax-H3-Lite`, each taking 4–15 second clips at the 480P and 720P
