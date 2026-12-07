@@ -177,7 +177,7 @@ type VideoTask struct {
 	UsageSeconds       int
 	// UsageMs and UsageTokens are the observed-usage columns written at
 	// completion: the duration the upstream reported a completed job by,
-	// at the precision it reported (NULL when it never reported one), and
+	// at the precision it reported (NULL when nothing was observed), and
 	// the token count a token-priced job consumed.
 	UsageMs *int64
 	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON

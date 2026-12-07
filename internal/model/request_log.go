@@ -115,12 +115,12 @@ type RequestLog struct {
 	// explanation, and only exists when a price resolved.
 	ImageCount int `gorm:"column:image_count" json:"image_count"`
 	// UsageSeconds is the video settlement digest's usage half: the
-	// duration a completed video job was reported and billed by, in whole
-	// seconds, stamped by the same settlement write that back-fills
-	// CostMicros (the image settlement's counterpart is ImageCount). 0 on
-	// token rows, image rows, and pre-column rows — the usage figures
-	// then stay the token counts, so one row always reads in a single
-	// billing unit.
+	// whole-second projection of the duration the upstream reported a
+	// completed video job by, stamped by the same settlement write that
+	// back-fills CostMicros (the image settlement's counterpart is
+	// ImageCount). 0 on token rows, image rows, and pre-column rows — the
+	// usage figures then stay the token counts, so one row always reads
+	// in a single billing unit.
 	UsageSeconds int `gorm:"column:usage_seconds" json:"usage_seconds"`
 	// UsageMS is the millisecond-precision form of that same observation,
 	// so a row priced per second with a fractional duration (5.5s) keeps

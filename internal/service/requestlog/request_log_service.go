@@ -95,8 +95,8 @@ type RequestLogListItem struct {
 	CostMicros     int64    `json:"cost_micros"`
 	CostKnown      bool     `json:"cost_known"`
 	// UsageSeconds is the video settlement digest's usage half — the
-	// duration a completed video job was reported and billed by (see the
-	// model column).
+	// whole-second projection of the duration the upstream reported a
+	// completed video job by (see the model column).
 	// 0 on every non-video row and on video rows billed per million
 	// tokens, which carry no duration.
 	UsageSeconds int `json:"usage_seconds"`
@@ -738,7 +738,7 @@ func derefString(v *string) string {
 // per-image row emits billing_unit=image, its delivered count, and the price
 // one image cost (the price guard is belt and braces for hand-edited data —
 // the DTO guarantees count>0 implies price); a per-second-settled video row
-// emits billing_unit=video with its delivered seconds in usage_seconds, and
+// emits billing_unit=video with its usage seconds in usage_seconds, and
 // a video row billed per million tokens — no duration to write — reads in
 // the token branch, its count riding the output_tokens column. The image
 // arm leads in both renderers — a row settles in one unit, so the order is

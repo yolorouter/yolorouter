@@ -262,7 +262,7 @@ type sseAudioRef struct {
 // sseVideoRef is a finished video column's playback reference: the
 // console URL that proxies the clip from the upstream's own result URL
 // (owner-pinned, same origin), the content type the proxy announces, and
-// the delivered seconds the bill counted. Unlike audio the bytes are not
+// the usage seconds the bill counted. Unlike audio the bytes are not
 // retained in this process — the task row outlives the page session and
 // the proxy resolves it durably, for as long as the upstream keeps the
 // result (its own documented window).

@@ -636,7 +636,7 @@ const videoBridgeTick = 500 * time.Millisecond
 type VideoBridgeSink interface {
 	// VideoDone is the terminal success: the audit row's settled figures
 	// (the late settlement the completed observation just projected onto
-	// the submit's row) and the delivered seconds the bill counted.
+	// the submit's row) and the usage seconds the bill counted.
 	VideoDone(audit *ColumnAudit, seconds int)
 	// VideoTaskFailed is a terminal task state that is not success
 	// (failed/cancelled/expired): the task's own error vocabulary.
@@ -956,7 +956,7 @@ type ColumnAudit struct {
 // per-image count an image exchange settled by (the row's image_count),
 // Characters the counted characters a speech exchange settled by (the
 // row's usage_characters, in the settling candidate's own billing meter),
-// and Seconds the delivered seconds a video task's late settlement
+// and Seconds the usage seconds a video task's late settlement
 // projected onto its submit's row (usage_seconds); each is absent on rows
 // that did not bill by it, so one reading reads in a single billing unit.
 type ColumnUsage struct {

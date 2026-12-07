@@ -291,9 +291,8 @@ func ParseKlingSubmitResponse(body []byte) (taskID string, biz *KlingBizError, e
 // status spellings are the gateway's, and the billable duration is the
 // billing figure the upstream states whenever it reads as a duration,
 // the delivered clip's own figure at its native precision otherwise.
-// CompletionTokens
-// is the token-count slot of the shared observation shape; these
-// endpoints price by the second, so it stays empty here.
+// CompletionTokens is the token-count slot of the shared observation
+// shape; these endpoints price by the second, so it stays empty here.
 type KlingTaskObservation struct {
 	Status           string
 	VideoURL         string

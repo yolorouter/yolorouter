@@ -427,15 +427,14 @@ func TestKlingBillingDuration(t *testing.T) {
 	// zero, negative, an object, null, a literal past float64, a usage
 	// block that is not an object at all — falls back to the delivered
 	// clip's own duration, and no spelling fails the parse.
-	// build scripts one poll answer. An empty usage leaves the block out,
-	// an empty duration leaves the output's duration key out — the
-	// delivered figure is then not unreadable but absent.
+
+	// build scripts one poll answer. An empty usage leaves the block out;
+	// an empty duration leaves the output's duration key out, so the
+	// delivered figure is absent rather than unreadable.
 	build := func(usage, duration string) []byte {
-		output := `{"type":"video","id":"v1","url":"https://v`
-		if duration == "" {
-			output += `"`
-		} else {
-			output += `","duration":"` + duration + `"`
+		output := `{"type":"video","id":"v1","url":"https://v"`
+		if duration != "" {
+			output += `,"duration":"` + duration + `"`
 		}
 		body := `{"code":0,"data":[{"id":"893605946402811985","status":"succeeded","outputs":[` + output + `}]`
 		if usage != "" {
@@ -455,6 +454,7 @@ func TestKlingBillingDuration(t *testing.T) {
 		{"decimal billing figure", `{"output_duration":"5.5"}`, "4.2", positive(5500), 6},
 		{"numeric billing figure", `{"output_duration":5}`, "4.2", positive(5000), 5},
 		{"stated billing figure with no delivered figure", `{"output_duration":"5"}`, "", positive(5000), 5},
+		{"input figure present but unreadable", `{"input_duration":"0","output_duration":"5"}`, "4.2", positive(5000), 5},
 		{"no usage block", "", "4.2", positive(4200), 4},
 		{"empty billing figure", `{"output_duration":""}`, "4.2", positive(4200), 4},
 		{"non-numeric billing figure", `{"output_duration":"abc"}`, "4.2", positive(4200), 4},
