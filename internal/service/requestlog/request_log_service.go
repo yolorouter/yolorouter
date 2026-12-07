@@ -178,8 +178,9 @@ type RequestLogDetail struct {
 	CacheReadTokens  int    `json:"cache_read_tokens"`
 	CostMicros       int64  `json:"cost_micros"`
 	CostKnown        bool   `json:"cost_known"`
-	// UsageSeconds — same digest as the list rows (video delivered
-	// seconds), with its millisecond-precision form and the pricing
+	// UsageSeconds — same digest as the list rows (the whole-second
+	// projection of the duration the upstream reported a completed video
+	// job by), with its millisecond-precision form and the pricing
 	// snapshot the settlement billed by alongside it.
 	UsageSeconds         int    `json:"usage_seconds"`
 	UsageMS              *int64 `json:"usage_ms"`
