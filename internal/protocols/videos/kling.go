@@ -81,10 +81,11 @@ func KlingModelSupported(providerModel string) bool {
 // klingCapabilities is Kling's documented model table. A row whose name
 // extends a shorter spelling's must precede that shorter row — flash
 // ahead of the 4.0 name it extends, turbo ahead of the 3.0 one. The 3.0
-// pair spells only the 16:9 and 1:1 aspects and runs three to fifteen
-// seconds by the whole second; the 4.0 pair spells the six-word full
-// aspect set, 4.0 running three to thirty seconds and flash three to
-// twenty. Resolution words are Kling's own lowercase.
+// pair spells only the 16:9 and 1:1 aspect words (16:9 standing for its
+// 9:16 portrait spelling too) and runs three to fifteen seconds by the
+// whole second; the 4.0 pair spells the four-word full aspect set, 4.0
+// running three to thirty seconds and flash three to twenty.
+// Resolution words are Kling's own lowercase.
 var klingCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"kling-4.0-flash"},

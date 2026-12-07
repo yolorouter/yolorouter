@@ -95,7 +95,7 @@ func TestMapKlingSizeSharesTheTierTable(t *testing.T) {
 	if _, ratio, ok := MapKlingSize(model, "1500x1000"); !ok || ratio != "16:9" {
 		t.Errorf("kling 3:2 ratio = %q,%v; want 16:9,true", ratio, ok)
 	}
-	// The 4.0 row folds inside the six-word set the 4.x endpoints spell:
+	// The 4.0 row folds inside the four-word set the 4.x endpoints spell:
 	// 21:9 survives, 4:3 survives on both orientations, and a 3:2 ask —
 	// nearer 4:3 than anything the set spells wider — folds onto 4:3,
 	// the answer the two-word 3.0 set cannot give.

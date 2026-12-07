@@ -2074,7 +2074,8 @@ func TestUnknownEnvelopeNotJudged(t *testing.T) {
 // folds to 16:9 on the wan text-to-video model, whose vocabulary has no
 // 21:9, and rides 21:9 on the ark row that has it; the kling 3.0 pair,
 // whose vocabulary is only 16:9 and 1:1, folds a 4:3-shaped ask onto 1:1,
-// while the kling 4.0 rows spell the six-word set and keep 21:9 and 4:3.
+// while the kling 4.0 rows spell the four-word full set, 21:9 and 4:3
+// included.
 func TestRatioNearestPerModel(t *testing.T) {
 	t.Run("wan text-to-video has no 21:9", func(t *testing.T) {
 		rig := newVideoRig(t, "wan2.7-t2v")

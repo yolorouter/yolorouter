@@ -348,7 +348,7 @@ func TestVendorAspectSets(t *testing.T) {
 	if len(turbo.Aspects) != 2 || turbo.Aspects[0].word != "16:9" || turbo.Aspects[1].word != "1:1" {
 		t.Fatalf("kling turbo aspect set wrong: %+v", turbo.Aspects)
 	}
-	// The two kling 4.0 rows spell the six-word full set, and their fold
+	// The two kling 4.0 rows spell the four-word full set, and their fold
 	// walks it: 21:9 survives a 21:9-shaped landscape, 4:3 survives on
 	// both orientations, and a 3:2 landscape — nearer 4:3 than anything
 	// the set spells wider — folds onto 4:3, the answer the two-word 3.0
@@ -376,7 +376,7 @@ func TestVendorAspectSets(t *testing.T) {
 			}
 		}
 	}
-	// The two MiniMax siblings spell the six-word full set, row for row.
+	// The two MiniMax siblings spell the four-word full set, row for row.
 	for _, model := range []string{"MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
 		capability, listed := MiniMaxModelCapability(model)
 		if !listed {
