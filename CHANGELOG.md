@@ -19,13 +19,14 @@ refused at the gateway. The way out is the first entry under Changed.
   clips at the 720P, 1080P and 4K tiers, and `kling-4.0-flash` takes
   3–20 second clips at the 720P tier only — six text-to-video aspects each
   (21:9, 16:9, 9:16, 4:3, 3:4, 1:1), with a first-frame image optional.
-  Neither name was routable before: the gateway's Kling model list did not
-  carry it, so a mapping under it could not pass verification.
+  Neither name was routable before: it was not among the Kling video models
+  the gateway recognized, so a mapping under it could not pass verification.
 
 - Two MiniMax H3 siblings are served: `MiniMax-H3-Highspeed` and
   `MiniMax-H3-Lite`, each taking 4–15 second clips at the 480P and 720P
-  tiers (720P renders as 768P). Neither name was routable before, for the
-  same reason: it was not on the gateway's MiniMax model list.
+  tiers (720P renders as 768P). Neither name was routable before, for
+  the same reason: it was not among the MiniMax video models the
+  gateway recognized.
 
 ### Changed
 
