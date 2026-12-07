@@ -47,7 +47,7 @@ the box; switch to PostgreSQL when you want it.
 - **One-click model import.** After you add a provider, the gateway fetches its live model catalogue — tick the models you want and import them all at once. Every imported mapping is verified against the real upstream in the background and auto-enabled when it passes — unpriced mappings, and mappings whose model outputs images or video, wait for a price and a manual enable; failures keep their diagnostic for a one-click retest. Suggested prices come from a community-maintained [price catalog](https://github.com/yolorouter/price-catalog) that refreshes daily, so most models arrive pre-priced.
 - **Model pricing at a glance.** The models list carries the full pricing surface: a price column shows the lowest priced input across each model's provider mappings, with an unpriced count badge when mappings still carry no price and a filter switch that narrows the list to models with unpriced candidates. Expanding a row turns it into the comparison surface — candidates sorted by price with the cheapest one tagged. Edit a single row through the same editor the mapping tables use, or adjust in bulk: tick models, scale by a factor or reset to suggested prices, previewing every before/after before the server commits them in one audited transaction.
 - **Model aliasing.** Callers request a stable public name; each provider candidate maps it to whatever model id that provider actually expects. Candidate mappings are probed against the real upstream when you save them, so a typo is caught at configuration time, not at 3 a.m.
-- **Image & video generation.** The OpenAI Images and Videos APIs are served beside chat. Images bill per delivered image through a quality×size price table (or by tokens); videos are a job dialect — `POST /v1/videos` returns a pollable job, settlement charges per second or per million tokens against a resolution-tiered price table when completion is observed, and a key's budget reserves every in-flight job's priced bound. Providers whose native media APIs are not OpenAI-shaped are spoken natively: DashScope (wan video, qwen-image), Volcengine Ark (Seedance video), Kling (`kling-3.0`-family video, `kling-v3` images, and the multi-reference Omni pair — caller-side kling-native fields like `image_list` ride through verbatim), and MiniMax (`MiniMax-H3` / `MiniMax-H3-Max` video through the V2 task API — text-to-video and first-frame image-to-video; note H3-Max generates 5-to-15-second clips, so a 4-second ask is refused for that model; the same host serves the chat dialect, so key verification falls back to the video probe when the chat probe cannot serve the model). Keys on media-only accounts are verified through real media probes when a chat probe cannot serve the model.
+- **Image & video generation.** The OpenAI Images and Videos APIs are served beside chat. Images bill per delivered image through a quality×size price table (or by tokens); videos are a job dialect — `POST /v1/videos` returns a pollable job, settlement charges per second or per million tokens against a resolution-tiered price table when completion is observed, and a key's budget reserves every in-flight job's priced bound. Providers whose native media APIs are not OpenAI-shaped are spoken natively: DashScope (wan video, qwen-image), Volcengine Ark (Seedance video), Kling (`kling-3.0`- and `kling-4.0`-family video, `kling-v3` images, and the multi-reference Omni pair — caller-side kling-native fields like `image_list` ride through verbatim), and MiniMax (`MiniMax-H3`, `MiniMax-H3-Max`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite` video through the V2 task API — text-to-video and first-frame image-to-video; note H3-Max generates 5-to-15-second clips, so a 4-second ask is refused for that model; the same host serves the chat dialect, so key verification falls back to the video probe when the chat probe cannot serve the model). Keys on media-only accounts are verified through real media probes when a chat probe cannot serve the model.
 - **Vision fallback.** Let text-only models "see". Mark a model as unable to read images and pick a vision model in the console; images in incoming requests are described by the vision model and forwarded as text, transparently to the caller, on every ingress protocol. With no vision model configured, images degrade to a clear placeholder instead of an upstream error.
 - **Streaming done right.** Key rotation and failover happen *before* the first byte reaches the client; once streaming starts, the provider is locked in. Content from two providers is never stitched into one response.
 - **Timeouts tuned for reasoning models.** Seven independent, configurable phases instead of one wall clock, so a model that thinks for eight minutes before emitting a token isn't killed mid-thought.
@@ -311,17 +311,29 @@ reason — not the 502 that a chain which did submit and then failed
 returns. Video upstreams are task dialects (DashScope wan, Ark Seedance,
 Kling new-design endpoints, MiniMax V2); submitted jobs are never
 re-submitted to another candidate, because an accepted task renders at the
-operator's cost whether or not the caller is ever billed. MiniMax notes:
-`MiniMax-H3-Max` serves only the 480P and 720P tiers (it renders 720P as
-768P) and takes 5–15 second clips, so a 4-second ask — or one at the 1080P
-or 4K tier — is refused locally, with the reason in the response when no
-other route can serve it; `MiniMax-H3` serves the 480P, 720P and 1080P
-tiers, answering 1080P-tier asks with its 2K output; and task queries are
-answerable for 7 days — beyond that a pending job expires unbilled — and
-finished-clip links are time-limited (the vendor states no duration), so
-download or re-host promptly. Video generation on MiniMax bills the
-pay-as-you-go balance (Token Plan subscriptions, credit packs, and the
-Hailuo video resource packs do not cover the H3 models).
+operator's cost whether or not the caller is ever billed. Kling notes:
+`kling-4.0` runs 3–30 second clips at the 720P, 1080P and 4K tiers, and
+`kling-4.0-flash` runs 3–20 second clips at the 720P tier only — both
+across the six aspects (21:9, 16:9, 9:16, 4:3, 3:4, 1:1) and each with or
+without a reference image; the `kling-3.0` pair runs 3–15 second clips in
+16:9 and 1:1 only. When a 4.x task completes, settlement follows the
+billable duration the answer itself states (`usage.output_duration`),
+falling back to the delivered clip's own duration and then to the seconds
+the request asked for; 3.0-family answers carry no such field, so their
+settlement is unchanged. HDR output, intermediate frames and tail frames
+are not provided by this gateway. MiniMax notes: `MiniMax-H3` covers the
+720P and 1080P tiers — rendering them as 768P and 2K output — and takes
+4–15 second clips; locally refused are the 480P tier (the official lineup
+gives H3 no 480P tier) and the 4K tier, with the reason in the response
+when no other route can serve it. `MiniMax-H3-Max`, `MiniMax-H3-Highspeed`
+and `MiniMax-H3-Lite` cover the 480P and 720P tiers (720P renders as 768P)
+— 5–15 second clips on H3-Max, 4–15 on Highspeed and Lite — and their
+1080P and 4K tiers are refused locally. Task queries are answerable for
+7 days — beyond that a pending job expires unbilled — and finished-clip
+links are time-limited (the vendor states no duration), so download or
+re-host promptly. Video generation on MiniMax bills the pay-as-you-go
+balance (Token Plan subscriptions, credit packs, and the Hailuo video
+resource packs do not cover the H3 models).
 
 The speech ingress serves models declared with the **audio** output modality:
 one JSON request in the OpenAI shape — `model`, `input`, and `voice` required,

@@ -7,6 +7,44 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Upgrading:** callers that rely on `MiniMax-H3` for 480P output get a 400
+from this build on — the tier is refused at the gateway. The way out is the
+first entry under Changed.
+
+### Added
+
+- The Kling 4.0 video models are served: `kling-4.0` takes 3–30 second
+  clips at the 720P, 1080P and 4K tiers, and `kling-4.0-flash` takes
+  3–20 second clips at the 720P tier only — both across the six aspects
+  (21:9, 16:9, 9:16, 4:3, 3:4, 1:1) and each with or without a reference
+  image. Both names were refused with a 400 before.
+
+- Two MiniMax H3 siblings are served: `MiniMax-H3-Highspeed` and
+  `MiniMax-H3-Lite`, each taking 4–15 second clips at the 480P and 720P
+  tiers (720P renders as 768P). Both names were refused with a 400 before.
+
+### Changed
+
+- A 480P-tier ask on `MiniMax-H3` is refused at the gateway with a 400 —
+  the official lineup gives H3 the 720P and 1080P tiers only (rendering
+  768P and 2K). **If you rely on `MiniMax-H3` for 480P output, upgrading
+  changes your answers to 400s:** request the 720P tier instead, or move
+  to `MiniMax-H3-Max`, `MiniMax-H3-Highspeed` or `MiniMax-H3-Lite`, which
+  serve 480P.
+
+- A completed Kling task settles by the billable duration its answer
+  states (`usage.output_duration`, the figure the 4.x usage block
+  carries), falling back to the delivered clip's own duration and then to
+  the seconds the request asked for. Previously the stated figure was
+  never read. Kling 3.0-family answers carry no such field, so their
+  settlement is unchanged.
+
+- The verification probe for `MiniMax-H3-Highspeed` and `MiniMax-H3-Lite`
+  submits a 480P, 4-second clip — the cheapest legal combination for
+  either model.
+
 ## [0.3.0] - 2026-12-06
 
 **Upgrading:** an enabled mapping on a video model that still bills in the
