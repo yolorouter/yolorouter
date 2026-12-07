@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -53,17 +54,22 @@ func IsKlingBase(baseURL string) bool {
 	return strings.HasSuffix(u.Hostname(), ".klingai.com")
 }
 
-// KlingModelSupported reports whether a provider model name is one the
-// new-design endpoints this dialect encodes have verbatim paths for. The
-// path is the model name, so a name outside the list would dial a route
-// that does not exist — a whitelist, not a prefix, because a prefix match
-// on "kling-" would happily spell garbage into the URL.
+// klingModels is the dialect model list: the provider model names the
+// new-design endpoints spell verbatim submit paths for. The path is the
+// model name, so a name outside the list would dial a route that does
+// not exist. The slice (rather than a switch) keeps the list walkable,
+// so a test can hold it against the capability table row by row.
+var klingModels = []string{
+	"kling-3.0",
+	"kling-3.0-turbo",
+}
+
+// KlingModelSupported reports whether a provider model name is on the
+// dialect model list. The comparison is exact and case-sensitive — never
+// a prefix, because a prefix match on "kling-" would happily spell
+// garbage into the URL.
 func KlingModelSupported(providerModel string) bool {
-	switch providerModel {
-	case "kling-3.0", "kling-3.0-turbo":
-		return true
-	}
-	return false
+	return slices.Contains(klingModels, providerModel)
 }
 
 // klingCapabilities is Kling's documented model table; the turbo

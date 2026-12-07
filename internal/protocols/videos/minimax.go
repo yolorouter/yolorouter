@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -62,15 +63,23 @@ func IsMiniMaxBase(baseURL string) bool {
 	return u.Hostname() == "api.minimax.cn"
 }
 
-// MiniMaxModelSupported reports whether a provider model name is one the
-// V2 endpoints enumerate. A body enum, so a name outside it would be
-// refused upstream — the gate keeps that answer local.
+// miniMaxModels is the dialect model list: the provider model names the
+// V2 endpoints enumerate. The names ride in the request body, not the
+// path, so a name outside the list is a value the upstream would refuse
+// — the gate keeps that refusal local. The slice (rather than a switch)
+// keeps the list walkable, so a test can hold it against the capability
+// table row by row.
+var miniMaxModels = []string{
+	MiniMaxH3Model,
+	MiniMaxH3MaxModel,
+}
+
+// MiniMaxModelSupported reports whether a provider model name is on the
+// dialect model list. The comparison is exact and case-sensitive: the
+// enum lives in the request body, and only the verbatim spellings are
+// enumerated.
 func MiniMaxModelSupported(providerModel string) bool {
-	switch providerModel {
-	case MiniMaxH3Model, MiniMaxH3MaxModel:
-		return true
-	}
-	return false
+	return slices.Contains(miniMaxModels, providerModel)
 }
 
 // miniMaxCapabilities is the MiniMax table; H3-Max must precede H3,

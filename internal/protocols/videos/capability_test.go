@@ -8,8 +8,54 @@ package videos
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestDialectModelListsHaveCapabilityRows(t *testing.T) {
+	// Each dialect's model list and its capability table are maintained by
+	// hand as two separate lists, and a name added to one but not the other
+	// fails silently: the gateway admits the name but judges no range for
+	// it (or judges it by a shorter row's prefix). The matcher lowercases
+	// a name before comparing prefixes, so both directions here compare
+	// the lowercased spellings — and they compare the raw data rather than
+	// going through the lookup, because a lookup resolves through prefix
+	// matching and would bless exactly the drift this pin exists to catch.
+	for _, dialect := range []struct {
+		name   string
+		models []string
+		rows   []capabilityEntry
+	}{
+		{"kling", klingModels, klingCapabilities},
+		{"minimax", miniMaxModels, miniMaxCapabilities},
+	} {
+		t.Run(dialect.name, func(t *testing.T) {
+			// Every name on the model list appears verbatim in some row's
+			// prefix list.
+			for _, model := range dialect.models {
+				lowered := strings.ToLower(model)
+				found := slices.ContainsFunc(dialect.rows, func(entry capabilityEntry) bool {
+					return slices.Contains(entry.prefixes, lowered)
+				})
+				if !found {
+					t.Errorf("model %q is on the dialect model list but appears verbatim in no capability row's prefixes", model)
+				}
+			}
+			// Every table prefix is carried by at least one listed name.
+			for _, entry := range dialect.rows {
+				for _, prefix := range entry.prefixes {
+					covered := slices.ContainsFunc(dialect.models, func(model string) bool {
+						return strings.HasPrefix(strings.ToLower(model), prefix)
+					})
+					if !covered {
+						t.Errorf("capability prefix %q is carried by no name on the dialect model list", prefix)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestRangeRefusalWalksReferenceTierSeconds(t *testing.T) {
 	// The shared range judge walks reference, tier, then seconds, and its
