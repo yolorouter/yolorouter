@@ -3,8 +3,10 @@ package videos
 // Pins for the capability tables: every documented row's resolution
 // words (a listed tier answers its wire word, an unlisted tier maps
 // nothing, an unlisted name passes at the dialect's own casing), every
-// row's seconds range, and the one submit rule all four dialects share —
-// a referenced submit never states an aspect.
+// row's seconds range, the one submit rule all four dialects share —
+// a referenced submit never states an aspect — and, per dialect, the
+// two hand-maintained lists held against each other: every model list
+// name has a row of its own, and every row belongs to a listed name.
 
 import (
 	"encoding/json"
@@ -17,11 +19,13 @@ func TestDialectModelListsHaveCapabilityRows(t *testing.T) {
 	// Each dialect's model list and its capability table are maintained by
 	// hand as two separate lists, and a name added to one but not the other
 	// fails silently: the gateway admits the name but judges no range for
-	// it (or judges it by a shorter row's prefix). The matcher lowercases
-	// a name before comparing prefixes, so both directions here compare
-	// the lowercased spellings — and they compare the raw data rather than
-	// going through the lookup, because a lookup resolves through prefix
-	// matching and would bless exactly the drift this pin exists to catch.
+	// it (or judges it by a shorter row's prefix), while a row left behind
+	// after its name is dropped is data no request ever reaches. The
+	// matcher lowercases a name before comparing prefixes, so both
+	// directions here compare the lowercased spellings — and they compare
+	// the raw data rather than going through the lookup, because a lookup
+	// resolves through prefix matching and would bless exactly the drift
+	// this pin exists to catch.
 	for _, dialect := range []struct {
 		name   string
 		models []string
@@ -31,6 +35,10 @@ func TestDialectModelListsHaveCapabilityRows(t *testing.T) {
 		{"minimax", miniMaxModels, miniMaxCapabilities},
 	} {
 		t.Run(dialect.name, func(t *testing.T) {
+			loweredModels := make([]string, len(dialect.models))
+			for i, model := range dialect.models {
+				loweredModels[i] = strings.ToLower(model)
+			}
 			// Every name on the model list appears verbatim in some row's
 			// prefix list.
 			for _, model := range dialect.models {
@@ -42,14 +50,17 @@ func TestDialectModelListsHaveCapabilityRows(t *testing.T) {
 					t.Errorf("model %q is on the dialect model list but appears verbatim in no capability row's prefixes", model)
 				}
 			}
-			// Every table prefix is carried by at least one listed name.
+			// Every table prefix is itself a listed name. The comparison is
+			// verbatim rather than "some listed name starts with it" on
+			// purpose: the model lists are exact lists, so a row no listed
+			// name spells is a row nobody reaches — and a name dropped from
+			// the list while its row stays would hide behind a longer
+			// sibling (kling-3.0-turbo still starts with kling-3.0) under
+			// the prefix reading.
 			for _, entry := range dialect.rows {
 				for _, prefix := range entry.prefixes {
-					covered := slices.ContainsFunc(dialect.models, func(model string) bool {
-						return strings.HasPrefix(strings.ToLower(model), prefix)
-					})
-					if !covered {
-						t.Errorf("capability prefix %q is carried by no name on the dialect model list", prefix)
+					if !slices.Contains(loweredModels, prefix) {
+						t.Errorf("capability prefix %q is the name of no model on the dialect model list", prefix)
 					}
 				}
 			}

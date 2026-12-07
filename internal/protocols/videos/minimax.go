@@ -63,12 +63,10 @@ func IsMiniMaxBase(baseURL string) bool {
 	return u.Hostname() == "api.minimax.cn"
 }
 
-// miniMaxModels is the dialect model list: the provider model names the
-// V2 endpoints enumerate. The names ride in the request body, not the
-// path, so a name outside the list is a value the upstream would refuse
-// — the gate keeps that refusal local. The slice (rather than a switch)
-// keeps the list walkable, so a test can hold it against the capability
-// table row by row.
+// miniMaxModels is the dialect model list the gate below reads: the
+// enumerated names introduced above, held as a slice rather than a
+// switch so a test can walk the list against the capability table row
+// by row.
 var miniMaxModels = []string{
 	MiniMaxH3Model,
 	MiniMaxH3MaxModel,
