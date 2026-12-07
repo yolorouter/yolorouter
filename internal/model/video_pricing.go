@@ -8,14 +8,16 @@ import (
 )
 
 // The video billing declaration: tier pricing through VideoPricingTiers,
-// shared by both video billing modes — per delivered second (mode "video")
-// and per million delivered tokens (mode "video_token"). The stored shape
-// is the one the shared admin frontend's editor produces —
+// shared by both video billing modes — per second of the duration the
+// vendor reported a completed job by (mode "video") and per million
+// delivered tokens (mode "video_token"). The stored shape is the one the
+// shared admin frontend's editor produces —
 // {tiers:[{resolution,purchase_price,sell_price}]} — so the backend
 // accepts it verbatim rather than inventing a second vocabulary.
-// SellPrice is what a caller is charged per delivered unit (second or
-// million tokens, as the mode says); PurchasePrice is the operator's own
-// cost reference and prices nothing.
+// SellPrice is what a caller is charged per unit of the billed quantity
+// (that reported second, or a million delivered tokens, as the mode
+// says); PurchasePrice is the operator's own cost reference and prices
+// nothing.
 
 // VideoTierNames returns the closed vocabulary a named tier may spell,
 // as a fresh slice per call so no caller can rewrite the vocabulary out
@@ -78,8 +80,8 @@ func ParseVideoPricingTiers(raw string) *VideoPricingTiers {
 }
 
 // ValidateVideoPricingTiers is the write-path check: at least one tier
-// (a video-billed candidate without a table has nothing to price a
-// delivered unit with), no negative price, every non-empty tier name a
+// (a video-billed candidate without a table has nothing to price its
+// unit with), no negative price, every non-empty tier name a
 // standard one — a tier keyed "768P" or "HD" is outside the vocabulary
 // callers phrase their requests in, so accepting it would store a row
 // that prices nothing — and no blank resolution string other than the

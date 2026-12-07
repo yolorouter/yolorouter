@@ -358,11 +358,12 @@ type ModelCandidate struct {
 	MaxOutput         int      `gorm:"column:max_output" json:"max_output"`
 	// BillingMode says which quantities settlement prices this candidate
 	// in: token (the default every row had before the column), image (per
-	// delivered image, through ImagePricingTiers), video (per delivered
-	// second, through VideoPricingTiers), audio (per million counted
-	// characters, through AudioUnitPrice), or video_token (per million
-	// delivered video tokens, through the same VideoPricingTiers shape —
-	// the mode around the table says which unit a row sells).
+	// delivered image, through ImagePricingTiers), video (per second of
+	// the duration the vendor reported a completed job by, through
+	// VideoPricingTiers), audio (per million counted characters, through
+	// AudioUnitPrice), or video_token (per million delivered video tokens,
+	// through the same VideoPricingTiers shape — the mode around the table
+	// says which unit a row sells).
 	BillingMode string `gorm:"column:billing_mode" json:"billing_mode"`
 	// ImagePricingTiers is the per-image price table, stored as the JSON
 	// form model.ImagePricingTiers defines. Only read when BillingMode is

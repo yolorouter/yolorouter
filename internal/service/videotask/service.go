@@ -695,7 +695,7 @@ func billableDurationMs(task *rows.VideoTask) int64 {
 // statistics and the CSV read, rounded from the same duration the money
 // was computed from; the request row's millisecond figure is that same
 // value, so the row always documents the exact basis of its own bill.
-// No duration anywhere means the delivered length is unknown: the cost
+// No duration anywhere means the job's duration is unknown: the cost
 // stays unknown, not a known zero.
 func perSecondBill(task *rows.VideoTask, unitPrice float64) videoBill {
 	ms := billableDurationMs(task)

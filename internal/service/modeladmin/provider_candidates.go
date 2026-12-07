@@ -32,10 +32,11 @@ type ProviderCandidateView struct {
 	BillingMode       string                   `json:"billing_mode"`
 	ImagePricingTiers *model.ImagePricingTiers `json:"image_pricing_tiers"`
 	// VideoPricingTiers is the tier price table both video billing modes
-	// read — per delivered second under "video", per million delivered
-	// tokens under "video_token" — nil when none is configured. It travels
-	// so the provider detail page opens the shared editor on the stored
-	// table instead of an empty one.
+	// read — per second of the duration the vendor reported a completed
+	// job by under "video", per million delivered tokens under
+	// "video_token" — nil when none is configured. It travels so the
+	// provider detail page opens the shared editor on the stored table
+	// instead of an empty one.
 	VideoPricingTiers *model.VideoPricingTiers `json:"video_pricing_tiers"`
 	// AudioUnitPrice is the per-million-characters price an audio-billed
 	// mapping carries; nil when none is set.
