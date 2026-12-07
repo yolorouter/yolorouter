@@ -2,9 +2,10 @@ package videos
 
 // The Kling half of the video dialect: the new-design task conversation —
 // the model version rides in the path, auth is the single API key, and
-// there is exactly one query route for every capability. The endpoint
-// family accepts any integer duration 3..15, so the dialect's seconds
-// pass through verbatim with no mapping. The poll side reports the
+// there is exactly one query route for every capability. Each model row
+// accepts any integer duration inside its own window — 3..15 on the 3.0
+// pair, 3..30 on 4.0 and 3..20 on flash — so the dialect's seconds pass
+// through verbatim with no mapping. The poll side reports the
 // delivered clip's own duration as a decimal string, kept at its native
 // precision; only when it arrives empty (or unreadable) does the task's
 // echo of what was asked stand in — the same stance the Ark half takes.
@@ -62,6 +63,8 @@ func IsKlingBase(baseURL string) bool {
 var klingModels = []string{
 	"kling-3.0",
 	"kling-3.0-turbo",
+	"kling-4.0",
+	"kling-4.0-flash",
 }
 
 // KlingModelSupported reports whether a provider model name is on the
@@ -72,11 +75,32 @@ func KlingModelSupported(providerModel string) bool {
 	return slices.Contains(klingModels, providerModel)
 }
 
-// klingCapabilities is Kling's documented model table; the turbo
-// spelling must precede the base one it extends. Kling spells only the
-// 16:9 and 1:1 aspects, and its endpoints run three to fifteen seconds
-// by the whole second. Resolution words are Kling's own lowercase.
+// klingCapabilities is Kling's documented model table. A row whose name
+// extends a shorter spelling's must precede that shorter row — flash
+// ahead of the 4.0 name it extends, turbo ahead of the 3.0 one. The 3.0
+// pair spells only the 16:9 and 1:1 aspects and runs three to fifteen
+// seconds by the whole second; the 4.0 pair spells the six-word full
+// aspect set, 4.0 running three to thirty seconds and flash three to
+// twenty. Resolution words are Kling's own lowercase.
 var klingCapabilities = []capabilityEntry{
+	{
+		prefixes: []string{"kling-4.0-flash"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720p"},
+			MinSeconds:      3, MaxSeconds: 20,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"kling-4.0"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"},
+			MinSeconds:      3, MaxSeconds: 30,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
 	{
 		prefixes: []string{"kling-3.0-turbo"},
 		capability: ModelCapability{

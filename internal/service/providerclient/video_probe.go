@@ -101,11 +101,10 @@ var videoProbeDialects = []videoProbeDialect{{
 	name:    "kling",
 	matches: func(b string) bool { return isKlingBase(b) },
 	build: func(model string) ([]byte, string, map[string]string, error) {
-		// Kling's endpoints accept any integer 3..15; the probe asks for
-		// the floor of that range because a probe task renders and bills
-		// for real — three seconds is the cheapest clip the dialect can
-		// ask for, and it is an internal ask, not the caller-facing
-		// vocabulary.
+		// Every kling row floors at three seconds — 3..15 on the 3.0
+		// pair, longer windows on the 4.0 pair — and the probe asks
+		// that floor because a probe task renders and bills for real.
+		// The ask is an internal one, not the caller-facing vocabulary.
 		body, err := videos.EncodeKlingSubmit(videos.KlingSubmitRequest{
 			Model: model, Prompt: videoProbePrompt, Resolution: "720p", Ratio: "16:9", Duration: 3,
 		})

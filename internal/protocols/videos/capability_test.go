@@ -154,6 +154,8 @@ func TestVendorResolutionWords(t *testing.T) {
 			name:   "kling",
 			mapFor: MapKlingSize,
 			models: []modelRow{
+				{"kling-4.0-flash", map[string]string{Tier720P: "720p"}},
+				{"kling-4.0", map[string]string{Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"}},
 				{"kling-3.0", map[string]string{Tier720P: "720p", Tier1080P: "1080p", Tier4K: "4k"}},
 				{"kling-3.0-turbo", map[string]string{Tier720P: "720p", Tier1080P: "1080p"}},
 			},
@@ -222,6 +224,8 @@ func TestVendorSecondsRange(t *testing.T) {
 		{"wan2.7-i2v", DashScopeModelCapability, 2, 15},
 		{"kling-3.0", KlingModelCapability, 3, 15},
 		{"kling-3.0-turbo", KlingModelCapability, 3, 15},
+		{"kling-4.0", KlingModelCapability, 3, 30},
+		{"kling-4.0-flash", KlingModelCapability, 3, 20},
 		{"MiniMax-H3", MiniMaxModelCapability, 4, 15},
 		{"MiniMax-H3-Highspeed", MiniMaxModelCapability, 4, 15},
 		{"MiniMax-H3-Lite", MiniMaxModelCapability, 4, 15},
@@ -269,6 +273,16 @@ func TestVendorSecondsRange(t *testing.T) {
 		if len(capability.ResolutionWords) != 2 {
 			t.Errorf("%s must resolve to its own two-word row, not the family it extends (got %d words)", tc.model, len(capability.ResolutionWords))
 		}
+	}
+	// The kling flash spelling extends the 4.0 name the same way: it must
+	// resolve to its own row — a single small-tier word and a twenty-second
+	// ceiling — and not to the three-word, thirty-second row it extends.
+	flash, listed := KlingModelCapability("kling-4.0-flash")
+	if !listed {
+		t.Fatal("the table must list kling-4.0-flash")
+	}
+	if len(flash.ResolutionWords) != 1 || flash.MaxSeconds != 20 {
+		t.Errorf("kling-4.0-flash must resolve to its own one-word, twenty-second row (got %d words, max %d)", len(flash.ResolutionWords), flash.MaxSeconds)
 	}
 	if capability, _ := MiniMaxModelCapability("MiniMax-H3-Max"); capability.MinSeconds != 5 {
 		t.Error("the max row must win over the H3 row it extends")
@@ -334,6 +348,34 @@ func TestVendorAspectSets(t *testing.T) {
 	if len(turbo.Aspects) != 2 || turbo.Aspects[0].word != "16:9" || turbo.Aspects[1].word != "1:1" {
 		t.Fatalf("kling turbo aspect set wrong: %+v", turbo.Aspects)
 	}
+	// The two kling 4.0 rows spell the six-word full set, and their fold
+	// walks it: 21:9 survives a 21:9-shaped landscape, 4:3 survives on
+	// both orientations, and a 3:2 landscape — nearer 4:3 than anything
+	// the set spells wider — folds onto 4:3, the answer the two-word 3.0
+	// set cannot give (it answers 16:9 for the same ask).
+	for _, model := range []string{"kling-4.0", "kling-4.0-flash"} {
+		capability, listed := KlingModelCapability(model)
+		if !listed {
+			t.Fatalf("the table must list %q", model)
+		}
+		if !slices.Equal(capability.Aspects, aspectSetFull) {
+			t.Fatalf("%s aspect set = %+v, want the full set %+v", model, capability.Aspects, aspectSetFull)
+		}
+		for _, tc := range []struct{ size, want string }{
+			{"2100x900", "21:9"},
+			{"1112x834", "4:3"},
+			{"834x1112", "3:4"},
+			{"1500x1000", "4:3"},
+		} {
+			width, height, ok := ParseSize(tc.size)
+			if !ok {
+				t.Fatalf("ParseSize(%q) refused a vector size", tc.size)
+			}
+			if got := ratioForSize(width, height, capability.Aspects); got != tc.want {
+				t.Errorf("%s %s ratio = %q, want %q", model, tc.size, got, tc.want)
+			}
+		}
+	}
 	// The two MiniMax siblings spell the six-word full set, row for row.
 	for _, model := range []string{"MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
 		capability, listed := MiniMaxModelCapability(model)
@@ -366,6 +408,8 @@ func TestVendorReferencePolicies(t *testing.T) {
 		{"wan2.7-i2v", DashScopeModelCapability, ReferenceRequired},
 		{"kling-3.0", KlingModelCapability, ReferenceOptional},
 		{"kling-3.0-turbo", KlingModelCapability, ReferenceOptional},
+		{"kling-4.0", KlingModelCapability, ReferenceOptional},
+		{"kling-4.0-flash", KlingModelCapability, ReferenceOptional},
 		{"MiniMax-H3", MiniMaxModelCapability, ReferenceOptional},
 		{"MiniMax-H3-Highspeed", MiniMaxModelCapability, ReferenceOptional},
 		{"MiniMax-H3-Lite", MiniMaxModelCapability, ReferenceOptional},

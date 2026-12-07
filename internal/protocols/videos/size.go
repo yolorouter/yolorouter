@@ -84,7 +84,7 @@ type aspectSet []aspectRatio
 
 // The three documented vocabularies. Every model that documents an aspect
 // knob spells 21:9, 16:9, 4:3, and 1:1 except two: the wan text-to-video
-// model has no 21:9, and the kling models spell only 16:9 and 1:1.
+// model has no 21:9, and the kling 3.0 pair spells only 16:9 and 1:1.
 var (
 	aspectSetFull    = aspectSet{{"21:9", "", 21, 9}, {"16:9", "9:16", 16, 9}, {"4:3", "3:4", 4, 3}, {"1:1", "1:1", 1, 1}}
 	aspectSetWanText = aspectSet{{"16:9", "9:16", 16, 9}, {"4:3", "3:4", 4, 3}, {"1:1", "1:1", 1, 1}}

@@ -1069,6 +1069,237 @@ func TestKlingVideoSubmitAndPollEndToEnd(t *testing.T) {
 	}
 }
 
+// The kling 4.0 family runs submit → poll → settle on each new mapping:
+// the wire words of the mapped tier and the folded aspect ride the
+// version-in-path route, the seconds pass through verbatim at either end
+// of the row's window, the referenced shape moves the prompt into
+// contents[] and drops the aspect, and every accepted task reaches
+// completion and settles at the price the rig gave it (0.5 per delivered
+// second). Each subtest builds its own rig: every submit the fixture
+// takes is logged under one fixed request id, so a shared rig would pile
+// the subtests' audit rows on top of one another.
+func TestKling40SubmitsWithinItsRange(t *testing.T) {
+	// submitShape is what the four subtests read out of the vendor-bound
+	// body. One rule holds for every shape: the request format adds no
+	// field for this family, so the HDR knob and the options block are
+	// never on the wire — decode fails the test the moment either shows.
+	type submitShape struct {
+		Prompt   string `json:"prompt"`
+		Settings struct {
+			Resolution   string `json:"resolution"`
+			AspectRatio  string `json:"aspect_ratio"`
+			Duration     int    `json:"duration"`
+			DynamicRange string `json:"dynamic_range"`
+		} `json:"settings"`
+		Contents []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"contents"`
+		Options any `json:"options"`
+	}
+	decode := func(t *testing.T, rig *videoRig) submitShape {
+		t.Helper()
+		var sent submitShape
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+		}
+		if sent.Settings.DynamicRange != "" || sent.Options != nil {
+			t.Fatalf("a submit carries neither dynamic_range nor options: %s", rig.upstream.lastSubmitBody)
+		}
+		return sent
+	}
+	// completeNow scripts the one poll answer that finishes the task,
+	// reporting the delivered duration the submit asked for so the
+	// settlement assertion below can price off it.
+	completeNow := func(rig *videoRig, seconds int) {
+		rig.upstream.klingTasks["kling-task-1"] = []string{
+			`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"` + strconv.Itoa(seconds) + `"}]}]}`,
+		}
+	}
+	pollToCompletion := func(t *testing.T, rig *videoRig, jobID string) {
+		t.Helper()
+		w := rig.poll(t, rig.key, jobID)
+		if !strings.Contains(w.Body.String(), `"completed"`) {
+			t.Fatalf("the task must run to completion, got %s", w.Body.String())
+		}
+	}
+	textKnobs := func(t *testing.T, rig *videoRig, sent submitShape, resolution, aspect string, seconds int) {
+		t.Helper()
+		if sent.Prompt != "p" || sent.Settings.Resolution != resolution || sent.Settings.AspectRatio != aspect || sent.Settings.Duration != seconds {
+			t.Fatalf("the text submit is wrong, got %s", rig.upstream.lastSubmitBody)
+		}
+		if sent.Contents != nil {
+			t.Fatalf("a text submit keeps its prompt flat and carries no contents: %+v", sent.Contents)
+		}
+	}
+
+	t.Run("kling-4.0 rides the 4k word at the thirty-second ceiling", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		rig.priceVideo(t, 0.5, nil)
+		completeNow(rig, 30)
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":30,"size":"3840x2160"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.lastSubmitPath != "/text-to-video/kling-4.0" {
+			t.Fatalf("submit path = %q, want the version-in-path route", rig.upstream.lastSubmitPath)
+		}
+		textKnobs(t, rig, decode(t, rig), "4k", "16:9", 30)
+		pollToCompletion(t, rig, jobIDOf(t, w))
+		if spent := rig.keySpent(t); spent != 15_000_000 {
+			t.Fatalf("30s at 0.5 must settle 15,000,000, spent=%d", spent)
+		}
+	})
+	t.Run("kling-4.0 folds a 21:9 ask onto the 1080p tier", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		rig.priceVideo(t, 0.5, nil)
+		completeNow(rig, 8)
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"2100x900"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		textKnobs(t, rig, decode(t, rig), "1080p", "21:9", 8)
+		pollToCompletion(t, rig, jobIDOf(t, w))
+		if spent := rig.keySpent(t); spent != 4_000_000 {
+			t.Fatalf("8s at 0.5 must settle 4,000,000, spent=%d", spent)
+		}
+	})
+	t.Run("kling-4.0-flash rides its twenty-second ceiling on the small tier", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0-flash")
+		rig.priceVideo(t, 0.5, nil)
+		completeNow(rig, 20)
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":20,"size":"1280x720"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.lastSubmitPath != "/text-to-video/kling-4.0-flash" {
+			t.Fatalf("submit path = %q, want the version-in-path route", rig.upstream.lastSubmitPath)
+		}
+		textKnobs(t, rig, decode(t, rig), "720p", "16:9", 20)
+		pollToCompletion(t, rig, jobIDOf(t, w))
+		if spent := rig.keySpent(t); spent != 10_000_000 {
+			t.Fatalf("20s at 0.5 must settle 10,000,000, spent=%d", spent)
+		}
+	})
+	t.Run("kling-4.0-flash carries the first frame on the image route", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0-flash")
+		rig.priceVideo(t, 0.5, nil)
+		completeNow(rig, 4)
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"animate","input_reference":{"image_url":"https://example.test/first.png"}}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.lastSubmitPath != "/image-to-video/kling-4.0-flash" {
+			t.Fatalf("a referenced submit must ride the image-to-video route, got %q", rig.upstream.lastSubmitPath)
+		}
+		sent := decode(t, rig)
+		if sent.Prompt != "" || len(sent.Contents) != 2 || sent.Contents[0].Type != "prompt" || sent.Contents[0].Text != "animate" ||
+			sent.Contents[1].Type != "first_frame" || sent.Contents[1].URL != "https://example.test/first.png" {
+			t.Fatalf("the referenced contents shape is wrong, got %s", rig.upstream.lastSubmitBody)
+		}
+		if sent.Settings.AspectRatio != "" || sent.Settings.Resolution != "720p" || sent.Settings.Duration != 4 {
+			t.Fatalf("a referenced submit states no aspect and keeps its tier word and seconds, got %s", rig.upstream.lastSubmitBody)
+		}
+		pollToCompletion(t, rig, jobIDOf(t, w))
+		if spent := rig.keySpent(t); spent != 2_000_000 {
+			t.Fatalf("4s at 0.5 must settle 2,000,000, spent=%d", spent)
+		}
+	})
+}
+
+// Each kling 4.0 model refuses, locally and unbilled, every ask its row
+// cannot serve: the tiers it lacks a word for, and the clip lengths
+// outside its window, with the refusal sentence on the caller's answer
+// and the attempt record alike. Above the rows the door takes over: the
+// seconds vocabulary it judges ends at thirty, the 4.0 ceiling coincides
+// with that edge, so a longer ask is the door's own refusal and never
+// reaches a model row.
+func TestKling40LocalRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, body, wantWords string
+	}{
+		{
+			name:      "flash refuses the 1080p tier",
+			model:     "kling-4.0-flash",
+			body:      `{"model":"video-model","prompt":"p","size":"1920x1080"}`,
+			wantWords: "kling-4.0-flash does not generate 1080P video",
+		},
+		{
+			name:      "flash refuses the 4K tier",
+			model:     "kling-4.0-flash",
+			body:      `{"model":"video-model","prompt":"p","size":"3840x2160"}`,
+			wantWords: "kling-4.0-flash does not generate 4K video",
+		},
+		{
+			name:      "flash refuses the 480p tier",
+			model:     "kling-4.0-flash",
+			body:      `{"model":"video-model","prompt":"p","size":"854x480"}`,
+			wantWords: "kling-4.0-flash does not generate 480P video",
+		},
+		{
+			name:      "flash refuses over its twenty-second ceiling",
+			model:     "kling-4.0-flash",
+			body:      `{"model":"video-model","prompt":"p","seconds":21}`,
+			wantWords: "kling-4.0-flash generates 3 to 20 second clips; 21 seconds is not one it can make",
+		},
+		{
+			name:      "flash refuses under its floor",
+			model:     "kling-4.0-flash",
+			body:      `{"model":"video-model","prompt":"p","seconds":2}`,
+			wantWords: "kling-4.0-flash generates 3 to 20 second clips; 2 seconds is not one it can make",
+		},
+		{
+			name:      "kling 4.0 refuses the 480p tier",
+			model:     "kling-4.0",
+			body:      `{"model":"video-model","prompt":"p","size":"854x480"}`,
+			wantWords: "kling-4.0 does not generate 480P video",
+		},
+		{
+			name:      "kling 4.0 refuses under its floor",
+			model:     "kling-4.0",
+			body:      `{"model":"video-model","prompt":"p","seconds":2}`,
+			wantWords: "kling-4.0 generates 3 to 30 second clips; 2 seconds is not one it can make",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newVideoKlingRig(t, tc.model)
+			_, w := rig.submit(t, tc.body)
+			assertLocalRefusal(t, rig, w, tc.wantWords)
+			if spent := rig.keySpent(t); spent != 0 {
+				t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+			}
+			log := videoRequestLog(t, rig)
+			if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, tc.wantWords) {
+				t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+			}
+		})
+	}
+	t.Run("the door refuses thirty-one seconds before any row is walked", func(t *testing.T) {
+		// The one ask beyond a row's judgment: the door refuses it with
+		// the vocabulary's own sentence before any candidate is walked —
+		// still local, still unbilled, still nothing dialled.
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":31}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want the door's 400; body = %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.submitHits != 0 {
+			t.Fatalf("a door-refused submit must never dial the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if !strings.Contains(w.Body.String(), "seconds must be an integer from 1 to 30") {
+			t.Fatalf("the door must word its own refusal, got %s", w.Body.String())
+		}
+		if spent := rig.keySpent(t); spent != 0 {
+			t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+		}
+		log := videoRequestLog(t, rig)
+		if log.FailReason == nil || *log.FailReason != "invalid_seconds" {
+			t.Fatalf("the log row must carry the door's fail reason, got %v", log.FailReason)
+		}
+	})
+}
+
 func TestKlingVideoReferenceRidesContents(t *testing.T) {
 	rig := newVideoKlingRig(t, "kling-3.0")
 	body := `{"model":"video-model","prompt":"animate this","input_reference":{"image_url":"https://example.test/first.png"}}`
@@ -1841,8 +2072,9 @@ func TestUnknownEnvelopeNotJudged(t *testing.T) {
 
 // The aspect fold reads each listed model's own vocabulary: a 21:9 ask
 // folds to 16:9 on the wan text-to-video model, whose vocabulary has no
-// 21:9, and rides 21:9 on the ark row that has it; kling, whose vocabulary
-// is only 16:9 and 1:1, folds a 4:3-shaped ask onto 1:1.
+// 21:9, and rides 21:9 on the ark row that has it; the kling 3.0 pair,
+// whose vocabulary is only 16:9 and 1:1, folds a 4:3-shaped ask onto 1:1,
+// while the kling 4.0 rows spell the six-word set and keep 21:9 and 4:3.
 func TestRatioNearestPerModel(t *testing.T) {
 	t.Run("wan text-to-video has no 21:9", func(t *testing.T) {
 		rig := newVideoRig(t, "wan2.7-t2v")
@@ -1896,6 +2128,44 @@ func TestRatioNearestPerModel(t *testing.T) {
 		}
 		if sent.Settings.AspectRatio != "1:1" || sent.Settings.Resolution != "720p" {
 			t.Fatalf("a 4:3-shaped ask must fold onto the nearest kling word, got %+v", sent.Settings)
+		}
+	})
+	t.Run("kling 4.0 keeps 21:9", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4,"size":"2100x900"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Settings struct {
+				AspectRatio string `json:"aspect_ratio"`
+				Resolution  string `json:"resolution"`
+			} `json:"settings"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Settings.AspectRatio != "21:9" || sent.Settings.Resolution != "1080p" {
+			t.Fatalf("the 4.0 row spells the 21:9 word and must keep it, got %+v", sent.Settings)
+		}
+	})
+	t.Run("kling 4.0 keeps 4:3", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":4,"size":"1112x834"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Settings struct {
+				AspectRatio string `json:"aspect_ratio"`
+				Resolution  string `json:"resolution"`
+			} `json:"settings"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if sent.Settings.AspectRatio != "4:3" || sent.Settings.Resolution != "720p" {
+			t.Fatalf("the 4.0 row spells the 4:3 word and must keep it, got %+v", sent.Settings)
 		}
 	})
 }

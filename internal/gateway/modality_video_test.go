@@ -471,12 +471,19 @@ func TestVideoPayloadKlingWhitelistVerdicts(t *testing.T) {
 	// The model name rides in the submit path, so a name without an
 	// endpoint would dial a route that does not exist — refused per
 	// candidate, locally, with its own reason: the same shape the wan
-	// family gate takes.
+	// family gate takes. The near-miss spellings of listed names stay
+	// outside too — a shorter prefix of one, or a listed name with a
+	// suffix bolted on.
 	v := payload.Supports(Candidate{ProviderModelName: "kling-2.6", BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"})
 	if v.OK || v.Reason != klingModelUnsupported || !v.LocalRefusal {
 		t.Fatalf("a model off the endpoint list must be refused locally with its own reason, got %+v", v)
 	}
-	for _, name := range []string{"kling-3.0", "kling-3.0-turbo"} {
+	for _, name := range []string{"kling-4", "kling-4.0-flash-pro"} {
+		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"}); v.OK || v.Reason != klingModelUnsupported || !v.LocalRefusal {
+			t.Fatalf("near-miss model %q must be refused locally with the endpoint-list reason, got %+v", name, v)
+		}
+	}
+	for _, name := range []string{"kling-3.0", "kling-3.0-turbo", "kling-4.0", "kling-4.0-flash"} {
 		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"}); !v.OK {
 			t.Fatalf("endpoint-listed model %q must be supported, got %+v", name, v)
 		}

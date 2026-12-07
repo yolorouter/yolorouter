@@ -164,12 +164,14 @@ func TestVideoGenerationProbePassesOnKlingBase(t *testing.T) {
 		isArkBase = prevArk
 	})
 
+	var submitPath string
 	var submitBody []byte
 	c, srv := newTestClient(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == "/text-to-video/kling-3.0-turbo":
+		case strings.HasPrefix(r.URL.Path, "/text-to-video/"):
 			buf, _ := io.ReadAll(r.Body)
+			submitPath = r.URL.Path
 			submitBody = buf
 			_, _ = w.Write([]byte(`{"code":0,"message":"SUCCEED","data":{"id":"893605","status":"submitted"}}`))
 		case r.URL.Path == "/tasks" && r.URL.Query().Get("task_ids") == "893605":
@@ -181,25 +183,34 @@ func TestVideoGenerationProbePassesOnKlingBase(t *testing.T) {
 	})
 	defer srv.Close()
 
-	res, err := c.TestVideoGeneration(t.Context(), srv.URL, "sk-test", "kling-3.0-turbo")
-	if err != nil {
-		t.Fatalf("probe errored: %v", err)
-	}
-	if res.Outcome != TestSuccess {
-		t.Fatalf("a kling submit+query round trip must pass, got %+v", res)
-	}
 	// The probe's ask is the cheapest clip the dialect can request — a
-	// probe task renders and bills for real.
-	var sent struct {
-		Settings struct {
-			Duration int `json:"duration"`
-		} `json:"settings"`
-	}
-	if err := json.Unmarshal(submitBody, &sent); err != nil {
-		t.Fatalf("probe submit body: %v", err)
-	}
-	if sent.Settings.Duration != 3 {
-		t.Fatalf("the kling probe must ask for the 3-second floor, got %d", sent.Settings.Duration)
+	// probe task renders and bills for real — and every kling model
+	// floors at three seconds: 720p, 16:9, the model's own name in the
+	// submit path.
+	for _, model := range []string{"kling-3.0-turbo", "kling-4.0", "kling-4.0-flash"} {
+		res, err := c.TestVideoGeneration(t.Context(), srv.URL, "sk-test", model)
+		if err != nil {
+			t.Fatalf("%s probe errored: %v", model, err)
+		}
+		if res.Outcome != TestSuccess {
+			t.Fatalf("a %s submit+query round trip must pass, got %+v", model, res)
+		}
+		if submitPath != "/text-to-video/"+model {
+			t.Fatalf("%s probe submit path = %q", model, submitPath)
+		}
+		var sent struct {
+			Settings struct {
+				Resolution  string `json:"resolution"`
+				AspectRatio string `json:"aspect_ratio"`
+				Duration    int    `json:"duration"`
+			} `json:"settings"`
+		}
+		if err := json.Unmarshal(submitBody, &sent); err != nil {
+			t.Fatalf("%s probe submit body: %v (%s)", model, err, submitBody)
+		}
+		if sent.Settings.Resolution != "720p" || sent.Settings.AspectRatio != "16:9" || sent.Settings.Duration != 3 {
+			t.Fatalf("the %s probe must ask the 720p, 16:9, 3-second floor, got %s", model, submitBody)
+		}
 	}
 }
 

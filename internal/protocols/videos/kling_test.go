@@ -8,6 +8,7 @@ package videos
 import (
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -35,14 +36,27 @@ func TestIsKlingBase(t *testing.T) {
 }
 
 func TestKlingModelSupported(t *testing.T) {
-	for _, name := range []string{"kling-3.0", "kling-3.0-turbo"} {
+	for _, name := range []string{"kling-3.0", "kling-3.0-turbo", "kling-4.0", "kling-4.0-flash"} {
 		if !KlingModelSupported(name) {
 			t.Errorf("KlingModelSupported(%q) = false, want true", name)
 		}
 	}
+	// The list holds exactly these names and no others. What the checks
+	// above leave open is a name nobody asked for sitting on the list and
+	// passing the gate. The comparison ignores the slice's order, which
+	// carries no meaning (the gate matches whole names), so want is
+	// spelled in sorted order.
+	want := []string{"kling-3.0", "kling-3.0-turbo", "kling-4.0", "kling-4.0-flash"}
+	got := slices.Clone(klingModels)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("klingModels = %v, want exactly %v", klingModels, want)
+	}
 	// A prefix match would happily spell garbage into the submit path;
-	// the whitelist must not behave like one.
-	for _, name := range []string{"kling-2.6", "kling-3.0-omni", "kling-3.0 ", "kling"} {
+	// the whitelist must not behave like one. The near-miss spellings of
+	// the listed names stay outside: no shorter prefix rides in, and the
+	// casing is never forgiven.
+	for _, name := range []string{"kling-2.6", "kling-3.0-omni", "kling-3.0 ", "kling", "kling-4", "kling-4.0-flash-pro", "Kling-4.0"} {
 		if KlingModelSupported(name) {
 			t.Errorf("KlingModelSupported(%q) = true, want false", name)
 		}
@@ -76,10 +90,41 @@ func TestMapKlingSizeSharesTheTierTable(t *testing.T) {
 	if res, _, ok := MapKlingSize(model, "3840x2160"); !ok || res != "4k" {
 		t.Errorf("kling-3.0 4K = %q,%v; want 4k,true", res, ok)
 	}
-	// Kling spells no 4:3, so a 3:2 ask folds onto the nearest word its
-	// vocabulary does carry.
+	// The 3.0 vocabulary spells no 4:3, so a 3:2 ask folds onto the
+	// nearest word it does carry.
 	if _, ratio, ok := MapKlingSize(model, "1500x1000"); !ok || ratio != "16:9" {
 		t.Errorf("kling 3:2 ratio = %q,%v; want 16:9,true", ratio, ok)
+	}
+	// The 4.0 row folds inside the six-word set the 4.x endpoints spell:
+	// 21:9 survives, 4:3 survives on both orientations, and a 3:2 ask —
+	// nearer 4:3 than anything the set spells wider — folds onto 4:3,
+	// the answer the two-word 3.0 set cannot give.
+	cases40 := map[string]struct{ res, ratio string }{
+		"2100x900":  {"1080p", "21:9"},
+		"1112x834":  {"720p", "4:3"},
+		"834x1112":  {"720p", "3:4"},
+		"1500x1000": {"1080p", "4:3"},
+	}
+	const model40 = "kling-4.0"
+	for size, want := range cases40 {
+		res, ratio, ok := MapKlingSize(model40, size)
+		if !ok || res != want.res || ratio != want.ratio {
+			t.Errorf("MapKlingSize(%q,%q) = %q,%q,%v; want %q,%q", model40, size, res, ratio, ok, want.res, want.ratio)
+		}
+		tier, ok := TierForSize(size)
+		if !ok || tier != strings.ToUpper(want.res) {
+			t.Errorf("TierForSize(%q) = %q,%v; want %q", size, tier, ok, strings.ToUpper(want.res))
+		}
+	}
+	// The flash row carries only the small tier: its own 720p ask maps,
+	// and a large-tier or 4K ask has no word to submit and maps nothing.
+	if res, ratio, ok := MapKlingSize("kling-4.0-flash", "1280x720"); !ok || res != "720p" || ratio != "16:9" {
+		t.Errorf("flash 720p = %q,%q,%v; want 720p,16:9,true", res, ratio, ok)
+	}
+	for _, size := range []string{"1920x1080", "3840x2160"} {
+		if _, _, ok := MapKlingSize("kling-4.0-flash", size); ok {
+			t.Errorf("the flash row has no word for %s; the size must not map", size)
+		}
 	}
 	for _, size := range []string{"", "1280X720"} {
 		if _, _, ok := MapKlingSize(model, size); ok {
@@ -176,6 +221,71 @@ func TestEncodeKlingSubmitShapes(t *testing.T) {
 		t.Fatalf("uploaded bytes must ride as bare base64: %s", body)
 	}
 
+	// klingShape decodes either wire shape: the flat prompt and the
+	// settings block of a text generation, the contents array of a
+	// referenced one, and the two knobs no shape may carry.
+	type klingShape struct {
+		Prompt   string `json:"prompt"`
+		Settings struct {
+			Resolution   string `json:"resolution"`
+			AspectRatio  string `json:"aspect_ratio"`
+			Duration     int    `json:"duration"`
+			DynamicRange string `json:"dynamic_range"`
+		} `json:"settings"`
+		Contents []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"contents"`
+		Options      any `json:"options"`
+		DynamicRange any `json:"dynamic_range"`
+	}
+	// Both 4.0 spellings encode the same two shapes the 3.0 rows do: a
+	// text generation keeps the flat prompt with the settings block
+	// carrying the aspect, a referenced one moves the prompt into
+	// contents[] and drops the aspect — and neither spelling nor shape
+	// carries the HDR knob or an options block, whose knobs all default
+	// off. Each shape is put to both spellings so that a branch on the
+	// model, should the encoder ever grow one, has nowhere to hide.
+	for _, model := range []string{"kling-4.0", "kling-4.0-flash"} {
+		body, err := EncodeKlingSubmit(KlingSubmitRequest{Model: model, Prompt: "p", Resolution: "720p", Ratio: "21:9", Duration: 4})
+		if err != nil {
+			t.Fatalf("encode %s text shape: %v", model, err)
+		}
+		var text klingShape
+		if err := json.Unmarshal(body, &text); err != nil {
+			t.Fatalf("decode %s text body: %v (%s)", model, err, body)
+		}
+		if text.Prompt != "p" || text.Settings.Resolution != "720p" || text.Settings.AspectRatio != "21:9" || text.Settings.Duration != 4 {
+			t.Fatalf("%s text shape is wrong: %s", model, body)
+		}
+		if text.Settings.DynamicRange != "" || text.DynamicRange != nil || text.Options != nil || text.Contents != nil {
+			t.Fatalf("a text submit carries neither dynamic_range nor options nor contents: %s", body)
+		}
+
+		body, err = EncodeKlingSubmit(KlingSubmitRequest{
+			Model: model, Prompt: "animate", Resolution: "720p", Duration: 4,
+			RefURL: "https://example.test/first.png",
+		})
+		if err != nil {
+			t.Fatalf("encode %s referenced shape: %v", model, err)
+		}
+		var ref klingShape
+		if err := json.Unmarshal(body, &ref); err != nil {
+			t.Fatalf("decode %s referenced body: %v (%s)", model, err, body)
+		}
+		if ref.Prompt != "" || len(ref.Contents) != 2 || ref.Contents[0].Type != "prompt" || ref.Contents[0].Text != "animate" ||
+			ref.Contents[1].Type != "first_frame" || ref.Contents[1].URL != "https://example.test/first.png" {
+			t.Fatalf("%s referenced shape is wrong: %s", model, body)
+		}
+		if ref.Settings.Resolution != "720p" || ref.Settings.AspectRatio != "" || ref.Settings.Duration != 4 {
+			t.Fatalf("a referenced submit keeps its tier word and seconds and states no aspect: %s", body)
+		}
+		if ref.Settings.DynamicRange != "" || ref.DynamicRange != nil || ref.Options != nil {
+			t.Fatalf("a referenced submit carries neither dynamic_range nor options: %s", body)
+		}
+	}
+
 	// A model outside the whitelist refuses at encode time; it would
 	// otherwise dial a route that does not exist.
 	if _, err := EncodeKlingSubmit(KlingSubmitRequest{Model: "kling-2.6", Prompt: "p", Resolution: "720p", Duration: 5}); err == nil {
@@ -189,6 +299,20 @@ func TestKlingSubmitPath(t *testing.T) {
 	}
 	if got := KlingSubmitPath("kling-3.0", true); got != "/image-to-video/kling-3.0" {
 		t.Fatalf("i2v path = %q", got)
+	}
+	for _, tc := range []struct {
+		model      string
+		referenced bool
+		want       string
+	}{
+		{"kling-4.0", false, "/text-to-video/kling-4.0"},
+		{"kling-4.0", true, "/image-to-video/kling-4.0"},
+		{"kling-4.0-flash", false, "/text-to-video/kling-4.0-flash"},
+		{"kling-4.0-flash", true, "/image-to-video/kling-4.0-flash"},
+	} {
+		if got := KlingSubmitPath(tc.model, tc.referenced); got != tc.want {
+			t.Fatalf("%s path (referenced=%v) = %q, want %q", tc.model, tc.referenced, got, tc.want)
+		}
 	}
 }
 
