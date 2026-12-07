@@ -41,10 +41,9 @@ func TestDialectModelListsHaveCapabilityRows(t *testing.T) {
 			}
 			// Every name on the model list appears verbatim in some row's
 			// prefix list.
-			for _, model := range dialect.models {
-				lowered := strings.ToLower(model)
+			for i, model := range dialect.models {
 				found := slices.ContainsFunc(dialect.rows, func(entry capabilityEntry) bool {
-					return slices.Contains(entry.prefixes, lowered)
+					return slices.Contains(entry.prefixes, loweredModels[i])
 				})
 				if !found {
 					t.Errorf("model %q is on the dialect model list but appears verbatim in no capability row's prefixes", model)
