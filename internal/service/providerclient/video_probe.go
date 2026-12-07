@@ -134,14 +134,17 @@ var videoProbeDialects = []videoProbeDialect{{
 	build: func(model string) ([]byte, string, map[string]string, error) {
 		// The cheapest legal ask per model, because a probe task renders
 		// and bills for real: H3 floors at 4 seconds and 768P is its
-		// base tier, while H3-Max floors at 5 — the gateway's own
-		// duration gate refuses a 4-second H3-Max ask, and the probe
-		// must stay on the legal side of the gate it shares — and 480P
-		// is its cheapest tier. Internal asks, not the caller-facing
-		// vocabulary.
+		// base tier; H3-Max floors at 5 — the gateway's own duration
+		// gate refuses a 4-second H3-Max ask, and the probe must stay
+		// on the legal side of the gate it shares — with 480P its
+		// cheapest tier; the two smaller siblings floor at 4 with 480P
+		// theirs. Internal asks, not the caller-facing vocabulary.
 		resolution, duration := "768P", 4
-		if model == videos.MiniMaxH3MaxModel {
+		switch model {
+		case videos.MiniMaxH3MaxModel:
 			resolution, duration = "480P", 5
+		case videos.MiniMaxH3HighspeedModel, videos.MiniMaxH3LiteModel:
+			resolution, duration = "480P", 4
 		}
 		body, err := videos.EncodeMiniMaxSubmit(videos.MiniMaxSubmitRequest{
 			Model: model, Prompt: videoProbePrompt, Resolution: resolution, Ratio: "16:9", Duration: duration,

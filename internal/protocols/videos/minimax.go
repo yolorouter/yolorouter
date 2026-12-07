@@ -7,9 +7,10 @@ package videos
 // envelopes the kling and dashscope halves read, so this dialect has no
 // business-refusal arm on the submit parse: a non-200 answer is parsed
 // for its error face where the caller can surface the vendor's own
-// message. Duration is an integer within the model's own range (H3 runs
-// 4..15, H3-Max 5..15), and the duration gate refuses an ask outside it
-// rather than silently rewriting it into a clip the caller never chose.
+// message. Duration is an integer within the model's own range (the H3
+// family runs 4..15, H3-Max 5..15), and the duration gate refuses an
+// ask outside it rather than silently rewriting it into a clip the
+// caller never chose.
 // The poll side states the delivered length in usage.output_seconds;
 // the task object's own echo of the requested duration answers only when
 // that field arrives empty — the same stance the ark and kling queriers
@@ -30,8 +31,10 @@ import (
 // body value the upstream would refuse — the whitelist keeps the refusal
 // this side of the wire.
 const (
-	MiniMaxH3Model    = "MiniMax-H3"
-	MiniMaxH3MaxModel = "MiniMax-H3-Max"
+	MiniMaxH3Model          = "MiniMax-H3"
+	MiniMaxH3MaxModel       = "MiniMax-H3-Max"
+	MiniMaxH3HighspeedModel = "MiniMax-H3-Highspeed"
+	MiniMaxH3LiteModel      = "MiniMax-H3-Lite"
 )
 
 // MiniMaxSubmitPath is the submit route, served from the provider's
@@ -70,6 +73,8 @@ func IsMiniMaxBase(baseURL string) bool {
 var miniMaxModels = []string{
 	MiniMaxH3Model,
 	MiniMaxH3MaxModel,
+	MiniMaxH3HighspeedModel,
+	MiniMaxH3LiteModel,
 }
 
 // MiniMaxModelSupported reports whether a provider model name is on the
@@ -80,10 +85,11 @@ func MiniMaxModelSupported(providerModel string) bool {
 	return slices.Contains(miniMaxModels, providerModel)
 }
 
-// miniMaxCapabilities is the MiniMax table; H3-Max must precede H3,
-// whose name is a prefix of it. The vendor's resolution words are its
-// own spellings rather than the shared tiers': the base tier submits as
-// 768P, H3's large tier as 2K, and neither model has a 4K row.
+// miniMaxCapabilities is the MiniMax table; the rows whose names extend
+// minimax-h3 must precede its row, whose name is a prefix of theirs. The
+// vendor's resolution words are its own spellings rather than the shared
+// tiers': the base tier submits as 768P, H3's large tier as 2K, no row
+// spells a 4K, and H3 is the one row without a word for the small tier.
 var miniMaxCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"minimax-h3-max"},
@@ -95,9 +101,27 @@ var miniMaxCapabilities = []capabilityEntry{
 		},
 	},
 	{
+		prefixes: []string{"minimax-h3-highspeed"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "768P"},
+			MinSeconds:      4, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
+		prefixes: []string{"minimax-h3-lite"},
+		capability: ModelCapability{
+			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "768P"},
+			MinSeconds:      4, MaxSeconds: 15,
+			Aspects:    aspectSetFull,
+			References: ReferenceOptional,
+		},
+	},
+	{
 		prefixes: []string{"minimax-h3"},
 		capability: ModelCapability{
-			ResolutionWords: map[string]string{Tier480P: "480P", Tier720P: "768P", Tier1080P: "2K"},
+			ResolutionWords: map[string]string{Tier720P: "768P", Tier1080P: "2K"},
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
@@ -116,11 +140,12 @@ func MiniMaxModelCapability(providerModel string) (ModelCapability, bool) {
 // unlisted arm that maps nothing. The vendor's resolution words are its
 // own spellings rather than the shared tiers', so the mapping reads them
 // from the table or not at all: a tier the model's row lacks — H3-Max
-// has no large tier — stays unmapped, and so does a name the enum does
-// not carry (the whitelist gate refuses that candidate first; the map
-// must not invent a word for it). The pricing tier is deliberately NOT
-// this vocabulary: candidates price at the shared tiers (TierForSize),
-// and the vendor's word lives only on the wire.
+// has no large tier, the base H3 no small one — stays unmapped, and so
+// does a name the enum does not carry (the whitelist gate refuses that
+// candidate first; the map must not invent a word for it). The pricing
+// tier is deliberately NOT this vocabulary: candidates price at the
+// shared tiers (TierForSize), and the vendor's word lives only on the
+// wire.
 func MapMiniMaxSize(providerModel, dialectSize string) (resolution, ratio string, ok bool) {
 	return mapSizeFor(MiniMaxModelCapability, providerModel, dialectSize, func(string) (string, bool) { return "", false })
 }

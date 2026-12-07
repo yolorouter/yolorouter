@@ -32,14 +32,28 @@ func TestIsMiniMaxBase(t *testing.T) {
 }
 
 func TestMiniMaxModelSupported(t *testing.T) {
-	for _, name := range []string{MiniMaxH3Model, MiniMaxH3MaxModel} {
+	// The names are spelled out here rather than taken from the constants
+	// and the slice under test: a misspelt constant must fail this test,
+	// not agree with itself.
+	for _, name := range []string{"MiniMax-H3", "MiniMax-H3-Max", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
 		if !MiniMaxModelSupported(name) {
 			t.Errorf("MiniMaxModelSupported(%q) = false, want true", name)
 		}
 	}
+	for spelled, constant := range map[string]string{
+		"MiniMax-H3-Highspeed": MiniMaxH3HighspeedModel,
+		"MiniMax-H3-Lite":      MiniMaxH3LiteModel,
+	} {
+		if constant != spelled {
+			t.Errorf("the exported constant for %q is spelled %q", spelled, constant)
+		}
+	}
 	// The V1 family and every near-miss spelling stay outside: the enum
 	// lives in the request body and the upstream would refuse them.
-	for _, name := range []string{"MiniMax-Hailuo-2.3", "MiniMax-H3 ", "minimax-h3", "MiniMax-H4"} {
+	for _, name := range []string{
+		"MiniMax-Hailuo-2.3", "MiniMax-H3 ", "minimax-h3", "MiniMax-H4",
+		"MiniMax-H3-Highspeed ", "minimax-h3-lite", "MiniMax-H3-Pro",
+	} {
 		if MiniMaxModelSupported(name) {
 			t.Errorf("MiniMaxModelSupported(%q) = true, want false", name)
 		}
@@ -50,7 +64,6 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 	cases := []struct {
 		model, size, res, ratio string
 	}{
-		{MiniMaxH3Model, "854x480", "480P", "16:9"},
 		{MiniMaxH3Model, "720x1280", "768P", "9:16"},
 		{MiniMaxH3Model, "1280x720", "768P", "16:9"},
 		// The vendor's large tier is its own word, not the shared spelling.
@@ -60,6 +73,14 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 		{MiniMaxH3MaxModel, "854x480", "480P", "16:9"},
 		{MiniMaxH3MaxModel, "720x1280", "768P", "9:16"},
 		{MiniMaxH3MaxModel, "1280x720", "768P", "16:9"},
+		// The two smaller siblings carry the small tier beside the base
+		// word, the same pair H3-Max spells.
+		{MiniMaxH3HighspeedModel, "854x480", "480P", "16:9"},
+		{MiniMaxH3HighspeedModel, "720x1280", "768P", "9:16"},
+		{MiniMaxH3HighspeedModel, "1280x720", "768P", "16:9"},
+		{MiniMaxH3LiteModel, "854x480", "480P", "16:9"},
+		{MiniMaxH3LiteModel, "720x1280", "768P", "9:16"},
+		{MiniMaxH3LiteModel, "1280x720", "768P", "16:9"},
 	}
 	for _, tc := range cases {
 		res, ratio, ok := MapMiniMaxSize(tc.model, tc.size)
@@ -68,11 +89,17 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 		}
 	}
 	// The rows without a word for a tier map nothing: H3-Max has no large
-	// tier and neither model has a 4K.
+	// tier, H3 has no small one, the two smaller siblings have neither of
+	// the words above their base, and no row has a 4K.
 	for _, tc := range []struct{ model, size string }{
 		{MiniMaxH3MaxModel, "1024x1792"},
 		{MiniMaxH3MaxModel, "3840x2160"},
+		{MiniMaxH3Model, "854x480"},
 		{MiniMaxH3Model, "3840x2160"},
+		{MiniMaxH3HighspeedModel, "1024x1792"},
+		{MiniMaxH3HighspeedModel, "3840x2160"},
+		{MiniMaxH3LiteModel, "1024x1792"},
+		{MiniMaxH3LiteModel, "3840x2160"},
 	} {
 		if _, _, ok := MapMiniMaxSize(tc.model, tc.size); ok {
 			t.Errorf("MapMiniMaxSize(%q,%q) must not map", tc.model, tc.size)
@@ -92,9 +119,9 @@ func TestMapMiniMaxSizePerModel(t *testing.T) {
 }
 
 func TestMiniMaxSecondsRange(t *testing.T) {
-	// H3 generates 4..15; H3-Max 5..15 — the edges and one step past them
-	// are the whole judgment, read off the table the per-candidate gate
-	// judges by (ModelCapability.SupportsSeconds).
+	// H3 and its two smaller siblings generate 4..15; H3-Max 5..15 — the
+	// edges and one step past them are the whole judgment, read off the
+	// table the per-candidate gate judges by (ModelCapability.SupportsSeconds).
 	accepts := func(model string, seconds int) bool {
 		capability, listed := MiniMaxModelCapability(model)
 		if !listed {
@@ -110,6 +137,18 @@ func TestMiniMaxSecondsRange(t *testing.T) {
 	for _, seconds := range []int{3, 16} {
 		if accepts(MiniMaxH3Model, seconds) {
 			t.Errorf("H3 must refuse %d seconds", seconds)
+		}
+	}
+	for _, model := range []string{MiniMaxH3HighspeedModel, MiniMaxH3LiteModel} {
+		for _, seconds := range []int{4, 8, 12, 15} {
+			if !accepts(model, seconds) {
+				t.Errorf("%s must accept %d seconds", model, seconds)
+			}
+		}
+		for _, seconds := range []int{3, 16} {
+			if accepts(model, seconds) {
+				t.Errorf("%s must refuse %d seconds", model, seconds)
+			}
 		}
 	}
 	if accepts(MiniMaxH3MaxModel, 4) {
@@ -238,6 +277,27 @@ func TestEncodeMiniMaxSubmitShapes(t *testing.T) {
 	image = got["content"].([]any)[1].(map[string]any)
 	if url := image["image_url"].(map[string]any)["url"]; url != "data:image/webp;base64,iVBORw0KGgo=" {
 		t.Errorf("declared upload content type must be honored, got %q", url)
+	}
+
+	// Every enumerated name encodes, and the model field rides verbatim —
+	// the body enum is exactly the list the name gate holds. The names are
+	// spelled out rather than read off the slice, so a misspelt entry
+	// cannot vouch for itself.
+	for _, name := range []string{"MiniMax-H3", "MiniMax-H3-Max", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
+		body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+			Model: name, Prompt: "p", Resolution: "480P", Ratio: "16:9", Duration: 4,
+		})
+		if err != nil {
+			t.Errorf("encode must accept %q: %v", name, err)
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("decode %q body: %v", name, err)
+		}
+		if doc["model"] != name {
+			t.Errorf("the model field must ride verbatim, got %v, want %q", doc["model"], name)
+		}
 	}
 
 	if _, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{Model: "MiniMax-Hailuo-2.3"}); err == nil {

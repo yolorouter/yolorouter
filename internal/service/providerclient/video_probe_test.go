@@ -233,42 +233,41 @@ func TestVideoGenerationProbePassesOnMiniMaxBase(t *testing.T) {
 	})
 	defer srv.Close()
 
-	res, err := c.TestVideoGeneration(t.Context(), srv.URL, "sk-test", "MiniMax-H3")
-	if err != nil {
-		t.Fatalf("probe errored: %v", err)
-	}
-	if res.Outcome != TestSuccess {
-		t.Fatalf("a minimax submit+query round trip must pass, got %+v", res)
-	}
-	// The probe's ask is the cheapest legal clip for the model: H3 floors
-	// at 4 seconds and 768P is its base tier.
+	// The probe's ask is the cheapest legal clip for the model, because a
+	// probe task renders and bills for real: the base model floors at 4
+	// seconds with 768P its base tier, the max floors at 5 — the probe
+	// must stay on the legal side of the gateway's own duration gate —
+	// with 480P its cheapest tier, and both smaller siblings floor at 4
+	// with 480P theirs.
 	type probeAsk struct {
+		Model      string `json:"model"`
 		Resolution string `json:"resolution"`
 		Duration   int    `json:"duration"`
+		Ratio      string `json:"ratio"`
 	}
-	var sent probeAsk
-	if err := json.Unmarshal(submitBody, &sent); err != nil {
-		t.Fatalf("probe submit body: %v", err)
-	}
-	if sent.Resolution != "768P" || sent.Duration != 4 {
-		t.Fatalf("h3 probe must ask the cheapest legal clip, got %s", submitBody)
-	}
-
-	// H3-Max floors at 5 — the probe must stay on the legal side of the
-	// gateway's own duration gate — and 480P is its cheapest tier.
-	res, err = c.TestVideoGeneration(t.Context(), srv.URL, "sk-test", "MiniMax-H3-Max")
-	if err != nil {
-		t.Fatalf("h3-max probe errored: %v", err)
-	}
-	if res.Outcome != TestSuccess {
-		t.Fatalf("an h3-max round trip must pass, got %+v", res)
-	}
-	sent = probeAsk{}
-	if err := json.Unmarshal(submitBody, &sent); err != nil {
-		t.Fatalf("h3-max probe submit body: %v", err)
-	}
-	if sent.Resolution != "480P" || sent.Duration != 5 {
-		t.Fatalf("h3-max probe must ask its cheapest legal clip, got %s", submitBody)
+	for _, tc := range []struct {
+		model, resolution string
+		duration          int
+	}{
+		{"MiniMax-H3", "768P", 4},
+		{"MiniMax-H3-Max", "480P", 5},
+		{"MiniMax-H3-Highspeed", "480P", 4},
+		{"MiniMax-H3-Lite", "480P", 4},
+	} {
+		res, err := c.TestVideoGeneration(t.Context(), srv.URL, "sk-test", tc.model)
+		if err != nil {
+			t.Fatalf("%s probe errored: %v", tc.model, err)
+		}
+		if res.Outcome != TestSuccess {
+			t.Fatalf("a %s round trip must pass, got %+v", tc.model, res)
+		}
+		var sent probeAsk
+		if err := json.Unmarshal(submitBody, &sent); err != nil {
+			t.Fatalf("%s probe submit body: %v (%s)", tc.model, err, submitBody)
+		}
+		if sent.Model != tc.model || sent.Resolution != tc.resolution || sent.Duration != tc.duration || sent.Ratio != "16:9" {
+			t.Fatalf("%s probe must ask its cheapest legal clip, got %s", tc.model, submitBody)
+		}
 	}
 }
 

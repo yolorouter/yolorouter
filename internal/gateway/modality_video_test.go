@@ -488,7 +488,7 @@ func TestVideoPayloadKlingWhitelistVerdicts(t *testing.T) {
 // nothing is sent upstream — and the listed names pass it on to the gates
 // after it.
 func TestVideoPayloadMiniMaxNameVerdict(t *testing.T) {
-	// An eight-second ask: inside both listed models' range, so what the
+	// An eight-second ask: inside every listed model's range, so what the
 	// verdict reports below is the name gate alone.
 	payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{"model": "m", "prompt": "p", "seconds": 8}))
 	if rej != nil {
@@ -502,10 +502,15 @@ func TestVideoPayloadMiniMaxNameVerdict(t *testing.T) {
 	if v.OK || v.Reason != minimaxModelUnsupported || !v.LocalRefusal {
 		t.Fatalf("a model outside the enum must be refused locally with its own reason, got %+v", v)
 	}
-	for _, name := range []string{"MiniMax-H3", "MiniMax-H3-Max"} {
+	for _, name := range []string{"MiniMax-H3", "MiniMax-H3-Max", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
 		if v := payload.Supports(Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: base}); !v.OK {
 			t.Fatalf("enum model %q must pass the name gate, got %+v", name, v)
 		}
+	}
+	// A near-miss extension of a listed spelling stays outside too: the
+	// enum is exact, and no longer name rides in on a listed prefix.
+	if v := payload.Supports(Candidate{ProviderModelName: "MiniMax-H3-Lite-Pro", BillingMode: BillingModeVideo, BaseURL: base}); v.OK || v.Reason != minimaxModelUnsupported || !v.LocalRefusal {
+		t.Fatalf("a near-miss name must be refused locally with the enum reason, got %+v", v)
 	}
 }
 

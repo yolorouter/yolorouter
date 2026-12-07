@@ -1665,6 +1665,137 @@ func TestMiniMaxH3Maps1080pTo2K(t *testing.T) {
 	}
 }
 
+// The two smaller H3 siblings ride their own rows end to end: the small
+// tier submits as the vendor's 480P word at the model's 4-second floor,
+// the base tier as 768P at the 15-second ceiling, the model name riding
+// the body verbatim, both asks walk through to a completed task, and
+// settlement charges the stated output seconds once at the priced line.
+func TestMiniMaxH3SiblingsSubmitWithinTheirRange(t *testing.T) {
+	for _, model := range []string{"MiniMax-H3-Lite", "MiniMax-H3-Highspeed"} {
+		for _, ask := range []struct {
+			name, size, resolution string
+			seconds                int
+			spent                  int64
+		}{
+			{"at the floor of its small tier", "854x480", "480P", 4, 2_000_000},
+			{"at the ceiling of its base tier", "1280x720", "768P", 15, 7_500_000},
+		} {
+			t.Run(model+" "+ask.name, func(t *testing.T) {
+				rig := newVideoMiniMaxRig(t, model)
+				rig.priceVideo(t, 0.5, nil)
+				rig.upstream.minimaxTasks["mm-task-1"] = []string{fmt.Sprintf(
+					`{"task":{"id":"mm-task-1","status":"succeeded","content":{"url":"%s/media/v.mp4"},"duration":%d,"usage":{"output_seconds":%d}}}`,
+					rig.server.URL, ask.seconds, ask.seconds)}
+
+				_, w := rig.submit(t, fmt.Sprintf(`{"model":"video-model","prompt":"p","seconds":%d,"size":"%s"}`, ask.seconds, ask.size))
+				if w.Code != http.StatusOK {
+					t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+				}
+				if rig.upstream.lastSubmitPath != "/v2/video_generation" {
+					t.Fatalf("submit path = %q, want the one V2 route", rig.upstream.lastSubmitPath)
+				}
+				var sent struct {
+					Model      string `json:"model"`
+					Resolution string `json:"resolution"`
+					Duration   int    `json:"duration"`
+					Ratio      string `json:"ratio"`
+				}
+				if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+					t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+				}
+				if sent.Model != model || sent.Resolution != ask.resolution || sent.Duration != ask.seconds || sent.Ratio != "16:9" {
+					t.Fatalf("knobs wrong: %s", rig.upstream.lastSubmitBody)
+				}
+				jobID := jobIDOf(t, w)
+				if w := rig.poll(t, rig.key, jobID); !strings.Contains(w.Body.String(), `"completed"`) {
+					t.Fatalf("the task must walk to completion: %s", w.Body.String())
+				}
+				// Settlement rides the stated output seconds at 0.5 a second.
+				if spent := rig.keySpent(t); spent != ask.spent {
+					t.Fatalf("%s settlement must charge the output seconds once, spent=%d, want %d", model, spent, ask.spent)
+				}
+			})
+		}
+	}
+}
+
+// The siblings refuse out-of-range asks locally, each verdict naming the
+// model and the one fact it cannot serve: a large tier their rows spell
+// no word for, and clip lengths one step outside 4..15 on either side.
+// Every ask is put to both rows, so neither can drift from the other.
+// Nothing dials, nothing bills, and the request log carries the stable
+// no-route fail reason.
+func TestMiniMaxH3SiblingsLocalRefusals(t *testing.T) {
+	for _, model := range []string{"MiniMax-H3-Lite", "MiniMax-H3-Highspeed"} {
+		for _, ask := range []struct{ name, body, verdict string }{
+			{"a 1080P ask", `{"model":"video-model","prompt":"p","seconds":8,"size":"1920x1080"}`,
+				model + " does not generate 1080P video"},
+			{"a 3-second ask below the floor", `{"model":"video-model","prompt":"p","seconds":3}`,
+				model + " generates 4 to 15 second clips; 3 seconds is not one it can make"},
+			{"a 16-second ask above the ceiling", `{"model":"video-model","prompt":"p","seconds":16}`,
+				model + " generates 4 to 15 second clips; 16 seconds is not one it can make"},
+		} {
+			t.Run(model+" "+ask.name, func(t *testing.T) {
+				rig := newVideoMiniMaxRig(t, model)
+				_, w := rig.submit(t, ask.body)
+				assertLocalRefusal(t, rig, w, ask.verdict)
+				if spent := rig.keySpent(t); spent != 0 {
+					t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+				}
+			})
+		}
+	}
+}
+
+// The base H3 row documents no small tier: a 480P ask is refused locally
+// with the model's own verdict — no submit, no bill, the no-route fail
+// reason on the log row — while the tiers the row does spell keep riding
+// their vendor words.
+func TestMiniMaxH3Refuses480p(t *testing.T) {
+	t.Run("the 480P ask is refused locally", func(t *testing.T) {
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"854x480"}`)
+		assertLocalRefusal(t, rig, w, "MiniMax-H3 does not generate 480P video")
+		if spent := rig.keySpent(t); spent != 0 {
+			t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+		}
+	})
+	t.Run("the 720P ask still rides 768P", func(t *testing.T) {
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"720x1280"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Model      string `json:"model"`
+			Resolution string `json:"resolution"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+		}
+		if sent.Model != "MiniMax-H3" || sent.Resolution != "768P" {
+			t.Fatalf("the 720P ask must keep riding the 768P word, got %s", rig.upstream.lastSubmitBody)
+		}
+	})
+	t.Run("the 1080P ask still rides 2K", func(t *testing.T) {
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":8,"size":"1920x1080"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Model      string `json:"model"`
+			Resolution string `json:"resolution"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+		}
+		if sent.Model != "MiniMax-H3" || sent.Resolution != "2K" {
+			t.Fatalf("the 1080P ask must keep riding the 2K word, got %s", rig.upstream.lastSubmitBody)
+		}
+	})
+}
+
 // A model name outside the capability tables — an inference endpoint id on
 // ark, a preview spelling on dashscope — is judged by no gate: the 4K,
 // 20-second ask rides the dialect's own casing verbatim for the upstream

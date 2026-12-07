@@ -482,10 +482,12 @@ func (f *pricedFixture) addRoutingCandidate(t *testing.T, providerModel, baseURL
 // so counting the cheap one is what turns the refusal off.
 func TestPrecheckFiltersUnroutableCandidates(t *testing.T) {
 	// The vendor hosts the capability tables key on: the wan rows live
-	// under DashScope, the doubao rows under Ark.
+	// under DashScope, the doubao rows under Ark, the H3 rows under
+	// MiniMax.
 	const (
-		dashBase = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-		arkBase  = "https://ark.cn-beijing.volces.com/api/v3"
+		dashBase    = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		arkBase     = "https://ark.cn-beijing.volces.com/api/v3"
+		minimaxBase = "https://api.minimax.cn"
 	)
 	expectRefusal := func(t *testing.T, err error, wantAsk int64) {
 		t.Helper()
@@ -596,6 +598,41 @@ func TestPrecheckFiltersUnroutableCandidates(t *testing.T) {
 			map[string]float64{"720P": 0.05})
 		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1920x1080", 4, false); err != nil {
 			t.Fatalf("a cheap candidate the gates admit must keep the door silent even unpriced, got %v", err)
+		}
+	})
+
+	t.Run("a tier the range gate refuses is not counted, its priced siblings still are", func(t *testing.T) {
+		limit := int64(1)
+		f := newPricedFixture(t, 0.5, &limit)
+		f.repointBase(t, minimaxBase, "MiniMax-H3")
+		// The fixture's own candidate must price the disputed tier, or the
+		// silence below would only measure the unpriced-tier arm: one cheap
+		// 480P line beside the base tier leaves the tier gate as the only
+		// thing standing between this ask and a count. At the floor of 4
+		// seconds the cheap line asks 200,000 micros — were the row to
+		// carry the tier, that count would break the 1-micro ceiling.
+		retiered, err := rows.MarshalVideoPricingTiers(&rows.VideoPricingTiers{Tiers: []rows.VideoPricingTier{
+			{Resolution: "480P", PurchasePrice: 0, SellPrice: 0.05},
+			{Resolution: "720P", PurchasePrice: 0, SellPrice: 0.5},
+		}})
+		if err != nil {
+			t.Fatalf("marshal tiers: %v", err)
+		}
+		if err := f.db.Model(&rows.ModelCandidate{}).Where("id = ?", f.candidate.ID).
+			Update("video_pricing_tiers", retiered).Error; err != nil {
+			t.Fatalf("retier: %v", err)
+		}
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "854x480", 4, false); err != nil {
+			t.Fatalf("a 480P ask the mapping's row cannot serve must pass silently, got %v", err)
+		}
+		// Contrast: the same mapping does price the base tier, so the same
+		// ask folded there counts and refuses on the exact numbers.
+		var budget *BudgetExceededError
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 4, false); !errors.As(err, &budget) {
+			t.Fatalf("the same mapping must count a 720P ask, got %v", err)
+		}
+		if budget.Ask != 2_000_000 {
+			t.Fatalf("the 720P ask must price at the base line, got %+v", budget)
 		}
 	})
 }

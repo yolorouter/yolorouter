@@ -162,7 +162,11 @@ func TestVendorResolutionWords(t *testing.T) {
 			name:   "minimax",
 			mapFor: MapMiniMaxSize,
 			models: []modelRow{
-				{"MiniMax-H3", map[string]string{Tier480P: "480P", Tier720P: "768P", Tier1080P: "2K"}},
+				// The base row carries no small tier: its floor is the 768P
+				// word, and the large tier is its own 2K spelling.
+				{"MiniMax-H3", map[string]string{Tier720P: "768P", Tier1080P: "2K"}},
+				{"MiniMax-H3-Highspeed", map[string]string{Tier480P: "480P", Tier720P: "768P"}},
+				{"MiniMax-H3-Lite", map[string]string{Tier480P: "480P", Tier720P: "768P"}},
 				{"MiniMax-H3-Max", map[string]string{Tier480P: "480P", Tier720P: "768P"}},
 			},
 		},
@@ -219,6 +223,8 @@ func TestVendorSecondsRange(t *testing.T) {
 		{"kling-3.0", KlingModelCapability, 3, 15},
 		{"kling-3.0-turbo", KlingModelCapability, 3, 15},
 		{"MiniMax-H3", MiniMaxModelCapability, 4, 15},
+		{"MiniMax-H3-Highspeed", MiniMaxModelCapability, 4, 15},
+		{"MiniMax-H3-Lite", MiniMaxModelCapability, 4, 15},
 		{"MiniMax-H3-Max", MiniMaxModelCapability, 5, 15},
 	}
 	for _, tc := range cases {
@@ -267,6 +273,23 @@ func TestVendorSecondsRange(t *testing.T) {
 	if capability, _ := MiniMaxModelCapability("MiniMax-H3-Max"); capability.MinSeconds != 5 {
 		t.Error("the max row must win over the H3 row it extends")
 	}
+	// The MiniMax siblings extend the H3 family the same way, where word
+	// counts alone cannot tell the rows apart — every MiniMax row spells
+	// two words — so each sibling must resolve to a row that spells the
+	// small tier and not the large one, the two facts that set its row
+	// apart from the family row.
+	for _, model := range []string{"MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
+		capability, listed := MiniMaxModelCapability(model)
+		if !listed {
+			t.Fatalf("the table must list %q", model)
+		}
+		if _, has := capability.ResolutionWord(Tier480P); !has {
+			t.Errorf("%s must resolve to its own row carrying a 480P word, not the family row", model)
+		}
+		if _, has := capability.ResolutionWord(Tier1080P); has {
+			t.Errorf("%s must resolve to its own row without a 1080P word, not the family row's 2K", model)
+		}
+	}
 }
 
 func TestVendorAspectSets(t *testing.T) {
@@ -311,6 +334,16 @@ func TestVendorAspectSets(t *testing.T) {
 	if len(turbo.Aspects) != 2 || turbo.Aspects[0].word != "16:9" || turbo.Aspects[1].word != "1:1" {
 		t.Fatalf("kling turbo aspect set wrong: %+v", turbo.Aspects)
 	}
+	// The two MiniMax siblings spell the six-word full set, row for row.
+	for _, model := range []string{"MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
+		capability, listed := MiniMaxModelCapability(model)
+		if !listed {
+			t.Fatalf("the table must list %q", model)
+		}
+		if !slices.Equal(capability.Aspects, aspectSetFull) {
+			t.Fatalf("%s aspect set = %+v, want the full set %+v", model, capability.Aspects, aspectSetFull)
+		}
+	}
 }
 
 func TestVendorReferencePolicies(t *testing.T) {
@@ -334,6 +367,8 @@ func TestVendorReferencePolicies(t *testing.T) {
 		{"kling-3.0", KlingModelCapability, ReferenceOptional},
 		{"kling-3.0-turbo", KlingModelCapability, ReferenceOptional},
 		{"MiniMax-H3", MiniMaxModelCapability, ReferenceOptional},
+		{"MiniMax-H3-Highspeed", MiniMaxModelCapability, ReferenceOptional},
+		{"MiniMax-H3-Lite", MiniMaxModelCapability, ReferenceOptional},
 		{"MiniMax-H3-Max", MiniMaxModelCapability, ReferenceOptional},
 	}
 	for _, tc := range cases {
