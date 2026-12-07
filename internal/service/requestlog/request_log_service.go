@@ -95,7 +95,8 @@ type RequestLogListItem struct {
 	CostMicros     int64    `json:"cost_micros"`
 	CostKnown      bool     `json:"cost_known"`
 	// UsageSeconds is the video settlement digest's usage half — the
-	// delivered seconds a completed video job ran (see the model column).
+	// duration a completed video job was reported and billed by (see the
+	// model column).
 	// 0 on every non-video row and on video rows billed per million
 	// tokens, which carry no duration.
 	UsageSeconds int `json:"usage_seconds"`

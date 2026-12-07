@@ -1,10 +1,11 @@
 package gateway
 
 // The usage-observation battery, end to end against the scripted video
-// upstreams: what a poll answer reports about the delivered clip must
-// reach the task row — at the precision the vendor reported it, and with
-// the requested-seconds fallback standing in when a completion arrives
-// without a duration of its own.
+// upstreams: the duration a poll answer reports a completed job by must
+// reach the task row — at the precision the vendor reported it, whether
+// that is the delivered clip's own length or a billing figure stated
+// beside it — and with the requested-seconds fallback standing in when
+// a completion arrives without a duration of its own.
 
 import (
 	"context"
@@ -284,55 +285,42 @@ func TestKlingObservedDurationReachesTheTaskRow(t *testing.T) {
 }
 
 func TestKlingBillingDurationReachesTheTaskRow(t *testing.T) {
-	t.Run("the stated billing duration bills", func(t *testing.T) {
-		rig := newVideoKlingRig(t, "kling-4.0")
-		rig.priceVideo(t, 1.0, nil)
-		// The completion states the official billing duration beside the
-		// delivered clip's own length: 5 billable seconds on a 4.2-second
-		// clip, a figure no stand-in could produce.
-		rig.upstream.klingTasks["kling-task-1"] = []string{
-			`{"code":0,"data":[{"id":"kling-task-1","status":"processing"}]}`,
-			`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"4.2"}],"usage":{"input_duration":"0","output_duration":"5"}}]}`,
-		}
-		task := submitUntilCompleted(t, rig, `{"model":"video-model","prompt":"p","seconds":5,"size":"1280x720"}`)
-		if task.UsageSeconds != 5 {
-			t.Fatalf("usage seconds = %d, want the stated billing 5", task.UsageSeconds)
-		}
-		if task.UsageMs == nil || *task.UsageMs != 5000 {
-			t.Fatalf("usage ms = %v, want 5000", task.UsageMs)
-		}
-		observed := readTaskThroughDomain(t, rig, task.ID)
-		if observed.UsageMs == nil || *observed.UsageMs != 5000 {
-			t.Fatalf("the billing observation must survive the read back, got %v", observed.UsageMs)
-		}
-		if spent := rig.keySpent(t); spent != 5_000_000 {
-			t.Fatalf("the key must be charged the stated billing seconds, spent=%d", spent)
-		}
-	})
-	t.Run("the delivered duration bills without a usage block", func(t *testing.T) {
-		rig := newVideoKlingRig(t, "kling-4.0")
-		rig.priceVideo(t, 1.0, nil)
-		// The same completion without a usage block bills the delivered
-		// clip's own 4.2 seconds, as it always has.
-		rig.upstream.klingTasks["kling-task-1"] = []string{
-			`{"code":0,"data":[{"id":"kling-task-1","status":"processing"}]}`,
-			`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"4.2"}]}]}`,
-		}
-		task := submitUntilCompleted(t, rig, `{"model":"video-model","prompt":"p","seconds":5,"size":"1280x720"}`)
-		if task.UsageSeconds != 4 {
-			t.Fatalf("usage seconds = %d, want the delivered 4", task.UsageSeconds)
-		}
-		if task.UsageMs == nil || *task.UsageMs != 4200 {
-			t.Fatalf("usage ms = %v, want 4200", task.UsageMs)
-		}
-		observed := readTaskThroughDomain(t, rig, task.ID)
-		if observed.UsageMs == nil || *observed.UsageMs != 4200 {
-			t.Fatalf("the delivered observation must survive the read back, got %v", observed.UsageMs)
-		}
-		if spent := rig.keySpent(t); spent != 4_200_000 {
-			t.Fatalf("the key must be charged the delivered seconds, spent=%d", spent)
-		}
-	})
+	// Each completion reports a 4.2-second clip on a five-second ask, so
+	// the delivered figure (4) and the requested-seconds fallback (5) are
+	// two stand-ins a stated figure has to beat to show it was read.
+	for _, tc := range []struct {
+		name, usage string
+		wantMs      int64
+		wantSecs    int
+		wantSpent   int64
+	}{
+		{"the stated billing duration bills", `,"usage":{"input_duration":"0","output_duration":"5"}`, 5000, 5, 5_000_000},
+		{"a stated figure unlike both stand-ins bills as stated", `,"usage":{"input_duration":"0","output_duration":"6"}`, 6000, 6, 6_000_000},
+		{"the delivered duration bills without a usage block", "", 4200, 4, 4_200_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newVideoKlingRig(t, "kling-4.0")
+			rig.priceVideo(t, 1.0, nil)
+			rig.upstream.klingTasks["kling-task-1"] = []string{
+				`{"code":0,"data":[{"id":"kling-task-1","status":"processing"}]}`,
+				`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"4.2"}]` + tc.usage + `}]}`,
+			}
+			task := submitUntilCompleted(t, rig, `{"model":"video-model","prompt":"p","seconds":5,"size":"1280x720"}`)
+			if task.UsageSeconds != tc.wantSecs {
+				t.Fatalf("usage seconds = %d, want %d", task.UsageSeconds, tc.wantSecs)
+			}
+			if task.UsageMs == nil || *task.UsageMs != tc.wantMs {
+				t.Fatalf("usage ms = %v, want %d", task.UsageMs, tc.wantMs)
+			}
+			observed := readTaskThroughDomain(t, rig, task.ID)
+			if observed.UsageMs == nil || *observed.UsageMs != tc.wantMs {
+				t.Fatalf("the observation must survive the read back, got %v", observed.UsageMs)
+			}
+			if spent := rig.keySpent(t); spent != tc.wantSpent {
+				t.Fatalf("the key must be charged the reported seconds, spent=%d, want %d", spent, tc.wantSpent)
+			}
+		})
+	}
 }
 
 func TestMiniMaxObservedSecondsReachTheTaskRow(t *testing.T) {

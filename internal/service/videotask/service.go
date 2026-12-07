@@ -40,8 +40,9 @@ type QueryResult struct {
 	CoverURL     string
 	UsageSeconds int
 	// UsageMs and UsageTokens are the observed usage the querier read off
-	// the upstream — the delivered length at the precision the vendor
-	// reported, and the token count a token-priced completion stated.
+	// the upstream — the duration the vendor reported a completed job by,
+	// at the precision it reported, and the token count a token-priced
+	// completion stated.
 	// Nil means unobserved; completion writes what is there to the row's
 	// usage_ms and usage_tokens columns and leaves the rest NULL.
 	UsageMs      *int64

@@ -289,8 +289,9 @@ func ParseKlingSubmitResponse(body []byte) (taskID string, biz *KlingBizError, e
 
 // KlingTaskObservation is one poll's answer in normalized form; the
 // status spellings are the gateway's, and the billable duration is the
-// billing figure the upstream states when it states one, the delivered
-// clip's own figure at its native precision otherwise. CompletionTokens
+// billing figure the upstream states whenever it reads as a duration,
+// the delivered clip's own figure at its native precision otherwise.
+// CompletionTokens
 // is the token-count slot of the shared observation shape; these
 // endpoints price by the second, so it stays empty here.
 type KlingTaskObservation struct {
@@ -326,10 +327,12 @@ type klingTaskResponse struct {
 
 // klingTaskUsage is the usage block a 4.x poll answer may carry beside
 // the delivered clip: the input video's total seconds and the chargeable
-// output seconds, the figure the provider bills by. It is decoded
-// leniently out of the raw capture — a block that is not an object at
-// all, or any unreadable spelling of either figure, reads as no usage
-// rather than failing the answer it rode in on.
+// output seconds, the figure the provider bills by. Only the output
+// figure is read; the input one is captured for the shape of the block
+// and has no reader. The block is decoded leniently out of the raw
+// capture: a block that is not an object at all, or any unreadable
+// spelling of the output figure, reads as no usage rather than failing
+// the answer it rode in on.
 type klingTaskUsage struct {
 	InputDuration  json.RawMessage `json:"input_duration"`
 	OutputDuration json.RawMessage `json:"output_duration"`

@@ -176,9 +176,9 @@ type VideoTask struct {
 	CoverURL           string
 	UsageSeconds       int
 	// UsageMs and UsageTokens are the observed-usage columns written at
-	// completion: the delivered length at the precision the upstream
-	// reported (NULL when it never reported one) and the token count a
-	// token-priced job consumed.
+	// completion: the duration the upstream reported a completed job by,
+	// at the precision it reported (NULL when it never reported one), and
+	// the token count a token-priced job consumed.
 	UsageMs *int64
 	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON
 	// the submit priced the task with. Empty on unpriced rows and rows
