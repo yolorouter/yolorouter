@@ -110,6 +110,61 @@ func TestVideoQuerierDurationFallback(t *testing.T) {
 		}
 		assertRequestedSecondsStandIn(t, rig)
 	})
+	t.Run("dashscope", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		// A completion with no usage block at all — the wan2.2 family's
+		// shape, whose fixed-length renders promise no duration figure.
+		rig.upstream.tasks["up-task-1"] = []string{
+			`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+			`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"}}`,
+		}
+		assertRequestedSecondsStandIn(t, rig)
+	})
+}
+
+// TestPollersShareRequestedSecondsFallback is the alignment pin for the
+// requested-seconds stand-in: every task dialect's poller carries the
+// same last-resort fallback — a delivered clip bills the seconds the
+// submit asked for when the vendor's answer reports no duration anywhere
+// — and this battery holds all four to the identical assertion, so a
+// poller that loses its fallback call reds here by name.
+func TestPollersShareRequestedSecondsFallback(t *testing.T) {
+	for _, dialect := range []struct {
+		name string
+		rig  func(t *testing.T) *videoRig
+	}{
+		{"ark", func(t *testing.T) *videoRig { return newVideoArkRig(t, "doubao-seedance-2-0-260128") }},
+		{"kling", func(t *testing.T) *videoRig { return newVideoKlingRig(t, "kling-3.0-turbo") }},
+		{"minimax", func(t *testing.T) *videoRig { return newVideoMiniMaxRig(t, "MiniMax-H3") }},
+		{"dashscope", func(t *testing.T) *videoRig { return newVideoRig(t, "wan2.7-t2v") }},
+	} {
+		t.Run(dialect.name, func(t *testing.T) {
+			rig := dialect.rig(t)
+			switch dialect.name {
+			case "ark":
+				rig.upstream.arkTasks["ark-task-1"] = []string{
+					`{"id":"ark-task-1","status":"running"}`,
+					`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"}}`,
+				}
+			case "kling":
+				rig.upstream.klingTasks["kling-task-1"] = []string{
+					`{"code":0,"data":[{"id":"kling-task-1","status":"processing"}]}`,
+					`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4"}]}]}`,
+				}
+			case "minimax":
+				rig.upstream.minimaxTasks["mm-task-1"] = []string{
+					`{"task":{"id":"mm-task-1","status":"running"}}`,
+					`{"task":{"id":"mm-task-1","status":"succeeded","content":{"url":"` + rig.server.URL + `/media/v.mp4"}}}`,
+				}
+			case "dashscope":
+				rig.upstream.tasks["up-task-1"] = []string{
+					`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+					`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"}}`,
+				}
+			}
+			assertRequestedSecondsStandIn(t, rig)
+		})
+	}
 }
 
 // submitUntilCompleted submits the given create body, polls past the
@@ -260,6 +315,31 @@ func TestArkTokenUsageReachesTheTaskRow(t *testing.T) {
 	observed := readTaskThroughDomain(t, rig, task.ID)
 	if observed.UsageMs == nil || *observed.UsageMs != 4000 || observed.UsageTokens == nil || *observed.UsageTokens != 108000 {
 		t.Fatalf("the observation must survive the read back, got %v/%v", observed.UsageMs, observed.UsageTokens)
+	}
+}
+
+// The DashScope answer's own duration beats the requested-seconds
+// stand-in: a 5.5-second clip delivered on an 8-second ask bills the
+// observed milliseconds (and the whole-second projection rounds the same
+// figure), unreachable by the stand-in — the pin that dies if the
+// poller stops carrying the answer's usage through, or if the fallback
+// stops deferring to it.
+func TestPollDashScopeObservedDurationBeatsFallback(t *testing.T) {
+	rig := newVideoRig(t, "wan2.7-t2v")
+	rig.upstream.tasks["up-task-1"] = []string{
+		`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":5.5}}`,
+	}
+	task := submitUntilCompleted(t, rig, `{"model":"video-model","prompt":"p","seconds":8,"size":"1280x720"}`)
+	if task.UsageSeconds != 6 {
+		t.Fatalf("usage seconds = %d, want the observed figure rounded to 6", task.UsageSeconds)
+	}
+	if task.UsageMs == nil || *task.UsageMs != 5500 {
+		t.Fatalf("usage ms = %v, want the vendor's own 5500", task.UsageMs)
+	}
+	observed := readTaskThroughDomain(t, rig, task.ID)
+	if observed.UsageMs == nil || *observed.UsageMs != 5500 {
+		t.Fatalf("the observation must survive the read back, got %v", observed.UsageMs)
 	}
 }
 

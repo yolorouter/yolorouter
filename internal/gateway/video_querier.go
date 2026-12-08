@@ -118,6 +118,16 @@ func (q *videoTaskQuerier) pollDashScope(ctx context.Context, provider Provider,
 			Status: VideoTaskFailed, ErrorCode: biz.Code, ErrorMessage: biz.Message,
 		}, nil
 	}
+	// The vendor's own duration figure, when the answer carries one, is
+	// the observation — the newest wan family spells it as a float, and
+	// the read keeps that native precision. A terminal answer without one
+	// still bills what the task asked for: the wan families
+	// run billed seconds like every other dialect here, and the wan2.2
+	// family — which takes no duration parameter at all and runs its own
+	// fixed length — is the shape whose answers may arrive with no figure
+	// to read. A delivered clip must not bill zero because the usage
+	// block came back without a number in it.
+	obs.fallBackToRequestedSeconds(task.Seconds)
 	return obs.result(), nil
 }
 
