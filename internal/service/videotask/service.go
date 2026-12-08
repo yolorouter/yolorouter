@@ -49,8 +49,15 @@ type QueryResult struct {
 	// completion stated.
 	// Nil means unobserved; completion writes what is there to the row's
 	// usage_ms and usage_tokens columns and leaves the rest NULL.
-	UsageMs      *int64
-	UsageTokens  *int64
+	UsageMs     *int64
+	UsageTokens *int64
+	// ServedModel is the model the upstream named as the one that actually
+	// rendered the task — the vendor's own account of a downgrade it made
+	// and billed by. Nil means the answer named none; completion writes
+	// what is there to the row's served_model column and the settlement
+	// reads that column for its repricing. Only the DashScope dialect
+	// defines the field, and only its querier fills it.
+	ServedModel  *string
 	ErrorCode    string
 	ErrorMessage string
 }
@@ -67,7 +74,8 @@ type Store interface {
 	FindVideoTaskForOwner(ctx context.Context, apiKeyID uint, id string) (*rows.VideoTask, error)
 	SaveVideoTaskPollResult(ctx context.Context, id string, result map[string]any, now time.Time) (bool, error)
 	ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, id string, prev, next time.Time) (bool, error)
-	ChargeVideoTask(ctx context.Context, id string, micros int64, now time.Time) (bool, error)
+	FindModelCandidateByProviderAndModelName(ctx context.Context, providerID uint, providerModelName string) (*rows.ModelCandidate, error)
+	ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error)
 	// UpdateRequestLogVideoSettlement projects the settlement digest onto
 	// the request row the submit wrote: the cost and whether it is known,
 	// the usage in the billing unit the row settled in (seconds and
@@ -699,6 +707,7 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 			task.UsageSeconds = result.UsageSeconds
 			task.UsageMs = result.UsageMs
 			task.UsageTokens = result.UsageTokens
+			task.ServedModel = result.ServedModel
 			task.UpstreamCompletedAt = &now
 			s.settle(ctx, task, now)
 		}
@@ -727,6 +736,9 @@ func queryUpdates(result QueryResult, now time.Time) (map[string]any, bool) {
 		}
 		if result.UsageTokens != nil {
 			updates["usage_tokens"] = *result.UsageTokens
+		}
+		if result.ServedModel != nil {
+			updates["served_model"] = *result.ServedModel
 		}
 		updates["upstream_completed_at"] = now
 	case rows.VideoTaskPending, rows.VideoTaskProcessing, rows.VideoTaskFailed, rows.VideoTaskCancelled, rows.VideoTaskExpired:
@@ -769,15 +781,29 @@ type videoBill struct {
 }
 
 // settle charges a freshly completed task exactly once, from the pricing
-// snapshot its submit stored on the row. A crash between the observation
-// and this call loses nothing: the next poll of a completed task is a
-// no-op read, and the billed compare-and-set in the store is what makes
-// the once-only. A settlement that finds no usable price or no usable
-// usage still claims the row (billed, zero micros) — the request row is
-// what records that the cost was unknown, not a known free bill.
+// snapshot its submit stored on the row — unless the upstream named a
+// different model as the one that actually served the task and that
+// model prices the row's tier on the same provider, in which case the
+// served model's own price decides (taskBill) and the annotation rides
+// the same billed compare-and-set. A crash between the observation and
+// this call loses nothing: the next poll of a completed task is a no-op
+// read, and the billed compare-and-set in the store is what makes the
+// once-only. A settlement that finds no usable price or no usable usage
+// still claims the row (billed, zero micros) — the request row is what
+// records that the cost was unknown, not a known free bill — and a
+// downgrade whose served model priced nothing usable settles at the
+// snapshot and says so on the row, never stopping for the missing price.
 func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Time) {
-	bill := settleBill(task)
-	applied, err := s.store.ChargeVideoTask(ctx, task.ID, bill.costMicros, now)
+	bill, servedPriced, snapshot, err := s.taskBill(ctx, task)
+	if err != nil {
+		// A settlement that cannot read its pricing aborts: the row stays
+		// completed-unbilled, and the next observation re-runs it — the
+		// CAS is the retry, the same rule a failed charge follows.
+		// Falling back to the snapshot is for missing prices; a store
+		// error would settle the row at a price nothing vouched for.
+		return
+	}
+	applied, err := s.store.ChargeVideoTask(ctx, task.ID, bill.costMicros, servedPriced, now)
 	if err != nil {
 		// A settlement failure is logged by nobody on purpose: the row is
 		// still unbilled, and the next poll's completion re-runs this —
@@ -790,15 +816,91 @@ func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Tim
 	}
 	task.Billed = true
 	task.BilledMicros = bill.costMicros
+	task.ServedModelPriced = servedPriced
 	// The charge decided; project the settlement digest — cost plus the
 	// usage figures in the billing unit the row settled in, and the
-	// snapshot that decided it — onto the request row the submit wrote, so
-	// video bills reach the analytics per-request bills already feed.
-	// Best-effort on purpose: the projection failing must never roll back
-	// or re-run the charge itself, and the next completion observation
-	// does not come — billed rows are settled for good.
+	// snapshot that decided it (the served model's own, when it re-priced
+	// the row) — onto the request row the submit wrote, so video bills
+	// reach the analytics per-request bills already feed. Best-effort on
+	// purpose: the projection failing must never roll back or re-run the
+	// charge itself, and the next completion observation does not come —
+	// billed rows are settled for good.
 	_ = s.store.UpdateRequestLogVideoSettlement(ctx, task.RequestID,
-		bill.costMicros, bill.costKnown, bill.usageSeconds, bill.usageMs, bill.outputTokens, task.PricingSnapshot)
+		bill.costMicros, bill.costKnown, bill.usageSeconds, bill.usageMs, bill.outputTokens, snapshot)
+}
+
+// taskBill prices one completed row and reports what priced it: the
+// snapshot its submit froze, unless the upstream named a different model
+// as the one that actually rendered the task and that model prices the
+// row's tier on the same provider — the served model's own price then
+// decides both the amount charged and the pricing the request row
+// records, priced on the side the row bills on (a relay row charges its
+// caller the served sell price; a probe row records the served purchase
+// cost), and the answer says so. A store error aborts the settlement for
+// its retry; every other miss — no served candidate, no price at the
+// row's tier, a billing mode the snapshot does not speak — falls back to
+// the snapshot price and reports not-repriced, the row's annotation for
+// "downgraded, but the served model priced nothing usable".
+func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill, bool, string, error) {
+	bill := settleBill(task)
+	if task.ServedModel == nil || *task.ServedModel == task.ProviderModelName || task.ProviderID == 0 {
+		return bill, false, task.PricingSnapshot, nil
+	}
+	cand, err := s.store.FindModelCandidateByProviderAndModelName(ctx, task.ProviderID, *task.ServedModel)
+	if err != nil {
+		if errors.Is(err, rows.ErrNotFound) {
+			return bill, false, task.PricingSnapshot, nil
+		}
+		return videoBill{}, false, "", err
+	}
+	snapMode, _, _ := pricedSnapshot(task.PricingSnapshot)
+	if snapMode == "" || rows.NormalizeBillingMode(cand.BillingMode) != snapMode {
+		// An unpriced or legacy row has no snapshot pricing to move off,
+		// and a served model that bills a different quantity would settle
+		// the row on numbers that mean something else — the snapshot
+		// stands in for both.
+		return bill, false, task.PricingSnapshot, nil
+	}
+	tier := snapshotResolution(task.PricingSnapshot)
+	if tier == "" {
+		return bill, false, task.PricingSnapshot, nil
+	}
+	var unitPrice float64
+	var priced bool
+	if task.Source == rows.VideoTaskSourceProbe {
+		// A probe row records what the task cost the gateway: the served
+		// model's purchase side.
+		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolvePurchasePrice(tier)
+	} else {
+		// A relay row charges its caller: the served model's sell side.
+		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(tier)
+	}
+	if !priced || unitPrice < 0 || math.IsNaN(unitPrice) {
+		return bill, false, task.PricingSnapshot, nil
+	}
+	raw, err := marshalPricingSnapshot(pricingSnapshot{BillingMode: snapMode, Resolution: tier, UnitPrice: unitPrice})
+	if err != nil {
+		return videoBill{}, false, "", err
+	}
+	repriced := *task
+	repriced.PricingSnapshot = raw
+	return settleBill(&repriced), true, raw, nil
+}
+
+// snapshotResolution reads the tier a submit-time snapshot priced at —
+// the resolution the served-model repricing must match, decided once at
+// submit and frozen with the price beside it.
+func snapshotResolution(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var snap struct {
+		Resolution string `json:"resolution"`
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return ""
+	}
+	return snap.Resolution
 }
 
 // settleBill prices one completed task by the pricing snapshot its submit
@@ -1132,6 +1234,7 @@ func (s *Service) queryAndLandTask(ctx context.Context, task *rows.VideoTask, no
 		task.UsageSeconds = result.UsageSeconds
 		task.UsageMs = result.UsageMs
 		task.UsageTokens = result.UsageTokens
+		task.ServedModel = result.ServedModel
 		task.UpstreamCompletedAt = &now
 		s.settle(ctx, task, now)
 	}

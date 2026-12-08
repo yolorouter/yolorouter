@@ -199,9 +199,15 @@ type VideoTask struct {
 	PricingSnapshot string
 	// ServedModel is the upstream's own account of the model that
 	// actually rendered the task, when its answer names one (nil = never
-	// stated). Carried by the row's shape onward; nothing writes or reads
-	// it yet.
-	ServedModel         *string
+	// stated). The settlement's served-model repricing reads it.
+	ServedModel *string
+	// ServedModelPriced says the settlement used the served model's own
+	// price: true only when the answer named a served model AND that
+	// model priced the row's tier on the same provider. False beside a
+	// non-NULL served model means the downgrade was recorded but the
+	// submit-time snapshot price stood in; false beside a NULL
+	// served_model is the every-row default and means nothing.
+	ServedModelPriced   bool
 	UsageTokens         *int64
 	EstimatedMicros     int64
 	Billed              bool
@@ -485,8 +491,13 @@ type QueryResult struct {
 	// the row's usage_ms and usage_tokens columns on completion.
 	UsageMs          *int64
 	CompletionTokens *int64
-	ErrorCode        string
-	ErrorMessage     string
+	// ServedModel is the model the upstream named as the one that actually
+	// rendered the task (nil when the answer named none) — the handle the
+	// settlement's served-model repricing reads. Only the DashScope
+	// documents define the field, and only that dialect's adapter fills it.
+	ServedModel  *string
+	ErrorCode    string
+	ErrorMessage string
 }
 
 // BudgetExceededError says a submit would push its key past the budget

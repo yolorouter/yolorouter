@@ -61,6 +61,7 @@ func queryResultFromRows(res rows.QueryResult) videotask.QueryResult {
 		// token-priced completion reported.
 		UsageMs:      res.UsageMs,
 		UsageTokens:  res.CompletionTokens,
+		ServedModel:  res.ServedModel,
 		ErrorCode:    res.ErrorCode,
 		ErrorMessage: res.ErrorMessage,
 	}

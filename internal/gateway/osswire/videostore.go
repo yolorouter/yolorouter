@@ -80,8 +80,17 @@ func (s *VideoStore) ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, id s
 	return repository.ClaimVideoTaskPoll(s.db.WithContext(ctx), apiKeyID, id, prev, next)
 }
 
-func (s *VideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, now time.Time) (bool, error) {
-	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, now)
+func (s *VideoStore) FindModelCandidateByProviderAndModelName(ctx context.Context, providerID uint, providerModelName string) (*rows.ModelCandidate, error) {
+	c, err := repository.FindModelCandidateByProviderAndModelName(s.db.WithContext(ctx), providerID, providerModelName)
+	if err != nil {
+		return nil, s.notFound(err)
+	}
+	out := Candidate(c)
+	return &out, nil
+}
+
+func (s *VideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
+	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriced, now)
 }
 
 func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
@@ -163,7 +172,8 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		Source: t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
-		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
+		ServedModelPriced: t.ServedModelPriced,
+		EstimatedMicros:   t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
@@ -179,7 +189,7 @@ func rowsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 		RequestSnapshot: t.RequestSnapshot, Size: t.Size, Seconds: t.Seconds,
 		ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
-		Source: t.Source, ServedModel: t.ServedModel,
+		Source: t.Source, ServedModel: t.ServedModel, ServedModelPriced: t.ServedModelPriced,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,

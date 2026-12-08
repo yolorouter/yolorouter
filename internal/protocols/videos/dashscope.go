@@ -243,8 +243,14 @@ type DashScopeTaskObservation struct {
 	UsageSecs        int
 	UsageMs          *int64
 	CompletionTokens *int64
-	ErrorCode        string
-	ErrorMessage     string
+	// ServedModel is the model the upstream says actually rendered the
+	// task — the vendor downgrades a busy prime tier to the standard one,
+	// bills accordingly, and names the served model in the usage block.
+	// Empty when the answer carried none; this dialect is the only one
+	// whose documents define the field, and the only one that reads it.
+	ServedModel  string
+	ErrorCode    string
+	ErrorMessage string
 }
 
 // DashScopeBizError is a refusal that arrived inside an HTTP 200: the
@@ -355,11 +361,13 @@ func ParseDashScopeTaskResponse(body []byte) (DashScopeTaskObservation, *DashSco
 		ErrorMessage: errMsg,
 	}
 	var usage struct {
-		Duration any `json:"duration"`
+		Duration    any    `json:"duration"`
+		ServedModel string `json:"served_model"`
 	}
 	if len(resp.Usage) > 0 && json.Unmarshal(resp.Usage, &usage) == nil {
 		obs.UsageMs = usageMilliseconds(usage.Duration)
 		obs.UsageSecs = usageSeconds(obs.UsageMs)
+		obs.ServedModel = usage.ServedModel
 	}
 	return obs, nil, nil
 }

@@ -224,8 +224,19 @@ func (s *testStore) ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, id st
 	return repository.ClaimVideoTaskPoll(s.db.WithContext(ctx), apiKeyID, id, prev, next)
 }
 
-func (s *testStore) ChargeVideoTask(ctx context.Context, id string, micros int64, now time.Time) (bool, error) {
-	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, now)
+func (s *testStore) FindModelCandidateByProviderAndModelName(ctx context.Context, providerID uint, providerModelName string) (*rows.ModelCandidate, error) {
+	c, err := repository.FindModelCandidateByProviderAndModelName(s.db.WithContext(ctx), providerID, providerModelName)
+	if err != nil {
+		return nil, s.notFound(err)
+	}
+	return &rows.ModelCandidate{ID: c.ID, ModelID: c.ModelID, ProviderID: c.ProviderID,
+		ProviderModelName: c.ProviderModelName, InputPrice: c.InputPrice, OutputPrice: c.OutputPrice,
+		MaxOutput: c.MaxOutput, BillingMode: c.BillingMode, VideoPricingTiers: c.VideoPricingTiers,
+		ManagementStatus: c.ManagementStatus, VerificationStatus: c.VerificationStatus, SortOrder: c.SortOrder}, nil
+}
+
+func (s *testStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
+	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriced, now)
 }
 
 func (s *testStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {

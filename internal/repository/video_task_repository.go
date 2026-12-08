@@ -261,12 +261,12 @@ func ListUnbilledCompletedVideoTasks(db *gorm.DB) ([]model.VideoTask, error) {
 // can never read billed while its charge is missing. Returns false when
 // the row was already settled — the caller treats that as idempotent
 // success, not a race lost.
-func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, now time.Time) (bool, error) {
+func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
 	var applied bool
 	err := db.Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.VideoTask{}).
 			Where("id = ? AND billed = ? AND status = ?", taskID, false, model.VideoTaskCompleted).
-			Updates(map[string]any{"billed": true, "billed_micros": micros, "updated_at": now})
+			Updates(map[string]any{"billed": true, "billed_micros": micros, "served_model_priced": servedModelPriced, "updated_at": now})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -282,6 +282,23 @@ func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, now time.Time) (b
 			Update("budget_spent_micros", gorm.Expr("budget_spent_micros + ?", micros)).Error
 	})
 	return applied, err
+}
+
+// FindModelCandidateByProviderAndModelName reads the candidate that maps
+// one provider model name on one provider — the served-model lookup: the
+// upstream names the model that actually rendered a task, and that
+// model's own candidate prices it, whichever gateway model the candidate
+// lives under (the (model_id, provider_id) unique key puts prime and
+// standard on different rows, so the search crosses models). Several
+// gateway mappings may name the same provider model; the first stored
+// candidate speaks for its price, an operator prices a vendor model once.
+func FindModelCandidateByProviderAndModelName(db *gorm.DB, providerID uint, providerModelName string) (*model.ModelCandidate, error) {
+	var c model.ModelCandidate
+	if err := db.Where("provider_id = ? AND provider_model_name = ?", providerID, providerModelName).
+		Order("id ASC").First(&c).Error; err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // UpdateRequestLogVideoSettlement back-fills the request_logs row a video

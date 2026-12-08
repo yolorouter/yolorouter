@@ -101,6 +101,13 @@ type VideoTask struct {
 	// shape so the pricing change that parses the wire field and settles
 	// by it starts from a stable row, exactly as the money columns did.
 	ServedModel *string `gorm:"column:served_model" json:"served_model"`
+	// ServedModelPriced is the served-model pricing annotation: true only
+	// when the settlement re-priced the row from the served model's own
+	// price table. False beside a non-NULL served_model records the
+	// downgrade whose model priced nothing usable — the submit-time
+	// snapshot stood in, the settlement never stopping for it. False
+	// beside a NULL served_model is the every-row default.
+	ServedModelPriced bool `gorm:"column:served_model_priced;not null;default:false" json:"served_model_priced"`
 	// ProviderKeyID identifies the provider credential a probe submitted
 	// with, as its display suffix — the same last-four derivation
 	// provider_keys.key_suffix carries, because a probe may run before the

@@ -99,9 +99,14 @@ func (q *videoTaskQuerier) pollDashScope(ctx context.Context, provider Provider,
 		func(id string) string { return videos.DashScopeTaskPathPrefix + id }, "dashscope",
 		func(body []byte) (taskObservation, *videos.Refusal, error) {
 			parsed, biz, perr := videos.ParseDashScopeTaskResponse(body)
+			var served *string
+			if parsed.ServedModel != "" {
+				served = &parsed.ServedModel
+			}
 			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
 				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
-				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, refusal(biz), perr
+				ServedModel: served,
+				ErrorCode:   parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, refusal(biz), perr
 		})
 	if err != nil {
 		return QueryResult{}, err
@@ -213,9 +218,13 @@ type taskObservation struct {
 	// reported; nil means unobserved, which is what lets the per-dialect
 	// fallbacks below decide what stands in. CompletionTokens is the
 	// token count a token-priced completion reports; the per-second
-	// dialects never set it.
+	// dialects never set it. ServedModel is the model the upstream named
+	// as the one that actually rendered the task — only the DashScope
+	// documents define it, so only its adapter fills it; nil means the
+	// answer named none.
 	UsageMs          *int64
 	CompletionTokens *int64
+	ServedModel      *string
 	ErrorCode        string
 	ErrorMessage     string
 }
@@ -224,7 +233,8 @@ func (o taskObservation) result() QueryResult {
 	return QueryResult{
 		Status: o.Status, ResultURL: o.VideoURL, UsageSeconds: o.UsageSecs,
 		UsageMs: o.UsageMs, CompletionTokens: o.CompletionTokens,
-		ErrorCode: o.ErrorCode, ErrorMessage: o.ErrorMessage,
+		ServedModel: o.ServedModel,
+		ErrorCode:   o.ErrorCode, ErrorMessage: o.ErrorMessage,
 	}
 }
 

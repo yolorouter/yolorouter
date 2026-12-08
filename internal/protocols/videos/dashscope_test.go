@@ -465,3 +465,64 @@ func TestIsDashScopeBaseTwinHolds(t *testing.T) {
 		}
 	}
 }
+
+// The served-model read: the usage block names the model that actually
+// rendered the task — the vendor downgrades a busy prime tier to the
+// standard one, bills accordingly, and says so in the answer. This
+// dialect is the only one whose documents define the field, and the only
+// one that reads it; the other dialects' observations carry no such
+// field, so a same-shaped usage block there is simply unread.
+func TestDashScopeTaskResponseServedModel(t *testing.T) {
+	t.Run("the usage block names the served model", func(t *testing.T) {
+		body := []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://v.mp4"},` +
+			`"usage":{"served_model":"wan3.0-video","duration":5.0}}`)
+		obs, _, err := ParseDashScopeTaskResponse(body)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if obs.Status != "completed" || obs.VideoURL != "https://v.mp4" {
+			t.Fatalf("the answer's own facts must survive the served-model read, got %+v", obs)
+		}
+		if obs.ServedModel != "wan3.0-video" {
+			t.Fatalf("served model = %q, want the usage block's own name", obs.ServedModel)
+		}
+		if obs.UsageMs == nil || *obs.UsageMs != 5000 {
+			t.Fatalf("the duration read must be untouched by the served-model read, got %v", obs.UsageMs)
+		}
+	})
+	t.Run("an answer that names none leaves it empty", func(t *testing.T) {
+		body := []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://v.mp4"},` +
+			`"usage":{"duration":5.0}}`)
+		obs, _, err := ParseDashScopeTaskResponse(body)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if obs.ServedModel != "" {
+			t.Fatalf("served model = %q, want empty without the field", obs.ServedModel)
+		}
+	})
+	t.Run("a served model outside the usage block is not the answer's", func(t *testing.T) {
+		// The field lives in the usage block; a same-named key elsewhere in
+		// the envelope is not the vendor's account and must not be read.
+		body := []byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://v.mp4","served_model":"wan3.0-video-prime"},` +
+			`"usage":{"duration":5.0}}`)
+		obs, _, err := ParseDashScopeTaskResponse(body)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if obs.ServedModel != "" {
+			t.Fatalf("served model = %q, want empty — the account lives in the usage block", obs.ServedModel)
+		}
+	})
+	t.Run("a failed answer with a served model still reads both", func(t *testing.T) {
+		body := []byte(`{"output":{"task_status":"FAILED","code":"Bad","message":"no"},` +
+			`"usage":{"served_model":"wan3.0-video","duration":2.0}}`)
+		obs, _, err := ParseDashScopeTaskResponse(body)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if obs.Status != "failed" || obs.ServedModel != "wan3.0-video" {
+			t.Fatalf("the failed answer must carry its status and its served model, got %+v", obs)
+		}
+	})
+}
