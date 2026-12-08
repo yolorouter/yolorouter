@@ -777,6 +777,13 @@ func TestVideoPricingOverflowAnswers400(t *testing.T) {
 	if doc.Error.Type != errTypeInvalidRequest {
 		t.Fatalf("the body must name the request-shaped error type, got %q", doc.Error.Type)
 	}
+	var log model.RequestLog
+	if err := rig.db.Where("request_id = ?", "req-video-e2e").First(&log).Error; err != nil {
+		t.Fatalf("reload request log: %v", err)
+	}
+	if log.FailReason == nil || *log.FailReason != "video_pricing_overflow" {
+		t.Fatalf("the log must carry the pricing-overflow fail reason, got %v", log.FailReason)
+	}
 	var taskCount int64
 	rig.db.Model(&VideoTask{}).Count(&taskCount)
 	if taskCount != 0 {
@@ -787,22 +794,89 @@ func TestVideoPricingOverflowAnswers400(t *testing.T) {
 	}
 }
 
-func TestVideoCreatePricingOverflowAnswers400(t *testing.T) {
+// The walk's overflow gate: the mapping whose price cannot be held is
+// skipped before the upstream sees anything, and the request lands on the
+// healthy alternative — the overflow candidate never reaches its
+// upstream, and the served body names the alternative's own model.
+func TestVideoPricingOverflowCandidateSkippedToHealthyAlternative(t *testing.T) {
 	rig := newVideoRig(t, "wan2.7-t2v")
-	rig.priceVideo(t, 1e13, nil) // the routing candidate's unit alone cannot be held
-	// An unpriced sibling keeps the door's precheck silent — a request it
-	// cannot call certain might route free — so the overflow is caught at
-	// Create's exact gate, after the walk picked this candidate.
-	rig.addVideoCandidate(t, "wan2.7-t2v", BillingModeVideo, 2)
-	rig.db.Model(&ModelCandidate{}).Where("sort_order = ?", 2).Update("video_pricing_tiers", "")
-
-	_, w := rig.submit(t, `{"model":"video-model","prompt":"unrepresentable","seconds":8}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("a create-time pricing overflow must answer 400, got %d %s", w.Code, w.Body.String())
+	rig.priceVideo(t, 1e13, nil) // the primary's unit alone cannot be held
+	altID := rig.addVideoCandidate(t, "wan2.7-t2v-alt", BillingModeVideo, 2)
+	altTiers, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+		{Resolution: "", PurchasePrice: 0.2, SellPrice: 0.5},
+	}})
+	if err != nil {
+		t.Fatalf("marshal alt tiers: %v", err)
 	}
-	if !strings.Contains(w.Body.String(), "video pricing overflow") ||
-		!strings.Contains(w.Body.String(), "beyond the largest amount the money column can hold") {
-		t.Fatalf("the body must say the price is beyond the representable range: %s", w.Body.String())
+	if err := rig.db.Model(&ModelCandidate{}).Where("id = ?", altID).
+		Update("video_pricing_tiers", altTiers).Error; err != nil {
+		t.Fatalf("price alternative: %v", err)
+	}
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"skipped to health","seconds":8}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("the walk must land on the healthy alternative, got %d %s", w.Code, w.Body.String())
+	}
+	// One upstream submit, and its body names the alternative's model —
+	// the overflowing primary never reached its upstream.
+	if rig.upstream.submitHits != 1 {
+		t.Fatalf("exactly the healthy candidate submits, got %d", rig.upstream.submitHits)
+	}
+	if body := string(rig.upstream.lastSubmitBody); strings.Contains(body, `"model":"wan2.7-t2v"`) ||
+		!strings.Contains(body, `"model":"wan2.7-t2v-alt"`) {
+		t.Fatalf("the submit must carry the alternative's model, got %s", body)
+	}
+	var task VideoTask
+	if err := rig.db.Where("provider_model_name = ?", "wan2.7-t2v-alt").First(&task).Error; err != nil {
+		t.Fatalf("the served row must hang off the alternative: %v", err)
+	}
+	if task.PricingSnapshot == "" || !strings.Contains(task.PricingSnapshot, `"unit_price":0.5`) {
+		t.Fatalf("the served row prices at the alternative's own tier, got %q", task.PricingSnapshot)
+	}
+}
+
+// Every priced candidate the walk could submit overflows and none is
+// unpriced: the door's precheck calls it certain and answers 400 before
+// any upstream is touched — zero submits, the fail reason on the log.
+func TestVideoAllOverflowCandidatesAnswer400AtDoor(t *testing.T) {
+	rig := newVideoRig(t, "wan2.7-t2v")
+	rig.priceVideo(t, 1e13, nil) // the primary overflows
+	altID := rig.addVideoCandidate(t, "wan2.7-t2v-alt", BillingModeVideo, 2)
+	altTiers, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{
+		{Resolution: "", PurchasePrice: 2e13, SellPrice: 3e13},
+	}})
+	if err != nil {
+		t.Fatalf("marshal alt tiers: %v", err)
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("id = ?", altID).
+		Update("video_pricing_tiers", altTiers).Error; err != nil {
+		t.Fatalf("price alternative: %v", err)
+	}
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"all overflow","seconds":8}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("the certain overflow must answer 400 at the door, got %d %s", w.Code, w.Body.String())
+	}
+	var doc struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("parse body: %v (%s)", err, w.Body.String())
+	}
+	if doc.Error.Type != errTypeInvalidRequest {
+		t.Fatalf("the body must name the request-shaped error type, got %q", doc.Error.Type)
+	}
+	var log model.RequestLog
+	if err := rig.db.Where("request_id = ?", "req-video-e2e").First(&log).Error; err != nil {
+		t.Fatalf("reload request log: %v", err)
+	}
+	if log.FailReason == nil || *log.FailReason != "video_pricing_overflow" {
+		t.Fatalf("the log must carry the pricing-overflow fail reason, got %v", log.FailReason)
+	}
+	if rig.upstream.submitHits != 0 {
+		t.Fatalf("the certain overflow must reach no upstream, got %d submits", rig.upstream.submitHits)
 	}
 	var taskCount int64
 	rig.db.Model(&VideoTask{}).Count(&taskCount)

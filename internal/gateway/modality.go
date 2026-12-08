@@ -211,6 +211,13 @@ type Candidate struct {
 	// quoting payload's job: this field carries the row verbatim.
 	BillingMode string
 
+	// VideoPricingTiers is the candidate's stored tier price table, verbatim
+	// JSON. It rides the offer for the same per-candidate reason: a video
+	// payload whose ask prices past the money column's representable range
+	// must skip the candidate before the upstream sees the submit, and the
+	// judgment reads this candidate's own table.
+	VideoPricingTiers string
+
 	// DeclaredTemperature is the addressed model's admin-declared default
 	// temperature, nil = undeclared. It is a model-row fact every candidate
 	// of the request carries identically — not a per-provider one — but it

@@ -355,6 +355,113 @@ func TestPrecheckBudgetRefusesCertainOverflow(t *testing.T) {
 	}
 }
 
+// TestPrecheckBudgetOverflowQuadrants pins the certainty arithmetic the
+// overflow refusal hangs on: an overflowing candidate counts toward the
+// certain refusal only when every priced candidate the range gates admit
+// overflows and none is unpriced — a fitting candidate keeps the door
+// silent (Create's exact gate catches whichever routes), an unpriced one
+// might route free, and a candidate the range gates refuse never counts.
+func TestPrecheckBudgetOverflowQuadrants(t *testing.T) {
+	// Every candidate rides a DashScope-shaped provider base, so the range
+	// gates (the same judge the walk runs) fire per family: wan2.7 tops
+	// out at fifteen seconds, wan3.0 runs to thirty — the shape the
+	// range-refusal quadrants turn on.
+	tiers := func(t *testing.T, sellPrice float64) string {
+		t.Helper()
+		raw, err := rows.MarshalVideoPricingTiers(&rows.VideoPricingTiers{Tiers: []rows.VideoPricingTier{
+			{Resolution: "720P", PurchasePrice: sellPrice / 2, SellPrice: sellPrice},
+		}})
+		if err != nil {
+			t.Fatalf("marshal tiers: %v", err)
+		}
+		return raw
+	}
+	seedCandidate := func(t *testing.T, f *pricedFixture, now time.Time, pmn, tiers string) {
+		t.Helper()
+		provider := &model.Provider{
+			Name: fmt.Sprintf("overflow-quadrant-%s", pmn), ProviderType: "openai",
+			BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", DestinationVersion: 1,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := f.db.Create(provider).Error; err != nil {
+			t.Fatalf("seed provider for %s: %v", pmn, err)
+		}
+		cand := &rows.ModelCandidate{
+			ModelID: f.candidate.ModelID, ProviderID: provider.ID, ProviderModelName: pmn,
+			BillingMode: rows.BillingModeVideo, VideoPricingTiers: tiers,
+			ManagementStatus: rows.ModelCandidateStatusEnabled, SortOrder: 10 + int(f.candidate.ID)*100 + int(provider.ID),
+			VerificationStatus: rows.ModelVerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := f.db.Create(cand).Error; err != nil {
+			t.Fatalf("seed candidate %s: %v", pmn, err)
+		}
+	}
+	aimFixtureBaseAtDashscope := func(t *testing.T, f *pricedFixture) {
+		t.Helper()
+		if err := f.db.Model(&model.Provider{}).Where("id = ?", f.candidate.ProviderID).
+			Update("base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1").Error; err != nil {
+			t.Fatalf("aim fixture provider at dashscope: %v", err)
+		}
+	}
+
+	t.Run("an overflowing candidate beside a fitting one stays silent on an unlimited key", func(t *testing.T) {
+		f := newPricedFixture(t, 1e13, nil)
+		now := time.Now().UTC()
+		seedCandidate(t, f, now, "wan3.0-video", tiers(t, 0.6)) // wan3.0 admits 5s, prices 3M
+		aimFixtureBaseAtDashscope(t, f)
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 5, false); err != nil {
+			t.Fatalf("a fitting candidate keeps the door silent: %v", err)
+		}
+	})
+
+	t.Run("an overflowing candidate beside a fitting one over the limit refuses with the budget answer", func(t *testing.T) {
+		limit := int64(1_000_000)
+		f := newPricedFixture(t, 1e13, &limit)
+		now := time.Now().UTC()
+		seedCandidate(t, f, now, "wan3.0-video", tiers(t, 0.6)) // fits the column, not the limit: 3M over 1M
+		aimFixtureBaseAtDashscope(t, f)
+		err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 5, false)
+		var budget *BudgetExceededError
+		if !errors.As(err, &budget) {
+			t.Fatalf("every candidate breaks the ceiling: the budget refusal decides, got %v", err)
+		}
+	})
+
+	t.Run("an overflowing candidate beside an unpriced one stays silent", func(t *testing.T) {
+		f := newPricedFixture(t, 1e13, nil)
+		now := time.Now().UTC()
+		seedCandidate(t, f, now, "wan3.0-video", "") // unpriced: might route free
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 5, false); err != nil {
+			t.Fatalf("an unpriced candidate un-clarifies the overflow: %v", err)
+		}
+	})
+
+	t.Run("an overflowing candidate the range gates refuse does not trigger", func(t *testing.T) {
+		f := newPricedFixture(t, 1e13, nil)
+		aimFixtureBaseAtDashscope(t, f)
+		// wan2.7 tops out at fifteen seconds: a twenty-second ask is
+		// range-refused, and the overflowing candidate never counts.
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 20, false); err != nil {
+			t.Fatalf("a range-refused candidate must not trigger the overflow refusal: %v", err)
+		}
+	})
+
+	t.Run("a routable overflow triggers past a range-refused cheaper candidate", func(t *testing.T) {
+		f := newPricedFixture(t, 0.5, nil) // the cheap candidate fits the column
+		aimFixtureBaseAtDashscope(t, f)
+		now := time.Now().UTC()
+		seedCandidate(t, f, now, "wan3.0-video", tiers(t, 1e13)) // wan3.0 admits 20s, overflows
+		// Twenty seconds: the cheap wan2.7 candidate is range-refused, the
+		// overflowing wan3.0 one is admitted — every routable candidate
+		// overflows, and the refusal is certain.
+		err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "1280x720", 20, false)
+		var overflow *PricingOverflowError
+		if !errors.As(err, &overflow) {
+			t.Fatalf("a routable overflow must be refused past a range-refused cheaper candidate, got %v", err)
+		}
+	})
+}
+
 func TestPrecheckBudgetCheapestCandidateDecides(t *testing.T) {
 	// The cheapest estimate decides the precheck: one candidate that
 	// fits means the call is not certainly over, and the exact gate in

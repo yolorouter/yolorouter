@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -525,6 +526,88 @@ type PricingOverflowError struct {
 
 func (e *PricingOverflowError) Error() string {
 	return fmt.Sprintf("video pricing overflow: the price this task carries (unit price %g over %d seconds) is beyond the largest amount the money column can hold", e.UnitPrice, e.Seconds)
+}
+
+// microsPerYuan is the micro-yuan per yuan fixed point the video money
+// columns price in — the same 1:1,000,000 the settlement's conversions
+// use.
+const microsPerYuan = 1_000_000
+
+// tierCeilingPixels is the largest total pixel count each resolution
+// tier's documented aspect cells reach — the widest cell of the tier's
+// table (21:9 or 4:3, whichever that tier tops out at). The token
+// estimate runs on the ceiling so the reservation bounds every aspect a
+// submit in this tier can render, not just the commonest one.
+var tierCeilingPixels = map[string]int{
+	"480P":  992 * 432,   // 428,544 — the 21:9 cell
+	"720P":  1112 * 834,  // 927,408 — the 4:3 cell
+	"1080P": 2206 * 946,  // 2,086,876 — the 21:9 cell
+	"4K":    3326 * 2494, // 8,295,044 — the 4:3 cell
+}
+
+// tokenBillingFrameRate is the frame rate the vendors' token-estimate
+// formula multiplies duration by: every frame of the rendered clip is one
+// width-by-height sample, and 24 frames a second is the rate the formula
+// documents.
+const tokenBillingFrameRate = 24
+
+// tokenReserveMargin is the tenth again the reservation adds on top of the
+// token estimate: the estimate runs at the tier's widest pixel cell, and a
+// clip the upstream renders near that ceiling can still land the vendor's
+// own count slightly above the formula's, so the reservation carries
+// headroom. An actual spend past the reservation is billed as observed,
+// never clipped to it.
+const tokenReserveMargin = 1.1
+
+// maxRepresentableMicros is the first whole amount of micros an int64
+// cannot hold. Every float below it converts the same way on every
+// platform.
+var maxRepresentableMicros = float64(uint64(1) << 63)
+
+// ReserveMicros is the video submit's reservation upper bound — the one
+// formula, judged once, that every overflow caller shares: per-second
+// rows reserve exactly seconds × unit (that bill is computable at submit
+// to the micro), and token rows reserve the vendors' own token-estimate
+// formula — floor(pixels × seconds × frames ÷ 1024) at the tier's pixel
+// ceiling — priced and margined. The answer reports whether the estimate
+// fits the money column at all: one that does not would reserve a zero
+// hold — not a wrapped negative that would pass the budget gate and
+// credit the key's in-flight sum — and the submit-time gates turn the
+// report into a refusal.
+func ReserveMicros(billingMode, resolutionTier string, unitPrice float64, seconds int) (int64, bool) {
+	if seconds <= 0 {
+		return 0, true
+	}
+	switch billingMode {
+	case BillingModeVideo:
+		return microsRepresentable(math.Round(unitPrice*microsPerYuan) * float64(seconds))
+	case BillingModeVideoToken:
+		pixels, ok := tierCeilingPixels[resolutionTier]
+		if !ok {
+			return 0, true
+		}
+		// The product is computed in 64-bit integers before the conversion —
+		// a 32-bit int would overflow the wide tiers — and dividing by 1024
+		// is exact in binary floating point, so the floor never wobbles on
+		// rounding.
+		tokens := math.Floor(float64(int64(pixels)*int64(seconds)*tokenBillingFrameRate) / 1024)
+		return microsRepresentable(math.Round(tokens * unitPrice * tokenReserveMargin))
+	}
+	return 0, true
+}
+
+// microsRepresentable converts an amount of micros into the integer the
+// money columns hold. An amount the column cannot hold — negative, NaN,
+// infinite, or at or past the int64 ceiling — reports false instead of
+// converting: Go leaves an out-of-range float-to-integer conversion
+// undefined, and what it produces differs by platform (amd64 yields the
+// most negative value, arm64 saturates), so no caller may read the
+// conversion's own result as the overflow signal.
+func microsRepresentable(amount float64) (int64, bool) {
+	if !(amount >= 0 && amount < maxRepresentableMicros) {
+		return 0, false
+	}
+	return int64(amount), true
 }
 
 // VideoTaskTerminal reports whether a status is one the state machine

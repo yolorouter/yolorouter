@@ -8,6 +8,8 @@ package osswire
 // plus the row conversions, directly.
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/yolorouter/yolorouter/internal/gateway/rows"
@@ -18,6 +20,29 @@ import (
 var _ func(rows.QueryResult) videotask.QueryResult = queryResultFromRows
 
 func strPtrOsswire(v string) *string { return &v }
+
+// translateVideoErr carries the pricing-overflow error onto the kernel
+// vocabulary with its arithmetic intact — the numbers the caller's error
+// body quotes — and through a wrapped error too, the shape a delivery
+// that annotates its failures produces.
+func TestTranslateVideoErrCarriesPricingOverflow(t *testing.T) {
+	err := translateVideoErr(&videotask.PricingOverflowError{UnitPrice: 5e12, Seconds: 6})
+	var overflow *rows.PricingOverflowError
+	if !errors.As(err, &overflow) {
+		t.Fatalf("the overflow must translate onto the kernel vocabulary, got %v", err)
+	}
+	if overflow.UnitPrice != 5e12 || overflow.Seconds != 6 {
+		t.Fatalf("the translation must keep the arithmetic, got %+v", overflow)
+	}
+
+	wrapped := fmt.Errorf("persist video task: %w", &videotask.PricingOverflowError{UnitPrice: 1e13, Seconds: 5})
+	if !errors.As(translateVideoErr(wrapped), &overflow) {
+		t.Fatalf("a wrapped overflow must translate through, got %v", translateVideoErr(wrapped))
+	}
+	if overflow.UnitPrice != 1e13 || overflow.Seconds != 5 {
+		t.Fatalf("the wrapped translation must keep the arithmetic, got %+v", overflow)
+	}
+}
 
 func TestQuerierAdapterCarriesUsage(t *testing.T) {
 	ms := int64(5500)

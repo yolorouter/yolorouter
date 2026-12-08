@@ -10,12 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yolorouter/yolorouter/internal/fact"
 	"github.com/yolorouter/yolorouter/internal/protocols/videos"
 )
 
@@ -356,10 +358,11 @@ func TestVideoAdmitNilContextSafety(t *testing.T) {
 // hook can be exercised without a whole task service.
 type stubVideoStore struct {
 	precheckErr error
+	createErr   error
 }
 
 func (s *stubVideoStore) Create(context.Context, *VideoTask, time.Time) error {
-	return nil
+	return s.createErr
 }
 
 func (s *stubVideoStore) PrecheckBudget(context.Context, uint, string, string, int, bool) error {
@@ -420,6 +423,59 @@ func withVideoStore(t *testing.T, store videoTaskStore) {
 	prev := videoTasks
 	videoTasks = store
 	t.Cleanup(func() { videoTasks = prev })
+}
+
+// The Create-stage fallback: the walk approved a representable
+// candidate, but by the time the delivery persists the row the pricing
+// reads as overflow (a mid-flight price edit is the shape) — the
+// delivery answers the request-shaped 400 with the pricing-overflow fail
+// reason, and nothing is persisted behind the caller's back.
+func TestVideoCreatePricingOverflowRefuses(t *testing.T) {
+	withVideoStore(t, &stubVideoStore{createErr: &PricingOverflowError{
+		UnitPrice: 5e12, Seconds: 6,
+	}})
+	payload, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model": "m", "prompt": "p",
+	}))
+	if rej != nil {
+		t.Fatalf("admit must pass the representable candidate: %+v", rej)
+	}
+	prev := isDashScopeBase
+	isDashScopeBase = func(string) bool { return true }
+	t.Cleanup(func() { isDashScopeBase = prev })
+	cand := Candidate{
+		ProviderModelName: "wan2.7-t2v", BillingMode: BillingModeVideo,
+		BaseURL:           "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		VideoPricingTiers: `{"tiers":[{"resolution":"720P","purchase_price":0.3,"sell_price":0.5}]}`,
+	}
+	if v := payload.Supports(cand); !v.OK {
+		t.Fatalf("the walk must approve the representable candidate, got %+v", v)
+	}
+	if _, err := payload.PrepareUpstream(cand); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	client := &stubClient{}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"output":{"task_id":"t-1","task_status":"PENDING"},"request_id":"r"}`)),
+	}
+	d := payload.Deliver(DeliveryTools{
+		Client:    client,
+		Limits:    TransferLimits{MaxResponseBytes: 4096},
+		RequestID: "req-overflow-deliver",
+	}, resp)
+	if d.BillingStatus != http.StatusBadRequest || d.Fault != fact.FaultClient {
+		t.Fatalf("the delivery must refuse the overflow with a request-shaped 400, got %+v", d)
+	}
+	if d.FailReason != "video_pricing_overflow" {
+		t.Fatalf("the delivery must carry the pricing-overflow fail reason, got %q", d.FailReason)
+	}
+	if !client.Committed() || client.CommittedStatus() != http.StatusBadRequest {
+		t.Fatalf("the caller's answer must be the request-shaped 400, got committed=%v status=%d",
+			client.Committed(), client.CommittedStatus())
+	}
 }
 
 func TestVideoAdmitBudgetPrecheckRefuses(t *testing.T) {

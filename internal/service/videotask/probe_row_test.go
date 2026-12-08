@@ -416,6 +416,41 @@ func TestProbeRowSettlesCostUnknownOnUnfoldableWord(t *testing.T) {
 	}
 }
 
+// A probe whose purchase price overflows the money column still lands:
+// the probe runs no budget gate, so the estimate stays a zero hold — the
+// cost the settlement records — while the snapshot and the pricing kind
+// ride the row untouched.
+func TestProbeRowOverflowPurchasePriceStillLands(t *testing.T) {
+	f := newProbeFixture(t, 1e13, 2e13, nil)
+	now := time.Now().UTC()
+	ctx := context.Background()
+
+	task := &rows.VideoTask{
+		ModelID: f.candidate.ModelID, ModelName: "probe-priced",
+		CandidateID: f.candidate.ID, ProviderID: f.candidate.ProviderID,
+		ProviderModelName: "doubao-seedance-2-0-260128", ProviderTaskID: "cgt-huge",
+		DestinationVersion: 1,
+		Size:               "480p", Seconds: 5,
+	}
+	if err := f.svc.CreateProbeTask(ctx, task, now); err != nil {
+		t.Fatalf("a probe must run no budget gate on an overflowing price, got %v", err)
+	}
+	if task.EstimatedMicros != 0 {
+		t.Fatalf("the unholdable estimate must stay a zero hold, got %d", task.EstimatedMicros)
+	}
+	var snap struct {
+		BillingMode string  `json:"billing_mode"`
+		Resolution  string  `json:"resolution"`
+		UnitPrice   float64 `json:"unit_price"`
+	}
+	if err := json.Unmarshal([]byte(task.PricingSnapshot), &snap); err != nil {
+		t.Fatalf("snapshot JSON: %v (%s)", err, task.PricingSnapshot)
+	}
+	if snap.UnitPrice != 1e13 || snap.Resolution != "480P" {
+		t.Fatalf("the overflowing purchase price must ride the row's snapshot, got %+v", snap)
+	}
+}
+
 // The probe's first query writes what a poll answer writes: terminal
 // answers retire the row right there, a running answer leaves it on the
 // clock, and an observation outside the vocabulary is dropped.

@@ -1090,8 +1090,10 @@ func (s *Service) relayCandidates(c *gin.Context, rc *Exchange, adm admitted, ca
 			MaxOutput:               cand.MaxOutput,
 			// How this mapping prices the model, as the row stores it: a
 			// payload whose requests only fit certain billing modes reads
-			// it per candidate and does its own normalizing.
-			BillingMode: cand.BillingMode,
+			// it per candidate and does its own normalizing, and the video
+			// payload's overflow gate reads the tier table beside it.
+			BillingMode:       cand.BillingMode,
+			VideoPricingTiers: cand.VideoPricingTiers,
 			// The addressed model's declared default temperature, the same
 			// value on every candidate of the walk — model-row fact, captured
 			// once in Handle.

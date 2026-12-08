@@ -220,64 +220,17 @@ func pricingFor(cand *rows.ModelCandidate, size string) (pricingSnapshot, bool) 
 	return pricingSnapshot{BillingMode: mode, Resolution: resolution, UnitPrice: price}, true
 }
 
-// tierMaxPixels is the largest total pixel count each resolution tier's
-// documented aspect cells reach — the widest cell of the tier's table
-// (21:9 or 4:3, whichever that tier tops out at). The token estimate runs
-// on the ceiling so the reservation bounds every aspect a submit in this
-// tier can render, not just the commonest one.
-var tierMaxPixels = map[string]int{
-	videos.Tier480P:  992 * 432,   // 428,544 — the 21:9 cell
-	videos.Tier720P:  1112 * 834,  // 927,408 — the 4:3 cell
-	videos.Tier1080P: 2206 * 946,  // 2,086,876 — the 21:9 cell
-	videos.Tier4K:    3326 * 2494, // 8,295,044 — the 4:3 cell
-}
-
-// tokenBillingFrameRate is the frame rate the vendors' token-estimate
-// formula multiplies duration by: every frame of the rendered clip is one
-// width-by-height sample, and 24 frames a second is the rate the formula
-// documents.
-const tokenBillingFrameRate = 24
-
-// tokenReserveMargin is the tenth again the reservation adds on top of the
-// token estimate: the estimate runs at the tier's widest pixel cell, and a
-// clip the upstream renders near that ceiling can still land the vendor's
-// own count slightly above the formula's, so the reservation carries
-// headroom. An actual spend past the reservation is billed as observed,
-// never clipped to it.
-const tokenReserveMargin = 1.1
-
 // reserveMicros is a task's submit-time upper bound, in the mode its
-// snapshot names: per-second rows reserve exactly seconds × unit (that
-// bill is computable at submit to the micro), and token rows reserve the
-// vendors' own token-estimate formula — floor(pixels × seconds × frames ÷
-// 1024) at the tier's pixel ceiling — priced and margined. Each estimate
-// goes through the conversion guard the bills use, and the answer reports
-// whether the estimate fits the money column at all: one that does not
-// reserves nothing — a zero hold, not a wrapped negative — and the
-// submit-time gates refuse the task outright rather than running a render
-// whose bill can never be represented. Only the estimate is bounded here;
-// what the task is billed is settled from what is observed, under the
-// same guard.
+// snapshot names — the one formula rows.ReserveMicros judges, which the
+// gateway's own walk reads for the same verdict, so the walk and the
+// gates can never disagree about what fits. The answer reports whether
+// the estimate fits the money column at all: one that does not reserves
+// nothing — a zero hold, not a wrapped negative — and the submit-time
+// gates refuse the task outright rather than running a render whose bill
+// can never be represented. Only the estimate is bounded here; what the
+// task is billed is settled from what is observed, under the same guard.
 func reserveMicros(snap pricingSnapshot, seconds int) (int64, bool) {
-	if seconds <= 0 {
-		return 0, true
-	}
-	switch snap.BillingMode {
-	case rows.BillingModeVideo:
-		return microsOf(math.Round(snap.UnitPrice*microsPerYuan) * float64(seconds))
-	case rows.BillingModeVideoToken:
-		pixels, ok := tierMaxPixels[snap.Resolution]
-		if !ok {
-			return 0, true
-		}
-		// The product is computed in 64-bit integers before the conversion —
-		// a 32-bit int would overflow the wide tiers — and dividing by 1024
-		// is exact in binary floating point, so the floor never wobbles on
-		// rounding.
-		tokens := math.Floor(float64(int64(pixels)*int64(seconds)*tokenBillingFrameRate) / 1024)
-		return microsOf(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
-	}
-	return 0, true
+	return rows.ReserveMicros(snap.BillingMode, snap.Resolution, snap.UnitPrice, seconds)
 }
 
 // marshalPricingSnapshot writes the snapshot's stored spelling; the field

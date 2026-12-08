@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yolorouter/yolorouter/internal/fact"
+	"github.com/yolorouter/yolorouter/internal/gateway/rows"
 	"github.com/yolorouter/yolorouter/internal/protocols/videos"
 )
 
@@ -118,9 +120,9 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 			}
 			var overflow *PricingOverflowError
 			if errors.As(err, &overflow) {
-				// The price is beyond what the money column can represent:
-				// no reservation exists to hold, and the caller's request
-				// cannot be served until the mapping's prices are sane.
+				// Every priced candidate the walk could submit overflows:
+				// the certain case, answered at the door before any
+				// upstream is touched.
 				return nil, &Rejection{
 					Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
 					Message: overflow.Error(), FailReason: failVideoPricingOverflow,
@@ -170,6 +172,30 @@ const failVideoBudgetExceeded = "video_budget_exceeded"
 // gate — the ask whose reservation cannot be held by the money column,
 // answered before the upstream sees it.
 const failVideoPricingOverflow = "video_pricing_overflow"
+
+// pricingOverflowUnsupported is the per-candidate gate refusal: this
+// mapping's price at the ask's tier overflows the money column, so the
+// candidate is skipped and the walk moves on.
+const pricingOverflowUnsupported = "the mapping's price at this request's resolution overflows the representable range"
+
+// videoTierPrice reads one candidate's sell price at the resolution tier
+// the request's size folds to — the same fold the range gates and the
+// budget precheck read, and the same table the task domain's snapshot
+// pricing reads. priced=false covers a size that folds to no tier and a
+// table with no rung for it: such a candidate prices nothing here and
+// stays counted, never reinterpreted as free or as overflowing.
+func videoTierPrice(cand Candidate, size string) (tier string, price float64, priced bool) {
+	resolution, ok := videos.TierForSize(size)
+	if !ok {
+		return "", 0, false
+	}
+	tiers := ParseVideoPricingTiers(cand.VideoPricingTiers)
+	price, ok = tiers.ResolveSellPrice(resolution)
+	if !ok || price < 0 || math.IsNaN(price) {
+		return resolution, 0, false
+	}
+	return resolution, price, true
+}
 
 // failNoRouteSupportsRequest is the fail reason and error code of the
 // exhausted-chain answer when every candidate was refused by this
@@ -317,6 +343,20 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 		if reason, ok := capability.RangeRefusal(cand.ProviderModelName, tier,
 			p.effectiveSeconds(), carriesReference(p.req.InputReference)); !ok {
 			return videoRefusal(reason)
+		}
+	}
+	// Gate 6 — representable reservation: the candidate's own price at the
+	// resolution tier this request folds to, over the effective seconds,
+	// must fit the money column. A candidate it cannot hold is skipped
+	// before the upstream sees the submit — the walk moves on to whatever
+	// healthy alternative the mapping has, and the chain's terminal answer
+	// (the door's certain precheck, or this walk's own exhausted 400) is
+	// where the caller hears the overflow. An unpriced candidate prices
+	// nothing here and stays counted, the same lean the budget precheck
+	// takes.
+	if tier, price, priced := videoTierPrice(cand, p.effectiveSize()); priced {
+		if _, fits := rows.ReserveMicros(NormalizeBillingMode(cand.BillingMode), tier, price, p.effectiveSeconds()); !fits {
+			return videoRefusal(pricingOverflowUnsupported)
 		}
 	}
 	// Memoize the winner so PrepareUpstream builds the same submit this
@@ -561,10 +601,13 @@ func (p *videoPayload) Deliver(tools DeliveryTools, resp *http.Response) fact.De
 		}
 		var overflow *PricingOverflowError
 		if errors.As(err, &overflow) {
-			// The reservation cannot be held by the money column: refused
-			// before the upstream sees the submit, so no unrepresentable
-			// render runs unbilled. The mapping's prices are the fault,
-			// but the caller's request carries them.
+			// The reservation cannot be held by the money column. The
+			// walk's gate skips overflowing candidates before anything is
+			// submitted, so this fires only when the door stayed silent —
+			// an unpriced sibling kept it unsure — and the overflow was
+			// caught here after the submit; the render is orphaned to the
+			// vendor's own expiry, and the caller hears the price problem
+			// either way.
 			body, _ := json.Marshal(map[string]any{"error": map[string]string{
 				"message": overflow.Error(), "type": errTypeInvalidRequest,
 			}})
