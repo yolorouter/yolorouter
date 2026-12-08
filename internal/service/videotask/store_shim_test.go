@@ -119,8 +119,8 @@ func (s *testStore) FindModelCandidateByProviderAndModelName(ctx context.Context
 		ManagementStatus: c.ManagementStatus, VerificationStatus: c.VerificationStatus, SortOrder: c.SortOrder}, nil
 }
 
-func (s *testStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
-	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriced, now)
+func (s *testStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriceFallback bool, now time.Time) (bool, error) {
+	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriceFallback, now)
 }
 
 func (s *testStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {

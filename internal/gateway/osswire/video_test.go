@@ -96,6 +96,7 @@ func TestQuerierAdapterCarriesUsage(t *testing.T) {
 	if !round.ServedModelPriceFallback {
 		t.Fatalf("the fallback annotation must round-trip")
 	}
+
 	if round.UsageMs == nil || *round.UsageMs != 5500 || round.UsageTokens == nil || *round.UsageTokens != 585938 {
 		t.Fatalf("the row round trip must keep the usage observation: %+v", round)
 	}
@@ -106,10 +107,15 @@ func TestQuerierAdapterCarriesUsage(t *testing.T) {
 	// And an unobserved row stays unobserved through the same trip — an
 	// empty snapshot included: an empty one is the legacy mark, and a
 	// converter inventing a value (or an adapter dropping a real one into
-	// nothing) would re-price history.
+	// nothing) would re-price history. The served model's facts round-trip
+	// the same way: a row with neither fact keeps neither — no served
+	// model and no fallback annotation invented by the conversion.
 	plainRow := &rows.VideoTask{ID: "vid_y"}
 	plain := rowsVideoFromModel(rowsVideoToModel(plainRow))
 	if plain.UsageMs != nil || plain.UsageTokens != nil || plain.PricingSnapshot != "" {
 		t.Fatalf("unobserved usage and an empty snapshot must stay empty: %+v", plain)
+	}
+	if plain.ServedModel != nil || plain.ServedModelPriceFallback {
+		t.Fatalf("a bare row must round-trip without a served model or a fallback, got %v / %v", plain.ServedModel, plain.ServedModelPriceFallback)
 	}
 }

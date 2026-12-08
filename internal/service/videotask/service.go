@@ -75,7 +75,7 @@ type Store interface {
 	SaveVideoTaskPollResult(ctx context.Context, id string, result map[string]any, now time.Time) (bool, error)
 	ClaimVideoTaskPoll(ctx context.Context, apiKeyID uint, id string, prev, next time.Time) (bool, error)
 	FindModelCandidateByProviderAndModelName(ctx context.Context, providerID uint, providerModelName string) (*rows.ModelCandidate, error)
-	ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error)
+	ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriceFallback bool, now time.Time) (bool, error)
 	// UpdateRequestLogVideoSettlement projects the settlement digest onto
 	// the request row the submit wrote: the cost and whether it is known,
 	// the usage in the billing unit the row settled in (seconds and
@@ -737,7 +737,7 @@ func queryUpdates(result QueryResult, now time.Time) (map[string]any, bool) {
 		if result.UsageTokens != nil {
 			updates["usage_tokens"] = *result.UsageTokens
 		}
-		if result.ServedModel != nil {
+		if result.ServedModel != nil && *result.ServedModel != "" {
 			updates["served_model"] = *result.ServedModel
 		}
 		updates["upstream_completed_at"] = now
@@ -850,6 +850,13 @@ func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill
 	if task.ServedModel == nil || *task.ServedModel == "" || *task.ServedModel == task.ProviderModelName || task.ProviderID == 0 {
 		return bill, false, task.PricingSnapshot, nil
 	}
+	// The row's own pricing reads first: an unpriced or legacy row has no
+	// snapshot pricing to move off, and the lookup below costs a query
+	// those rows never need.
+	snap, priceUsable := pricedSnapshot(task.PricingSnapshot)
+	if snap.BillingMode == "" || !priceUsable {
+		return bill, true, task.PricingSnapshot, nil
+	}
 	cand, err := s.store.FindModelCandidateByProviderAndModelName(ctx, task.ProviderID, *task.ServedModel)
 	if err != nil {
 		if errors.Is(err, rows.ErrNotFound) {
@@ -859,12 +866,10 @@ func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill
 		}
 		return videoBill{}, false, "", err
 	}
-	snap, priceUsable := pricedSnapshot(task.PricingSnapshot)
-	if snap.BillingMode == "" || !priceUsable || rows.NormalizeBillingMode(cand.BillingMode) != snap.BillingMode {
-		// An unpriced or legacy row has no snapshot pricing to move off,
-		// and a served model that bills a different quantity would settle
-		// the row on numbers that mean something else — the snapshot
-		// stands in for both.
+	if rows.NormalizeBillingMode(cand.BillingMode) != snap.BillingMode {
+		// A served model that bills a different quantity would settle the
+		// row on numbers that mean something else — the snapshot stands
+		// in.
 		return bill, true, task.PricingSnapshot, nil
 	}
 	unitPrice, priced := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(snap.Resolution)

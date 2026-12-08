@@ -89,8 +89,8 @@ func (s *VideoStore) FindModelCandidateByProviderAndModelName(ctx context.Contex
 	return &out, nil
 }
 
-func (s *VideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
-	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriced, now)
+func (s *VideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriceFallback bool, now time.Time) (bool, error) {
+	return repository.ChargeVideoTask(s.db.WithContext(ctx), id, micros, servedModelPriceFallback, now)
 }
 
 func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {

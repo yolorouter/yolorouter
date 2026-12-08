@@ -82,6 +82,61 @@ func TestVideoGenerationProbeRecordsSubmitAndFirstQuery(t *testing.T) {
 	}
 }
 
+// The served model the usage block names crosses the probe's report —
+// the task row the probe earned records the downgrade exactly as a
+// routed poll's row would — and an answer that names none reports none.
+func TestVideoGenerationProbeReportsServedModel(t *testing.T) {
+	withDashScopeBase(t)
+
+	var servedInUsage string
+	c, srv := newTestClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/services/aigc/video-generation/video-synthesis":
+			_, _ = w.Write([]byte(`{"output":{"task_id":"t-sm","task_status":"PENDING"},"request_id":"r"}`))
+		case "/api/v1/tasks/t-sm":
+			usage := `{"duration":5.0`
+			if servedInUsage != "" {
+				usage += `,"served_model":"` + servedInUsage + `"`
+			}
+			usage += `}`
+			_, _ = w.Write([]byte(`{"output":{"task_status":"SUCCEEDED","video_url":"https://v.mp4"},"usage":` + usage + `}`))
+		default:
+			t.Errorf("unexpected probe path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer srv.Close()
+
+	run := func() *probeRecorderStub {
+		recorder := &probeRecorderStub{}
+		ctx := WithVideoProbeRecorder(t.Context(), recorder)
+		res, err := c.TestVideoGeneration(ctx, srv.URL, "sk-test", "wan2.7-t2v")
+		if err != nil {
+			t.Fatalf("probe errored: %v", err)
+		}
+		if res.Outcome != TestSuccess {
+			t.Fatalf("the probe verdict is untouched by the served-model read, got %+v", res)
+		}
+		if len(recorder.results) != 1 {
+			t.Fatalf("the first query must be reported, got %d", len(recorder.results))
+		}
+		return recorder
+	}
+
+	servedInUsage = "wan3.0-video"
+	recorder := run()
+	if recorder.results[0].answer.ServedModel != "wan3.0-video" {
+		t.Fatalf("the served model must cross the probe's report, got %q", recorder.results[0].answer.ServedModel)
+	}
+
+	servedInUsage = ""
+	recorder = run()
+	if recorder.results[0].answer.ServedModel != "" {
+		t.Fatalf("an answer that names no model must report none, got %q", recorder.results[0].answer.ServedModel)
+	}
+}
+
 // A submit the upstream refuses starts no render — no row, no report.
 func TestVideoGenerationProbeRecordsNothingOnFailedSubmit(t *testing.T) {
 	withDashScopeBase(t)

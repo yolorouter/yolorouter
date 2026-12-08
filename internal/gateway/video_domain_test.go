@@ -121,8 +121,8 @@ func (s *testVideoStore) FindModelCandidateByProviderAndModelName(ctx context.Co
 	return s.inner.FindModelCandidateByProviderAndModelName(ctx, providerID, providerModelName)
 }
 
-func (s *testVideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
-	return s.inner.ChargeVideoTask(ctx, id, micros, servedModelPriced, now)
+func (s *testVideoStore) ChargeVideoTask(ctx context.Context, id string, micros int64, servedModelPriceFallback bool, now time.Time) (bool, error) {
+	return s.inner.ChargeVideoTask(ctx, id, micros, servedModelPriceFallback, now)
 }
 func (s *testVideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
 	return s.inner.UpdateRequestLogVideoSettlement(ctx, requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)

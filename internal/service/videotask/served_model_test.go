@@ -206,6 +206,12 @@ func TestSettlementServedModelRepricesBothSides(t *testing.T) {
 	if log.CostMicros != 3_600_000 || !log.CostKnown {
 		t.Fatalf("the request row's cost must re-price with the settlement, got cost=%d known=%v", log.CostMicros, log.CostKnown)
 	}
+	// The projection names the pricing that decided it — the served
+	// model's own 720P rung, not the prime snapshot the submit froze.
+	if !strings.Contains(log.VideoPricingSnapshot, `"resolution":"720P"`) ||
+		!strings.Contains(log.VideoPricingSnapshot, `"unit_price":0.6`) {
+		t.Fatalf("the request row must project the served model's pricing, got %s", log.VideoPricingSnapshot)
+	}
 	if spent := f.keySpent(t); spent != 3_600_000 {
 		t.Fatalf("the key's spend must book the re-priced charge, got %d", spent)
 	}
@@ -255,9 +261,9 @@ func TestSettlementServedModelStoreErrorRetries(t *testing.T) {
 		t.Fatalf("the request row must stay unset, got cost=%d known=%v", log.CostMicros, log.CostKnown)
 	}
 
-	// The error was transient: the next read succeeds and the settlement
-	// lands the full repricing.
-	store.failNext.Store(false)
+	// The error was transient — the failing read already consumed the
+	// toggle — so the next read succeeds and the settlement lands the
+	// full repricing.
 	if _, err := svc.Get(ctx, f.apiKey.ID, task.ID, now.Add(3*time.Second)); err != nil {
 		t.Fatalf("retried get: %v", err)
 	}
