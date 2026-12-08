@@ -52,3 +52,4 @@ gui-test-screenshots/
 
 # ZCode per-machine tooling state (auto-synced from .gitignore by the platform).
 .zcodeignore
+.worktrees/
