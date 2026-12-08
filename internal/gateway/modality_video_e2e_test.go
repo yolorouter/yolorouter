@@ -784,6 +784,9 @@ func TestVideoPricingOverflowAnswers400(t *testing.T) {
 	if log.FailReason == nil || *log.FailReason != "video_pricing_overflow" {
 		t.Fatalf("the log must carry the pricing-overflow fail reason, got %v", log.FailReason)
 	}
+	if rig.upstream.submitHits != 0 {
+		t.Fatalf("the overflow refusal must reach no upstream, got %d submits", rig.upstream.submitHits)
+	}
 	var taskCount int64
 	rig.db.Model(&VideoTask{}).Count(&taskCount)
 	if taskCount != 0 {
