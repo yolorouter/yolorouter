@@ -56,6 +56,7 @@ func (a testVideoQuerierAdapter) QueryTask(ctx context.Context, task rows.VideoT
 		UsageSeconds: res.UsageSeconds,
 		UsageMs:      res.UsageMs,
 		UsageTokens:  res.CompletionTokens,
+		ServedModel:  res.ServedModel,
 		ErrorCode:    res.ErrorCode,
 		ErrorMessage: res.ErrorMessage,
 	}, nil

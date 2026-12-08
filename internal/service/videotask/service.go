@@ -784,8 +784,10 @@ type videoBill struct {
 // snapshot its submit stored on the row — unless the upstream named a
 // different model as the one that actually served the task and that
 // model prices the row's tier on the same provider, in which case the
-// served model's own price decides (taskBill) and the annotation rides
-// the same billed compare-and-set. A crash between the observation and
+// served model's own price decides (taskBill) and no annotation rides.
+// A downgrade whose served model priced nothing usable settles at the
+// snapshot and the fallback annotation rides the same billed
+// compare-and-set instead. A crash between the observation and
 // this call loses nothing: the next poll of a completed task is a no-op
 // read, and the billed compare-and-set in the store is what makes the
 // once-only. A settlement that finds no usable price or no usable usage
@@ -794,7 +796,7 @@ type videoBill struct {
 // downgrade whose served model priced nothing usable settles at the
 // snapshot and says so on the row, never stopping for the missing price.
 func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Time) {
-	bill, servedPriced, snapshot, err := s.taskBill(ctx, task)
+	bill, priceFallback, snapshot, err := s.taskBill(ctx, task)
 	if err != nil {
 		// A settlement that cannot read its pricing aborts: the row stays
 		// completed-unbilled, and the next observation re-runs it — the
@@ -803,7 +805,7 @@ func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Tim
 		// error would settle the row at a price nothing vouched for.
 		return
 	}
-	applied, err := s.store.ChargeVideoTask(ctx, task.ID, bill.costMicros, servedPriced, now)
+	applied, err := s.store.ChargeVideoTask(ctx, task.ID, bill.costMicros, priceFallback, now)
 	if err != nil {
 		// A settlement failure is logged by nobody on purpose: the row is
 		// still unbilled, and the next poll's completion re-runs this —
@@ -816,7 +818,7 @@ func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Tim
 	}
 	task.Billed = true
 	task.BilledMicros = bill.costMicros
-	task.ServedModelPriced = servedPriced
+	task.ServedModelPriceFallback = priceFallback
 	// The charge decided; project the settlement digest — cost plus the
 	// usage figures in the billing unit the row settled in, and the
 	// snapshot that decided it (the served model's own, when it re-priced
@@ -836,71 +838,51 @@ func (s *Service) settle(ctx context.Context, task *rows.VideoTask, now time.Tim
 // decides both the amount charged and the pricing the request row
 // records, priced on the side the row bills on (a relay row charges its
 // caller the served sell price; a probe row records the served purchase
-// cost), and the answer says so. A store error aborts the settlement for
-// its retry; every other miss — no served candidate, no price at the
-// row's tier, a billing mode the snapshot does not speak — falls back to
-// the snapshot price and reports not-repriced, the row's annotation for
-// "downgraded, but the served model priced nothing usable".
+// cost), and the answer reports no fallback. A store error aborts the
+// settlement for its retry; every other miss — no served candidate, no
+// price at the row's tier, a billing mode the snapshot does not speak —
+// falls back to the snapshot price and reports the fallback, the row's
+// annotation for "downgraded, but the served model priced nothing
+// usable". An empty served-model word is no account at all and prices
+// nothing.
 func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill, bool, string, error) {
 	bill := settleBill(task)
-	if task.ServedModel == nil || *task.ServedModel == task.ProviderModelName || task.ProviderID == 0 {
+	if task.ServedModel == nil || *task.ServedModel == "" || *task.ServedModel == task.ProviderModelName || task.ProviderID == 0 {
 		return bill, false, task.PricingSnapshot, nil
 	}
 	cand, err := s.store.FindModelCandidateByProviderAndModelName(ctx, task.ProviderID, *task.ServedModel)
 	if err != nil {
 		if errors.Is(err, rows.ErrNotFound) {
-			return bill, false, task.PricingSnapshot, nil
+			// The downgrade is recorded; nothing on this provider prices
+			// the served model — the snapshot stands in.
+			return bill, true, task.PricingSnapshot, nil
 		}
 		return videoBill{}, false, "", err
 	}
-	snapMode, _, _ := pricedSnapshot(task.PricingSnapshot)
-	if snapMode == "" || rows.NormalizeBillingMode(cand.BillingMode) != snapMode {
+	snap, priceUsable := pricedSnapshot(task.PricingSnapshot)
+	if snap.BillingMode == "" || !priceUsable || rows.NormalizeBillingMode(cand.BillingMode) != snap.BillingMode {
 		// An unpriced or legacy row has no snapshot pricing to move off,
 		// and a served model that bills a different quantity would settle
 		// the row on numbers that mean something else — the snapshot
 		// stands in for both.
-		return bill, false, task.PricingSnapshot, nil
+		return bill, true, task.PricingSnapshot, nil
 	}
-	tier := snapshotResolution(task.PricingSnapshot)
-	if tier == "" {
-		return bill, false, task.PricingSnapshot, nil
-	}
-	var unitPrice float64
-	var priced bool
+	unitPrice, priced := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(snap.Resolution)
 	if task.Source == rows.VideoTaskSourceProbe {
 		// A probe row records what the task cost the gateway: the served
 		// model's purchase side.
-		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolvePurchasePrice(tier)
-	} else {
-		// A relay row charges its caller: the served model's sell side.
-		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(tier)
+		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolvePurchasePrice(snap.Resolution)
 	}
 	if !priced || unitPrice < 0 || math.IsNaN(unitPrice) {
-		return bill, false, task.PricingSnapshot, nil
+		return bill, true, task.PricingSnapshot, nil
 	}
-	raw, err := marshalPricingSnapshot(pricingSnapshot{BillingMode: snapMode, Resolution: tier, UnitPrice: unitPrice})
+	raw, err := marshalPricingSnapshot(pricingSnapshot{BillingMode: snap.BillingMode, Resolution: snap.Resolution, UnitPrice: unitPrice})
 	if err != nil {
 		return videoBill{}, false, "", err
 	}
 	repriced := *task
 	repriced.PricingSnapshot = raw
-	return settleBill(&repriced), true, raw, nil
-}
-
-// snapshotResolution reads the tier a submit-time snapshot priced at —
-// the resolution the served-model repricing must match, decided once at
-// submit and frozen with the price beside it.
-func snapshotResolution(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	var snap struct {
-		Resolution string `json:"resolution"`
-	}
-	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return ""
-	}
-	return snap.Resolution
+	return settleBill(&repriced), false, raw, nil
 }
 
 // settleBill prices one completed task by the pricing snapshot its submit
@@ -915,49 +897,53 @@ func snapshotResolution(raw string) string {
 // known zero or a negative credit; a per-million-tokens row in that state
 // writes no usage figures at all, its own shape's rule.
 func settleBill(task *rows.VideoTask) videoBill {
-	mode, unitPrice, priceUsable := pricedSnapshot(task.PricingSnapshot)
+	snap, priceUsable := pricedSnapshot(task.PricingSnapshot)
 	switch {
-	case mode == rows.BillingModeVideoToken && priceUsable:
-		return tokenBill(task, unitPrice)
-	case mode == rows.BillingModeVideoToken:
+	case snap.BillingMode == rows.BillingModeVideoToken && priceUsable:
+		return tokenBill(task, snap.UnitPrice)
+	case snap.BillingMode == rows.BillingModeVideoToken:
 		return videoBill{}
-	case mode == rows.BillingModeVideo && priceUsable:
-		return perSecondBill(task, unitPrice)
-	case mode == rows.BillingModeVideo:
+	case snap.BillingMode == rows.BillingModeVideo && priceUsable:
+		return perSecondBill(task, snap.UnitPrice)
+	case snap.BillingMode == rows.BillingModeVideo:
 		return unknownBill(task)
 	default:
 		return legacyBill(task)
 	}
 }
 
-// pricedSnapshot reads the pricing snapshot a submit stored on the row.
-// An empty mode — an empty field, one that does not parse, or a mode this
+// pricedSnapshot reads the pricing snapshot a submit stored on the row —
+// the billing mode, the resolution tier, and the unit price, the three
+// facts every later reader (the settlement's own billing, the
+// served-model repricing's tier match) needs, read in one pass. An empty
+// mode — an empty field, one that does not parse, or a mode this
 // settlement does not read — is the legacy reading: the row predates the
 // snapshot or was never priced, and bills the way rows always did. A mode
 // with no usable price beside it (absent, negative — only hand-edited
 // rows can carry either, the writer guards its own) is reported with
-// priceUsable=false so the caller reads the cost as unknown instead of
-// billing a number that means nothing.
-func pricedSnapshot(raw string) (mode string, unitPrice float64, priceUsable bool) {
+// ok=false so the caller reads the cost as unknown instead of billing a
+// number that means nothing.
+func pricedSnapshot(raw string) (pricingSnapshot, bool) {
 	if raw == "" {
-		return "", 0, false
+		return pricingSnapshot{}, false
 	}
 	var snap struct {
 		BillingMode string   `json:"billing_mode"`
+		Resolution  string   `json:"resolution"`
 		UnitPrice   *float64 `json:"unit_price"`
 	}
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return "", 0, false
+		return pricingSnapshot{}, false
 	}
 	switch snap.BillingMode {
 	case rows.BillingModeVideo, rows.BillingModeVideoToken:
 	default:
-		return "", 0, false
+		return pricingSnapshot{}, false
 	}
 	if snap.UnitPrice == nil || *snap.UnitPrice < 0 || math.IsNaN(*snap.UnitPrice) {
-		return snap.BillingMode, 0, false
+		return pricingSnapshot{BillingMode: snap.BillingMode, Resolution: snap.Resolution}, false
 	}
-	return snap.BillingMode, *snap.UnitPrice, true
+	return pricingSnapshot{BillingMode: snap.BillingMode, Resolution: snap.Resolution, UnitPrice: *snap.UnitPrice}, true
 }
 
 // unknownBill is the nothing-to-bill-on reading: the observed usage still

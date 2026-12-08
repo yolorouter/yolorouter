@@ -7,7 +7,7 @@
 -- existing row reads the default, which is the column's whole backfill.
 
 -- +goose Up
-ALTER TABLE video_tasks ADD COLUMN served_model_priced INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE video_tasks ADD COLUMN served_model_price_fallback INTEGER NOT NULL DEFAULT 0;
 
 -- +goose Down
-ALTER TABLE video_tasks DROP COLUMN served_model_priced;
+ALTER TABLE video_tasks DROP COLUMN served_model_price_fallback;

@@ -261,12 +261,12 @@ func ListUnbilledCompletedVideoTasks(db *gorm.DB) ([]model.VideoTask, error) {
 // can never read billed while its charge is missing. Returns false when
 // the row was already settled — the caller treats that as idempotent
 // success, not a race lost.
-func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, servedModelPriced bool, now time.Time) (bool, error) {
+func ChargeVideoTask(db *gorm.DB, taskID string, micros int64, servedModelPriceFallback bool, now time.Time) (bool, error) {
 	var applied bool
 	err := db.Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.VideoTask{}).
 			Where("id = ? AND billed = ? AND status = ?", taskID, false, model.VideoTaskCompleted).
-			Updates(map[string]any{"billed": true, "billed_micros": micros, "served_model_priced": servedModelPriced, "updated_at": now})
+			Updates(map[string]any{"billed": true, "billed_micros": micros, "served_model_price_fallback": servedModelPriceFallback, "updated_at": now})
 		if res.Error != nil {
 			return res.Error
 		}

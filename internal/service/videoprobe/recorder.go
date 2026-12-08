@@ -103,12 +103,17 @@ func (r *ProbeTaskRecorder) RecordVideoProbeResult(ctx context.Context, taskID s
 	if !ok {
 		return
 	}
+	var served *string
+	if answer.ServedModel != "" {
+		served = &answer.ServedModel
+	}
 	_ = r.tasks.RecordProbeQueryResult(recordContext(ctx), rowID, videotask.QueryResult{
 		Status:       answer.Status,
 		ResultURL:    answer.ResultURL,
 		UsageSeconds: answer.UsageSeconds,
 		UsageMs:      answer.UsageMs,
 		UsageTokens:  answer.UsageTokens,
+		ServedModel:  served,
 		ErrorCode:    answer.ErrorCode,
 		ErrorMessage: answer.ErrorMessage,
 	}, time.Now().UTC())

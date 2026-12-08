@@ -313,7 +313,8 @@ func tsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		Source: t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
-		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
+		ServedModelPriceFallback: t.ServedModelPriceFallback,
+		EstimatedMicros:          t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
 }
@@ -325,7 +326,7 @@ func tsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
-		Source: t.Source, ServedModel: t.ServedModel,
+		Source: t.Source, ServedModel: t.ServedModel, ServedModelPriceFallback: t.ServedModelPriceFallback,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}

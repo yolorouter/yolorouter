@@ -71,6 +71,11 @@ type VideoProbeTaskAnswer struct {
 	UsageSeconds int
 	UsageMs      *int64
 	UsageTokens  *int64
+	// ServedModel is the model the upstream named as the one that actually
+	// rendered the task — the DashScope usage block's own account, which
+	// the probe's task row records exactly as a routed poll's would.
+	// Empty when the answer named none; the other dialects never set it.
+	ServedModel  string
 	ErrorCode    string
 	ErrorMessage string
 }
@@ -327,7 +332,8 @@ func arkTaskAnswer(obs videos.ArkTaskObservation) VideoProbeTaskAnswer {
 
 func dashScopeTaskAnswer(obs videos.DashScopeTaskObservation) VideoProbeTaskAnswer {
 	return VideoProbeTaskAnswer{Status: obs.Status, ResultURL: obs.VideoURL, UsageSeconds: obs.UsageSecs,
-		UsageMs: obs.UsageMs, UsageTokens: obs.CompletionTokens, ErrorCode: obs.ErrorCode, ErrorMessage: obs.ErrorMessage}
+		UsageMs: obs.UsageMs, UsageTokens: obs.CompletionTokens, ServedModel: obs.ServedModel,
+		ErrorCode: obs.ErrorCode, ErrorMessage: obs.ErrorMessage}
 }
 
 func klingTaskAnswer(obs videos.KlingTaskObservation) VideoProbeTaskAnswer {

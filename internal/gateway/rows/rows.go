@@ -201,23 +201,22 @@ type VideoTask struct {
 	// actually rendered the task, when its answer names one (nil = never
 	// stated). The settlement's served-model repricing reads it.
 	ServedModel *string
-	// ServedModelPriced says the settlement used the served model's own
-	// price: true only when the answer named a served model AND that
-	// model priced the row's tier on the same provider. False beside a
-	// non-NULL served model means the downgrade was recorded but the
-	// submit-time snapshot price stood in; false beside a NULL
-	// served_model is the every-row default and means nothing.
-	ServedModelPriced   bool
-	UsageTokens         *int64
-	EstimatedMicros     int64
-	Billed              bool
-	BilledMicros        int64
-	ExpiresAt           *time.Time
-	LastPolledAt        *time.Time
-	UpstreamSubmittedAt time.Time
-	UpstreamCompletedAt *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	// ServedModelPriceFallback says the answer named a served model, but
+	// that model priced nothing the row could use and the submit-time
+	// snapshot price stood in. False covers everything else: the served
+	// model's own price decided the settlement, the answer named the
+	// model the submit already used, or the answer named no model.
+	ServedModelPriceFallback bool
+	UsageTokens              *int64
+	EstimatedMicros          int64
+	Billed                   bool
+	BilledMicros             int64
+	ExpiresAt                *time.Time
+	LastPolledAt             *time.Time
+	UpstreamSubmittedAt      time.Time
+	UpstreamCompletedAt      *time.Time
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
 }
 
 // Status and vocabulary constants — the values are the persisted

@@ -10,7 +10,9 @@ package videotask
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +148,30 @@ func TestSettlementServedModelRepricesBothSides(t *testing.T) {
 	f := newServedFixture(t)
 	now := time.Now().UTC()
 	ctx := context.Background()
+	// A DIFFERENT provider carrying a candidate with the same served
+	// provider model name, priced absurdly: the repricing searches the
+	// row's own provider, and this row must never price from it.
+	otherProvider := &model.Provider{Name: "served-provider-elsewhere", ProviderType: "openai", BaseURL: "https://elsewhere.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := f.db.Create(otherProvider).Error; err != nil {
+		t.Fatalf("seed other provider: %v", err)
+	}
+	elsewhere := &rows.ModelCandidate{
+		ModelID: f.primeCandidate.ModelID, ProviderID: otherProvider.ID, ProviderModelName: "wan3.0-video",
+		BillingMode: rows.BillingModeVideo, VideoPricingTiers: func() string {
+			raw, err := rows.MarshalVideoPricingTiers(&rows.VideoPricingTiers{Tiers: []rows.VideoPricingTier{
+				{Resolution: "720P", PurchasePrice: 9, SellPrice: 9.9},
+			}})
+			if err != nil {
+				t.Fatalf("marshal elsewhere tiers: %v", err)
+			}
+			return raw
+		}(),
+		ManagementStatus: rows.ModelCandidateStatusEnabled, SortOrder: 2,
+		VerificationStatus: rows.ModelVerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := f.db.Create(elsewhere).Error; err != nil {
+		t.Fatalf("seed elsewhere candidate: %v", err)
+	}
 	svc := NewService(testStoreFrom(f.db), nil)
 	task := f.servedTask(t, svc, "up-downgraded")
 
@@ -170,8 +196,8 @@ func TestSettlementServedModelRepricesBothSides(t *testing.T) {
 	// 6000ms at the STANDARD sell rung (0.6 yuan/s) — the prime snapshot's
 	// 0.9 would have billed 5,400,000, and that is exactly the overcharge
 	// this repricing exists to remove.
-	if !row.ServedModelPriced {
-		t.Fatalf("the row must carry the served-model pricing annotation")
+	if row.ServedModelPriceFallback {
+		t.Fatalf("the served model's own price decided the settlement — no fallback")
 	}
 	if row.BilledMicros != 3_600_000 {
 		t.Fatalf("billed = %d, want the served model's sell price 3600000", row.BilledMicros)
@@ -189,6 +215,77 @@ func TestSettlementServedModelRepricesBothSides(t *testing.T) {
 	if !strings.Contains(row.PricingSnapshot, `"unit_price":0.9`) {
 		t.Fatalf("the submit-time snapshot must stand untouched, got %s", row.PricingSnapshot)
 	}
+}
+
+// A store error reading the served candidate aborts the settlement —
+// the row stays completed-unbilled, nothing is charged, the request row
+// stays unset — and the next observation re-runs it, this time landing
+// the full repricing. Falling back to the snapshot on a transient error
+// would settle the row at a price nothing vouched for, forever.
+func TestSettlementServedModelStoreErrorRetries(t *testing.T) {
+	f := newServedFixture(t)
+	now := time.Now().UTC()
+	ctx := context.Background()
+	svc := NewService(testStoreFrom(f.db), nil)
+	task := f.servedTask(t, svc, "up-store-error")
+
+	// The store's served-candidate read fails once, transiently; the rest
+	// of the store keeps working.
+	store := &flakyServedCandidateStore{testStore: testStoreFrom(f.db)}
+	store.failNext.Store(true)
+	svc.store = store
+	svc.querier = &stubQuerier{answers: []QueryResult{{
+		Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtr(6000),
+		ServedModel: strPtr("wan3.0-video"),
+	}}}
+	if _, err := svc.Get(ctx, f.apiKey.ID, task.ID, now.Add(time.Second)); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	// The observation landed (the completion is on the row); the
+	// settlement did not.
+	row := f.readRow(t, task.ID)
+	if row.Status != model.VideoTaskCompleted {
+		t.Fatalf("the completion must land even when the pricing read fails, got %s", row.Status)
+	}
+	if row.Billed || row.BilledMicros != 0 {
+		t.Fatalf("an aborted settlement must leave the row unbilled, got billed=%v micros=%d", row.Billed, row.BilledMicros)
+	}
+	log := f.readRequestLog(t, task.RequestID)
+	if log.CostMicros != 0 || log.CostKnown {
+		t.Fatalf("the request row must stay unset, got cost=%d known=%v", log.CostMicros, log.CostKnown)
+	}
+
+	// The error was transient: the next read succeeds and the settlement
+	// lands the full repricing.
+	store.failNext.Store(false)
+	if _, err := svc.Get(ctx, f.apiKey.ID, task.ID, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("retried get: %v", err)
+	}
+	row = f.readRow(t, task.ID)
+	if !row.Billed || row.BilledMicros != 3_600_000 {
+		t.Fatalf("the retried settlement must re-price, got billed=%v micros=%d", row.Billed, row.BilledMicros)
+	}
+	if row.ServedModelPriceFallback {
+		t.Fatalf("the retried settlement is the served model's own price, not a fallback")
+	}
+	log = f.readRequestLog(t, task.RequestID)
+	if log.CostMicros != 3_600_000 {
+		t.Fatalf("the request row must carry the re-priced cost, got %d", log.CostMicros)
+	}
+}
+
+// flakyServedCandidateStore fails the served-candidate read on demand —
+// one toggle, so the retry half of the pin can watch it recover.
+type flakyServedCandidateStore struct {
+	*testStore
+	failNext atomic.Bool
+}
+
+func (s *flakyServedCandidateStore) FindModelCandidateByProviderAndModelName(ctx context.Context, providerID uint, providerModelName string) (*rows.ModelCandidate, error) {
+	if s.failNext.CompareAndSwap(true, false) {
+		return nil, errors.New("transient store outage")
+	}
+	return s.testStore.FindModelCandidateByProviderAndModelName(ctx, providerID, providerModelName)
 }
 
 // A probe row bills the gateway's own cost, so its downgrade re-prices on
@@ -224,8 +321,8 @@ func TestSettlementServedModelProbeRowPricesPurchaseSide(t *testing.T) {
 	if row.Status != model.VideoTaskCompleted || !row.Billed {
 		t.Fatalf("the probe downgrade must complete and settle, got %s billed=%v", row.Status, row.Billed)
 	}
-	if !row.ServedModelPriced {
-		t.Fatalf("the probe row must carry the served-model pricing annotation")
+	if row.ServedModelPriceFallback {
+		t.Fatalf("the probe row's downgrade re-priced on the purchase side — no fallback")
 	}
 	// 6000ms at the STANDARD purchase rung (0.3 yuan/s) — the cost the
 	// vendor actually charged, not the prime purchase price the submit
@@ -262,7 +359,7 @@ func TestSettlementServedModelFallback(t *testing.T) {
 		if row.ServedModel == nil || *row.ServedModel != "wan3.0-video-unheard-of" {
 			t.Fatalf("the downgrade itself is still recorded, got %v", row.ServedModel)
 		}
-		if row.ServedModelPriced {
+		if !row.ServedModelPriceFallback {
 			t.Fatalf("the fallback must record that the served model priced nothing")
 		}
 		// The snapshot price stands: 6000ms at the prime sell rung.
@@ -272,6 +369,12 @@ func TestSettlementServedModelFallback(t *testing.T) {
 		log := f.readRequestLog(t, task.RequestID)
 		if log.CostMicros != 5_400_000 {
 			t.Fatalf("the request row must carry the snapshot price, got %d", log.CostMicros)
+		}
+		// The projection names the pricing that decided it — the fallback
+		// settled by the submit-time snapshot, so that is what the request
+		// row carries.
+		if !strings.Contains(log.VideoPricingSnapshot, `"unit_price":0.9`) {
+			t.Fatalf("the request row must project the snapshot the fallback settled by, got %s", log.VideoPricingSnapshot)
 		}
 	})
 
@@ -315,7 +418,7 @@ func TestSettlementServedModelFallback(t *testing.T) {
 			t.Fatalf("the fallback must still settle, got %s billed=%v", got.Status, got.Billed)
 		}
 		row := f.readRow(t, task.ID)
-		if row.ServedModelPriced {
+		if !row.ServedModelPriceFallback {
 			t.Fatalf("a tier the served model does not price must fall back")
 		}
 		if row.BilledMicros != 5_400_000 {
@@ -363,7 +466,7 @@ func TestSettlementServedModelFallback(t *testing.T) {
 			t.Fatalf("the fallback must still settle, got %s billed=%v", got.Status, got.Billed)
 		}
 		row := f.readRow(t, task.ID)
-		if row.ServedModelPriced {
+		if !row.ServedModelPriceFallback {
 			t.Fatalf("a served model that bills a different quantity must fall back")
 		}
 		if row.BilledMicros != 5_400_000 {
@@ -397,7 +500,7 @@ func TestSettlementServedModelSameNameStands(t *testing.T) {
 	if row.ServedModel == nil || *row.ServedModel != "wan3.0-video-prime" {
 		t.Fatalf("the same-name served model is still recorded, got %v", row.ServedModel)
 	}
-	if row.ServedModelPriced {
+	if row.ServedModelPriceFallback {
 		t.Fatalf("the same-name answer is not a downgrade and prices nothing anew")
 	}
 	// The snapshot price stands: 6000ms at the prime sell rung.
@@ -417,8 +520,8 @@ func TestSettlementServedModelSameNameStands(t *testing.T) {
 	if row.ServedModel != nil {
 		t.Fatalf("an answer that names no model must leave the column NULL, got %v", row.ServedModel)
 	}
-	if row.BilledMicros != 5_400_000 || row.ServedModelPriced {
-		t.Fatalf("the unnamed answer settles on the snapshot, got micros=%d priced=%v", row.BilledMicros, row.ServedModelPriced)
+	if row.BilledMicros != 5_400_000 || row.ServedModelPriceFallback {
+		t.Fatalf("the unnamed answer settles on the snapshot, got micros=%d fallback=%v", row.BilledMicros, row.ServedModelPriceFallback)
 	}
 }
 

@@ -344,3 +344,118 @@ func TestMiniMaxObservedSecondsReachTheTaskRow(t *testing.T) {
 		t.Fatalf("the observation must survive the read back, got %v", observed.UsageMs)
 	}
 }
+
+// The served model the usage block names reaches the task row through the
+// same poll the usage rides in on — the settlement's served-model
+// repricing reads exactly that column. Only the DashScope documents
+// define the field, so the other dialects' same-shaped usage blocks leave
+// the column exactly as they found it: named by the vendor or not, a
+// poll never invents the account.
+func TestVideoServedModelReachesTaskRow(t *testing.T) {
+	t.Run("dashscope names the served model", func(t *testing.T) {
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.upstream.tasks["up-task-1"] = []string{
+			`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+			// The vendor's documented success answer verbatim: the usage
+			// block carries served_model beside the duration.
+			wanTaskSuccessBody,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"a golden retriever on a beach","seconds":5,"size":"1280x720"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		jobID := jobIDOf(t, w)
+		rig.poll(t, rig.key, jobID)
+		rig.agePoll(t, jobID)
+		rig.poll(t, rig.key, jobID)
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobID).First(&task).Error; err != nil {
+			t.Fatalf("task row missing: %v", err)
+		}
+		if task.Status != VideoTaskCompleted {
+			t.Fatalf("the poll must complete the task, got %s", task.Status)
+		}
+		if task.ServedModel == nil || *task.ServedModel != "wan3.0-video" {
+			t.Fatalf("the served model must reach the task row, got %v", task.ServedModel)
+		}
+	})
+
+	t.Run("dashscope without the field leaves the row untouched", func(t *testing.T) {
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.upstream.tasks["up-task-1"] = []string{
+			`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+			`{"output":{"task_status":"SUCCEEDED","video_url":"https://v.mp4"},"usage":{"duration":5.0}}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"a golden retriever on a beach","seconds":5,"size":"1280x720"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		jobID := jobIDOf(t, w)
+		rig.poll(t, rig.key, jobID)
+		rig.agePoll(t, jobID)
+		rig.poll(t, rig.key, jobID)
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobID).First(&task).Error; err != nil {
+			t.Fatalf("task row missing: %v", err)
+		}
+		if task.ServedModel != nil {
+			t.Fatalf("an answer that names no model must leave the column NULL, got %v", task.ServedModel)
+		}
+	})
+
+	for _, dialect := range []struct {
+		name string
+		rig  func(t *testing.T) *videoRig
+		body string
+	}{
+		{"ark", func(t *testing.T) *videoRig { return newVideoArkRig(t, "doubao-seedance-2-0-260128") },
+			`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"https://up.test/v.mp4"},` +
+				`"usage":{"completion_tokens":12902,"served_model":"wan3.0-video"}}`},
+		{"kling", func(t *testing.T) *videoRig { return newVideoKlingRig(t, "kling-3.0-turbo") },
+			`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded",` +
+				`"outputs":[{"type":"video","url":"https://up.test/v.mp4"}],` +
+				`"usage":{"input_duration":5,"output_duration":5,"served_model":"wan3.0-video"}}]}`},
+		{"minimax", func(t *testing.T) *videoRig { return newVideoMiniMaxRig(t, "MiniMax-H3") },
+			`{"task":{"id":"mm-task-1","status":"succeeded","content":{"url":"https://up.test/v.mp4"},` +
+				`"usage":{"served_model":"wan3.0-video"}}}`},
+	} {
+		t.Run(dialect.name+" ignores a same-shaped usage block", func(t *testing.T) {
+			rig := dialect.rig(t)
+			switch dialect.name {
+			case "ark":
+				rig.upstream.arkTasks["ark-task-1"] = []string{
+					`{"id":"ark-task-1","status":"running"}`,
+					dialect.body,
+				}
+			case "kling":
+				rig.upstream.klingTasks["kling-task-1"] = []string{
+					`{"code":0,"data":[{"id":"kling-task-1","status":"processing"}]}`,
+					dialect.body,
+				}
+			case "minimax":
+				rig.upstream.minimaxTasks["mm-task-1"] = []string{
+					`{"task":{"id":"mm-task-1","status":"running"}}`,
+					dialect.body,
+				}
+			}
+			_, w := rig.submit(t, `{"model":"video-model","prompt":"a golden retriever on a beach","seconds":5,"size":"1280x720"}`)
+			if w.Code != http.StatusOK {
+				t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+			}
+			jobID := jobIDOf(t, w)
+			rig.poll(t, rig.key, jobID)
+			rig.agePoll(t, jobID)
+			rig.poll(t, rig.key, jobID)
+			var task VideoTask
+			if err := rig.db.Where("id = ?", jobID).First(&task).Error; err != nil {
+				t.Fatalf("task row missing: %v", err)
+			}
+			if task.Status != VideoTaskCompleted {
+				t.Fatalf("the poll must complete the task, got %s", task.Status)
+			}
+			if task.ServedModel != nil {
+				t.Fatalf("the %s dialect does not define served_model and must leave the column NULL, got %v", dialect.name, task.ServedModel)
+			}
+		})
+	}
+}

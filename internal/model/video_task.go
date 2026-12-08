@@ -97,17 +97,20 @@ type VideoTask struct {
 	PricingSnapshot string `gorm:"column:pricing_snapshot;type:text;not null;default:''" json:"pricing_snapshot"`
 	// ServedModel is the upstream's own account of the model that actually
 	// rendered the task, when its answer names one. NULL means never
-	// stated. No writer or reader yet — the column lands with the row's
-	// shape so the pricing change that parses the wire field and settles
-	// by it starts from a stable row, exactly as the money columns did.
+	// stated. The poll's answer writes it, and the settlement reads it to
+	// re-price a downgrade by the served model's own price table.
 	ServedModel *string `gorm:"column:served_model" json:"served_model"`
-	// ServedModelPriced is the served-model pricing annotation: true only
-	// when the settlement re-priced the row from the served model's own
-	// price table. False beside a non-NULL served_model records the
-	// downgrade whose model priced nothing usable — the submit-time
-	// snapshot stood in, the settlement never stopping for it. False
-	// beside a NULL served_model is the every-row default.
-	ServedModelPriced bool `gorm:"column:served_model_priced;not null;default:false" json:"served_model_priced"`
+	// ServedModelPriceFallback is the served-model pricing annotation:
+	// true means the answer named a served model, but that model priced
+	// nothing this row could use and the submit-time snapshot price stood
+	// in — the settlement never stopping for the missing price. False
+	// covers everything else: the served model's own price decided the
+	// settlement, the answer named the model the submit already used, or
+	// the answer named no model at all. A reconciliation query that wants
+	// the fallback rows reads served_model IS NOT NULL AND
+	// served_model_price_fallback — a normal same-name answer is FALSE
+	// exactly like a no-downgrade row.
+	ServedModelPriceFallback bool `gorm:"column:served_model_price_fallback;not null;default:false" json:"served_model_price_fallback"`
 	// ProviderKeyID identifies the provider credential a probe submitted
 	// with, as its display suffix — the same last-four derivation
 	// provider_keys.key_suffix carries, because a probe may run before the
