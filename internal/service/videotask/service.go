@@ -19,6 +19,9 @@ import (
 
 	"github.com/yolorouter/yolorouter/internal/gateway/rows"
 	"github.com/yolorouter/yolorouter/internal/protocols/videos"
+	"github.com/yolorouter/yolorouter/pkg/logger"
+
+	"go.uber.org/zap"
 )
 
 // Querier is how the service asks an upstream about one task. The real
@@ -71,7 +74,13 @@ type Store interface {
 	// milliseconds for a per-second bill, the output token count for a
 	// per-million-tokens one), and the pricing snapshot that decided it.
 	UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error
-	ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error)
+	// The active sweep's port: the due-task read proposes, the key-less
+	// claim decides, the query-confirmed expiry buries, and the provider
+	// scoped read serves the change/delete paths' query round.
+	ListVideoTasksDueForPoll(ctx context.Context, olderThan time.Time, limit int) ([]rows.VideoTask, error)
+	ClaimVideoTaskPollForSweep(ctx context.Context, id string, prev, next time.Time) (bool, error)
+	ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error)
+	ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error)
 	ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error)
 	SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error)
 	ListUnbilledCompletedVideoTasks(ctx context.Context) ([]rows.VideoTask, error)
@@ -952,15 +961,37 @@ func terminalUpdate(status, code string, now time.Time) map[string]any {
 		"error_message": "the upstream task window closed before completion", "updated_at": now}
 }
 
-// SweepExpired is the reaper's tick: every non-terminal task past its
-// horizon moves to expired, and every completed-but-unsettled row gets
-// its charge — the reconciliation half of the once-only settle, so a
-// task nobody polls again still bills. Rows are never deleted here or
-// anywhere — the row is the billing evidence.
+// activeSweepCap bounds one sweep round's upstream queries: a backlog of
+// due tasks that outgrows the cap rotates across rounds — the oldest rows
+// go first, so nothing starves and no single round hammers the upstreams
+// with every row at once.
+const activeSweepCap = 50
+
+// SweepExpired is the reaper's tick. Three passes in one round:
+//
+//  1. the active sweep: non-terminal tasks whose poll stamp is due —
+//     nobody asked the upstream within the poll interval, however they
+//     came to be unpolled — are claimed and queried, capped per round.
+//     Completions settle through the same settle the request path uses;
+//     terminal answers land through the same one-way write; a query that
+//     fails changes nothing and the row retries next round;
+//  2. the expiry: a row past its zombie horizon whose OWN query this
+//     round answered still non-terminal moves to expired — the
+//     query-confirmed conclusion, no longer the nobody-looked default.
+//     A soft-failed query confirms nothing, accelerates nothing, and the
+//     row waits for the next round;
+//  3. the reconciliation: every completed-but-unsettled row gets its
+//     charge — the settlement backstop the once-only settle leans on, so
+//     a task nobody polls again still bills.
+//
+// Without a wired querier the first two passes have no upstream to ask:
+// nothing can be confirmed, so nothing expires, and the round is the
+// reconciliation alone. Rows are never deleted here or anywhere — the row
+// is the billing evidence.
 func (s *Service) SweepExpired(ctx context.Context, now time.Time) (int64, error) {
-	moved, err := s.store.ExpireStaleVideoTasks(ctx, now)
+	moved, err := s.sweepDueTasks(ctx, now)
 	if err != nil {
-		return moved, err
+		return 0, err
 	}
 	unbilled, err := s.store.ListUnbilledCompletedVideoTasks(ctx)
 	if err != nil {
@@ -970,6 +1001,114 @@ func (s *Service) SweepExpired(ctx context.Context, now time.Time) (int64, error
 		s.settle(ctx, &unbilled[i], now)
 	}
 	return moved, nil
+}
+
+// sweepDueTasks runs the active sweep and the query-confirmed expiry, and
+// answers with the rows it expired. The claim is the throttle and the
+// mutual exclusion at once: the key-less claim variant interlocks with
+// the client path's through the same last_polled_at CAS, so a task a
+// client polled this instant is not queried again here, and a task this
+// round claimed is not re-polled by a client for the interval.
+func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, error) {
+	if s.querier == nil {
+		return 0, nil
+	}
+	due, err := s.store.ListVideoTasksDueForPoll(ctx, now.Add(-s.interval), activeSweepCap)
+	if err != nil {
+		return 0, err
+	}
+	// A row this round's own query confirmed still non-terminal past its
+	// horizon: the only rows the expiry pass may bury.
+	confirmed := make([]string, 0)
+	unconfirmed := 0
+	for i := range due {
+		status, ok := s.sweepOneTask(ctx, &due[i], now)
+		if !ok {
+			unconfirmed++
+			continue
+		}
+		if !rows.VideoTaskTerminal(status) && due[i].ExpiresAt != nil && due[i].ExpiresAt.Before(now) {
+			confirmed = append(confirmed, due[i].ID)
+		}
+	}
+	if unconfirmed > 0 {
+		// One line per round, only when it happened: the failed queries
+		// are the round's operational fact — the rows involved stay
+		// non-terminal and retry — not an incident worth a line each.
+		logger.Warn("video sweep: upstream queries left rows unconfirmed; they stay non-terminal and retry next round",
+			zap.Int("queried", len(due)), zap.Int("unconfirmed", unconfirmed))
+	}
+	if len(confirmed) == 0 {
+		return 0, nil
+	}
+	return s.store.ExpireConfirmedVideoTasks(ctx, confirmed, now)
+}
+
+// sweepOneTask claims one task for the sweep and asks the upstream about
+// it — the same query the routed poll runs, over the task's own
+// snapshots. The claim comes first (the stamp is the throttle, and a lost
+// claim means a client won the race), the query second, and the answer
+// lands through the same field set and the same one-way guard a poll
+// writes; a completion settles exactly once from the row's own snapshot
+// with the observed usage merged in. ok=false covers the whole
+// unconfirmed span — lost claim, query error, a querier answering outside
+// the vocabulary — and the caller reads it as "this row learned nothing
+// this round".
+func (s *Service) sweepOneTask(ctx context.Context, task *rows.VideoTask, now time.Time) (string, bool) {
+	var prev time.Time
+	if task.LastPolledAt != nil {
+		prev = *task.LastPolledAt
+	}
+	claimed, err := s.store.ClaimVideoTaskPollForSweep(ctx, task.ID, prev, now)
+	if err != nil || !claimed {
+		return "", false
+	}
+	result, err := s.querier.QueryTask(ctx, *task)
+	if err != nil {
+		return "", false
+	}
+	updates, ok := queryUpdates(result, now)
+	if !ok {
+		return "", false
+	}
+	applied, err := s.store.SaveVideoTaskPollResult(ctx, task.ID, updates, now)
+	if err != nil || !applied {
+		return "", false
+	}
+	if result.Status == rows.VideoTaskCompleted {
+		task.Status = result.Status
+		task.ResultURL = result.ResultURL
+		task.CoverURL = result.CoverURL
+		task.UsageSeconds = result.UsageSeconds
+		task.UsageMs = result.UsageMs
+		task.UsageTokens = result.UsageTokens
+		task.UpstreamCompletedAt = &now
+		s.settle(ctx, task, now)
+	}
+	return result.Status, true
+}
+
+// SweepProviderTasks runs the active sweep's query over every in-flight
+// task one provider owns — the best-effort round the provider-change and
+// last-key-deleted paths run BEFORE their expiry, so a completion the
+// vendor already finished settles instead of being buried unbilled, a
+// terminal answer lands on the row, and the expiry that follows buries
+// only what the answers left non-terminal. Best effort by design: the
+// caller decides what a failure here means (it should not block the
+// change — the expiry still runs, and the next sweep retries), and each
+// task's own soft failures are the sweep's to swallow.
+func (s *Service) SweepProviderTasks(ctx context.Context, providerID uint, now time.Time) error {
+	if s.querier == nil {
+		return nil
+	}
+	tasks, err := s.store.ListProviderInFlightVideoTasks(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	for i := range tasks {
+		s.sweepOneTask(ctx, &tasks[i], now)
+	}
+	return nil
 }
 
 // ExpireProviderTasks is the provider-change hook: after a provider's

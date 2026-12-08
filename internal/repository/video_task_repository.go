@@ -69,8 +69,28 @@ func FindVideoTaskByRequestID(db *gorm.DB, requestID string) (*model.VideoTask, 
 // the throttle working, and a lost claim leaves the winner's stamp in
 // place rather than doubling the upstream traffic.
 func ClaimVideoTaskPoll(db *gorm.DB, apiKeyID uint, id string, prev, next time.Time) (bool, error) {
-	q := db.Model(&model.VideoTask{}).
-		Where("api_key_id = ? AND id = ? AND status IN ?", apiKeyID, id, videoTaskNonTerminal)
+	return claimVideoTaskPoll(db.Model(&model.VideoTask{}).
+		Where("api_key_id = ? AND id = ?", apiKeyID, id), prev, next)
+}
+
+// ClaimVideoTaskPollForSweep is the claim the background sweep uses: the
+// same compare-and-set with the same stamp semantics, minus the owning
+// key's filter — the sweep sweeps tasks from every owner, and the probe
+// rows (whose api_key_id is NULL by design and can never match a key's
+// claim) are exactly the rows it exists to retire. One stamp, two
+// claimants: the client path's claim and this one interlock through the
+// same CAS, so a task a client polled this instant is not queried again
+// by the sweep in the same breath.
+func ClaimVideoTaskPollForSweep(db *gorm.DB, id string, prev, next time.Time) (bool, error) {
+	return claimVideoTaskPoll(db.Model(&model.VideoTask{}).
+		Where("id = ?", id), prev, next)
+}
+
+// claimVideoTaskPoll is the compare-and-set both claim variants share —
+// one spelling of the stamp rule, so the throttle can never mean two
+// things on the two paths that lean on it.
+func claimVideoTaskPoll(scope *gorm.DB, prev, next time.Time) (bool, error) {
+	q := scope.Where("status IN ?", videoTaskNonTerminal)
 	if prev.IsZero() {
 		q = q.Where("last_polled_at IS NULL")
 	} else {
@@ -81,6 +101,33 @@ func ClaimVideoTaskPoll(db *gorm.DB, apiKeyID uint, id string, prev, next time.T
 		return false, tx.Error
 	}
 	return tx.RowsAffected > 0, nil
+}
+
+// ListVideoTasksDueForPoll reads the non-terminal tasks whose poll stamp
+// is due — never polled, or last polled before the given floor — oldest
+// first, so a backlog that outgrows one sweep's cap rotates across rounds
+// instead of starving its head. The read proposes; the claim decides.
+func ListVideoTasksDueForPoll(db *gorm.DB, olderThan time.Time, limit int) ([]model.VideoTask, error) {
+	var tasks []model.VideoTask
+	err := db.
+		Where("status IN ? AND (last_polled_at IS NULL OR last_polled_at < ?)", videoTaskNonTerminal, olderThan).
+		Order("created_at ASC").
+		Limit(limit).
+		Find(&tasks).Error
+	return tasks, err
+}
+
+// ListProviderInFlightVideoTasks reads every non-terminal task one
+// provider owns, whatever destination issued it — the set the
+// provider-change and last-key-deleted paths query best-effort before
+// their expiry, and the set whose already-stranded rows the querier
+// answers for in band.
+func ListProviderInFlightVideoTasks(db *gorm.DB, providerID uint) ([]model.VideoTask, error) {
+	var tasks []model.VideoTask
+	err := db.Where("provider_id = ? AND status IN ?", providerID, videoTaskNonTerminal).
+		Order("created_at ASC").
+		Find(&tasks).Error
+	return tasks, err
 }
 
 // SaveVideoTaskPollResult writes a poll's outcome under the state
@@ -104,12 +151,20 @@ func terminalVideoTaskUpdate(status, code, message string, now time.Time) map[st
 	return map[string]any{"status": status, "error_code": code, "error_message": message, "updated_at": now}
 }
 
-// ExpireStaleVideoTasks moves every non-terminal task past its zombie
-// horizon to expired, and reports how many moved. Terminal rows are never
-// touched and never deleted — expiry is a state transition, not cleanup.
-func ExpireStaleVideoTasks(db *gorm.DB, now time.Time) (int64, error) {
+// ExpireConfirmedVideoTasks expires exactly the rows the caller's own
+// queries confirmed still non-terminal past their horizon: the sweep
+// names the ids its queries answered this round, and the WHERE re-asserts
+// both facts — non-terminal, past the horizon — so a row that turned
+// terminal between the query and this write is left standing, and a
+// row whose completion settled is never buried unbilled. Terminal rows
+// are never touched and never deleted — expiry is a state transition,
+// not cleanup, and "expired" reads as a query-confirmed conclusion.
+func ExpireConfirmedVideoTasks(db *gorm.DB, ids []string, now time.Time) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
 	tx := db.Model(&model.VideoTask{}).
-		Where("status IN ? AND expires_at IS NOT NULL AND expires_at < ?", videoTaskNonTerminal, now).
+		Where("id IN ? AND status IN ? AND expires_at IS NOT NULL AND expires_at < ?", ids, videoTaskNonTerminal, now).
 		Updates(terminalVideoTaskUpdate(model.VideoTaskExpired, "task_expired",
 			"the upstream task window closed before completion", now))
 	return tx.RowsAffected, tx.Error

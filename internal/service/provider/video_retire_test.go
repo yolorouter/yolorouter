@@ -1,0 +1,220 @@
+package provider
+
+// The provider change/delete paths' query round: before an expiry that
+// retires rows no client will ever poll again, the provider's in-flight
+// tasks are asked upstream once — a completion the vendor already
+// finished settles instead of being buried unbilled, and the expiry
+// buries only what the answers left non-terminal. The retirer here is
+// the real video task domain over the stub querier, so the tests pin the
+// whole wiring, not just the call.
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yolorouter/yolorouter/internal/gateway/osswire"
+	"github.com/yolorouter/yolorouter/internal/gateway/rows"
+	"github.com/yolorouter/yolorouter/internal/model"
+	"github.com/yolorouter/yolorouter/internal/service/videotask"
+	"github.com/yolorouter/yolorouter/internal/testutil"
+
+	"gorm.io/gorm"
+)
+
+// retireQuerier answers by the task's own upstream id: the query round
+// runs over the provider's in-flight set oldest first, so per-id scripts
+// are the deterministic way to hand each row its verdict.
+type retireQuerier struct {
+	calls  atomic.Int64
+	byTask map[string]videotask.QueryResult
+}
+
+func (q *retireQuerier) QueryTask(_ context.Context, task rows.VideoTask) (videotask.QueryResult, error) {
+	q.calls.Add(1)
+	res, ok := q.byTask[task.ProviderTaskID]
+	if !ok {
+		return videotask.QueryResult{Status: rows.VideoTaskProcessing}, nil
+	}
+	return res, nil
+}
+
+func msPtrRetire(v int64) *int64 { return &v }
+
+// seedRetireTask plants one pending relay-shaped task row with a priced
+// snapshot (the settle-side reading the tests assert on) and answers with
+// the provider's key rows, whose ids the delete path drives.
+func seedRetireTask(t *testing.T, db *gorm.DB, providerID uint, now time.Time, id, providerTaskID string) []model.ProviderKey {
+	t.Helper()
+	task := &model.VideoTask{
+		ID: id, ModelID: 1, ModelName: "m",
+		CandidateID: 1, ProviderID: providerID, ProviderModelName: "wan2.7-t2v",
+		ProviderTaskID: providerTaskID, DestinationVersion: 1,
+		Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+		PricingSnapshot:     `{"billing_mode":"video","resolution":"720P","unit_price":1.5}`,
+		UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("seed %s: %v", id, err)
+	}
+	var keys []model.ProviderKey
+	if err := db.Where("provider_id = ?", providerID).Order("sort_order").Find(&keys).Error; err != nil {
+		t.Fatalf("list provider keys: %v", err)
+	}
+	return keys
+}
+
+// The destination-change path: the pre-expiry query round settles the
+// completion the vendor already finished and the expiry buries only the
+// row the answers left non-terminal.
+func TestExpireInFlightQueriesBeforeDestinationChange(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	provider := &model.Provider{Name: "retire-provider", ProviderType: "openai", BaseURL: "https://old.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	owner := &model.APIKey{KeyHash: "hash-retire", KeyPrefix: "sk-yr-retire", Status: model.APIKeyStatusActive, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(owner).Error; err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+
+	seed := func(id, providerTaskID string, snapshot string) {
+		task := &model.VideoTask{
+			ID: id, APIKeyID: &owner.ID, ModelID: 1, ModelName: "m",
+			CandidateID: 1, ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+			ProviderTaskID: providerTaskID, DestinationVersion: 1,
+			Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+			PricingSnapshot:     snapshot,
+			ExpiresAt:           &now,
+			UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := db.Create(task).Error; err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+	// Both rows sit PAST their horizon: under a blind expiry both would be
+	// expired and unbilled. The query round decides their fates apart.
+	seed("vid_retire_finished", "up-finished", `{"billing_mode":"video","resolution":"720P","unit_price":1.5}`)
+	seed("vid_retire_running", "up-running", `{"billing_mode":"video","resolution":"720P","unit_price":1.5}`)
+
+	providerSvc := NewProviderService(db, testutil.ProviderSecrets(), nil)
+	q := &retireQuerier{byTask: map[string]videotask.QueryResult{
+		"up-finished": {Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtrRetire(6000)},
+	}}
+	providerSvc.SetVideoTaskRetirer(videotask.NewService(osswire.NewVideoStore(db), q))
+
+	if _, err := providerSvc.UpdateProvider(context.Background(), provider.ID, UpdateProviderInput{
+		Name: provider.Name, BaseURL: "https://new.test",
+	}, now); err != nil {
+		t.Fatalf("UpdateProvider: %v", err)
+	}
+	if got := q.calls.Load(); got != 2 {
+		t.Fatalf("the query round must ask both in-flight rows, got %d", got)
+	}
+
+	var finished model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_finished").First(&finished).Error; err != nil {
+		t.Fatalf("reload finished: %v", err)
+	}
+	if finished.Status != model.VideoTaskCompleted || !finished.Billed || finished.BilledMicros != 9_000_000 {
+		t.Fatalf("the vendor's finished task must settle instead of expiring, got %s billed=%v micros=%d", finished.Status, finished.Billed, finished.BilledMicros)
+	}
+	var running model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_running").First(&running).Error; err != nil {
+		t.Fatalf("reload running: %v", err)
+	}
+	if running.Status != model.VideoTaskExpired || running.ErrorCode != "provider_destination_changed" {
+		t.Fatalf("the row the answers left non-terminal must expire with the hook's code, got %s / %s", running.Status, running.ErrorCode)
+	}
+	var key model.APIKey
+	if err := db.First(&key, owner.ID).Error; err != nil {
+		t.Fatalf("reload api key: %v", err)
+	}
+	if key.BudgetSpentMicros != 9_000_000 {
+		t.Fatalf("the settled row's charge must book on its key, got %d", key.BudgetSpentMicros)
+	}
+}
+
+// The last-key-deleted path: the query round runs before the expiry, and
+// a vendor that already finished the task gets its row settled and kept.
+// Unwired, the expiry runs blind — the shape it had before this wiring.
+func TestExpireInFlightLastKeyDeletedQueriesFirst(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	providerSvc := NewProviderService(db, testutil.ProviderSecrets(), nil)
+	// The provider and its one key are seeded straight into the database:
+	// the delete path only needs the rows, and standing the provider up
+	// through CreateProvider would run a real credential probe against
+	// its base URL — upstream traffic no test here may spend.
+	provider := &model.Provider{Name: "last-key-provider", ProviderType: "openai", BaseURL: "https://up.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	key := &model.ProviderKey{
+		ProviderID: provider.ID, Label: "k1", EncryptedKey: "sealed-not-read-here",
+		KeyPrefix: "sk-yr", KeySuffix: "1234", TestModel: "gpt-4o-mini",
+		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusEnabled,
+		VerificationStatus: model.VerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(key).Error; err != nil {
+		t.Fatalf("seed provider key: %v", err)
+	}
+	seedRetireTask(t, db, provider.ID, now, "vid_retire_lastkey", "up-lastkey")
+
+	q := &retireQuerier{byTask: map[string]videotask.QueryResult{
+		"up-lastkey": {Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtrRetire(6000)},
+	}}
+	providerSvc.SetVideoTaskRetirer(videotask.NewService(osswire.NewVideoStore(db), q))
+
+	// Delete the provider's only key: the tasks it could poll are up for
+	// expiry, and the query round runs first.
+	if err := providerSvc.DeleteProviderKey(provider.ID, key.ID); err != nil {
+		t.Fatalf("DeleteProviderKey: %v", err)
+	}
+	if got := q.calls.Load(); got != 1 {
+		t.Fatalf("the delete path must run its query round, got %d", got)
+	}
+
+	var task model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_lastkey").First(&task).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if task.Status != model.VideoTaskCompleted || !task.Billed {
+		t.Fatalf("the finished task must be settled and kept, got %s billed=%v", task.Status, task.Billed)
+	}
+}
+
+// Unwired, nothing can be queried and the expiry runs blind — the
+// pre-existing behavior the wiring must not change for embedders.
+func TestExpireInFlightBlindWithoutRetirer(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	providerSvc := NewProviderService(db, testutil.ProviderSecrets(), nil)
+	provider := &model.Provider{Name: "blind-provider", ProviderType: "openai", BaseURL: "https://up.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	key := &model.ProviderKey{
+		ProviderID: provider.ID, Label: "k1", EncryptedKey: "sealed-not-read-here",
+		KeyPrefix: "sk-yr", KeySuffix: "1234", TestModel: "gpt-4o-mini",
+		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusEnabled,
+		VerificationStatus: model.VerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(key).Error; err != nil {
+		t.Fatalf("seed provider key: %v", err)
+	}
+	seedRetireTask(t, db, provider.ID, now, "vid_retire_blind", "up-blind")
+
+	if err := providerSvc.DeleteProviderKey(provider.ID, key.ID); err != nil {
+		t.Fatalf("DeleteProviderKey: %v", err)
+	}
+	var task model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_blind").First(&task).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if task.Status != model.VideoTaskExpired {
+		t.Fatalf("an unwired expiry must expire blind as before, got %s", task.Status)
+	}
+}

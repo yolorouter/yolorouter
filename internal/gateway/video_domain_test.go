@@ -122,8 +122,20 @@ func (s *testVideoStore) ChargeVideoTask(ctx context.Context, id string, micros 
 func (s *testVideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error {
 	return s.inner.UpdateRequestLogVideoSettlement(ctx, requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
-func (s *testVideoStore) ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error) {
-	return s.inner.ExpireStaleVideoTasks(ctx, now)
+func (s *testVideoStore) ListVideoTasksDueForPoll(ctx context.Context, olderThan time.Time, limit int) ([]rows.VideoTask, error) {
+	return s.inner.ListVideoTasksDueForPoll(ctx, olderThan, limit)
+}
+
+func (s *testVideoStore) ClaimVideoTaskPollForSweep(ctx context.Context, id string, prev, next time.Time) (bool, error) {
+	return s.inner.ClaimVideoTaskPollForSweep(ctx, id, prev, next)
+}
+
+func (s *testVideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error) {
+	return s.inner.ExpireConfirmedVideoTasks(ctx, ids, now)
+}
+
+func (s *testVideoStore) ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error) {
+	return s.inner.ListProviderInFlightVideoTasks(ctx, providerID)
 }
 func (s *testVideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
 	return s.inner.ExpireProviderInFlightVideoTasks(ctx, providerID, newDestinationVersion, now)

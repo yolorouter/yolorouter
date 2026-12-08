@@ -13,11 +13,14 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"github.com/yolorouter/yolorouter/internal/agentbackfill"
 	"github.com/yolorouter/yolorouter/internal/agentturns"
 	"github.com/yolorouter/yolorouter/internal/audit"
 	"github.com/yolorouter/yolorouter/internal/auditretention"
+	"github.com/yolorouter/yolorouter/internal/config"
+	"github.com/yolorouter/yolorouter/internal/gateway"
 	"github.com/yolorouter/yolorouter/internal/gateway/osswire"
 	"github.com/yolorouter/yolorouter/internal/keyrecovery"
 	"github.com/yolorouter/yolorouter/internal/keysuffixbackfill"
@@ -28,6 +31,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/service/modeladmin"
 	"github.com/yolorouter/yolorouter/internal/service/provider"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient"
+	"github.com/yolorouter/yolorouter/internal/service/safehttp"
 	"github.com/yolorouter/yolorouter/internal/service/systemsettings"
 	"github.com/yolorouter/yolorouter/internal/service/videotask"
 	"github.com/yolorouter/yolorouter/pkg/crypto"
@@ -372,13 +376,21 @@ func runServe(ctx context.Context, args []string) error {
 	probeQueue.Start(ctx)
 	probeQueue.RecoverPendingInBackground()
 
-	// The video task reaper: a minute-tick sweep that expires non-terminal
-	// tasks past their zombie horizon. It asks no upstream anything, so it
-	// is safe to run before any video dialect is wired (the nil-querier
-	// service answers every poll with "not wired" and the sweep still
-	// works); it dies with serve's ctx like the probe queue above.
-	videoTaskSvc := videotask.NewService(osswire.NewVideoStore(app.DB), nil)
+	// The video task reaper: a minute-tick sweep that asks the upstream
+	// about the tasks nobody polled — completions settle, terminal answers
+	// land — then expires the past-horizon rows whose own query confirmed
+	// them still unfinished, then charges every completed-but-unsettled
+	// row. The querier rides the same poller pieces and transport rules
+	// the router's video domain uses, so the sweep's queries travel the
+	// channel a routed poll travels; without it the sweep could query
+	// nothing, nothing would be confirmable, and no row would ever be
+	// expired. It dies with serve's ctx like the probe queue above. The
+	// same instance runs the provider change/delete paths' query round,
+	// so those expiries bury query-confirmed rows too.
+	videoTaskSvc, videoQuerier := assembleVideoTasks(app.DB, masterKey, app.Config.Security.AllowPrivateUpstreams, app.Config.Gateway, proxyResolvers.Upstream)
+	providerSvc.SetVideoTaskRetirer(videoTaskSvc)
 	videoTaskSvc.StartReaper(ctx, time.Minute)
+	_ = videoQuerier
 
 	// The key auto-recovery loop: periodically retests provider keys the
 	// system itself kicked out of rotation (management on, verification
@@ -709,4 +721,22 @@ func lanListenURL(port int) string {
 		return ""
 	}
 	return fmt.Sprintf("http://%s:%d", v4.String(), port)
+}
+
+// assembleVideoTasks builds the deployment's video task domain and the
+// upstream querier the sweep needs — the same poller pieces the router's
+// video domain uses (the kernel store over the repository, the shared
+// master-key box, the deployment's own upstream transport and proxy
+// stance), so the reaper's queries travel exactly the channel a routed
+// poll travels. The querier is returned beside the service so the
+// assembly test can pin that the wiring exists: a sweep without its
+// querier cannot query, nothing is confirmable, and every non-terminal
+// row would be stranded forever instead of being settled or retired.
+func assembleVideoTasks(db *gorm.DB, masterKey []byte, allowPrivateUpstreams bool, gatewayCfg config.GatewayConfig, upstreamProxy safehttp.ProxyResolver) (*videotask.Service, videotask.Querier) {
+	querier := osswire.QuerierAdapter{Poller: gateway.NewVideoTaskPoller(
+		osswire.NewStore(db),
+		crypto.NewSecretBox(masterKey),
+		gateway.NewUpstreamClient(allowPrivateUpstreams, gatewayCfg.HeaderTimeout, gatewayCfg.ConnectTimeout, gatewayCfg.TLSHandshakeTimeout, upstreamProxy),
+	)}
+	return videotask.NewService(osswire.NewVideoStore(db), querier), querier
 }

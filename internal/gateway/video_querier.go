@@ -50,6 +50,19 @@ var errNoUsableVideoKey = errors.New("no provider key authorized for this destin
 func (q *videoTaskQuerier) QueryTask(ctx context.Context, task VideoTask) (QueryResult, error) {
 	pprovider, err := q.store.FindProviderByID(ctx, task.ProviderID)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			// The provider row is gone: the destination that issued this
+			// task id does not exist anymore — deletion is the last
+			// destination change, and the answer is the same in-band
+			// expiry the version guard below gives a stranded task. The
+			// sweep reads this as a query-confirmed retirement; answering
+			// an error instead would soft-fail the row every round
+			// forever, since no round can ever ask its upstream.
+			return QueryResult{
+				Status: VideoTaskExpired, ErrorCode: "provider_destination_changed",
+				ErrorMessage: "the provider address changed after this task was submitted",
+			}, nil
+		}
 		return QueryResult{}, fmt.Errorf("load provider %d: %w", task.ProviderID, err)
 	}
 	// A task issued by an older destination cannot be known at the new

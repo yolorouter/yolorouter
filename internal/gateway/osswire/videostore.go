@@ -88,8 +88,36 @@ func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, reques
 	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
 
-func (s *VideoStore) ExpireStaleVideoTasks(ctx context.Context, now time.Time) (int64, error) {
-	return repository.ExpireStaleVideoTasks(s.db.WithContext(ctx), now)
+func (s *VideoStore) ListVideoTasksDueForPoll(ctx context.Context, olderThan time.Time, limit int) ([]rows.VideoTask, error) {
+	tasks, err := repository.ListVideoTasksDueForPoll(s.db.WithContext(ctx), olderThan, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(tasks))
+	for i := range tasks {
+		out = append(out, *rowsVideoFromModel(&tasks[i]))
+	}
+	return out, nil
+}
+
+func (s *VideoStore) ClaimVideoTaskPollForSweep(ctx context.Context, id string, prev, next time.Time) (bool, error) {
+	return repository.ClaimVideoTaskPollForSweep(s.db.WithContext(ctx), id, prev, next)
+}
+
+func (s *VideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error) {
+	return repository.ExpireConfirmedVideoTasks(s.db.WithContext(ctx), ids, now)
+}
+
+func (s *VideoStore) ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error) {
+	tasks, err := repository.ListProviderInFlightVideoTasks(s.db.WithContext(ctx), providerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(tasks))
+	for i := range tasks {
+		out = append(out, *rowsVideoFromModel(&tasks[i]))
+	}
+	return out, nil
 }
 
 func (s *VideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {

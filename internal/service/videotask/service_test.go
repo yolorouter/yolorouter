@@ -199,47 +199,6 @@ func TestConcurrentGetsSingleFlight(t *testing.T) {
 	}
 }
 
-func TestSweepExpiresOnlyStaleNonTerminal(t *testing.T) {
-	db := testutil.NewSQLiteDB(t)
-	svc := NewService(testStoreFrom(db), nil)
-	now := time.Now()
-
-	stale := newTask(t, 1, 1)
-	_ = svc.Create(context.Background(), stale, now)
-	// Age it past the horizon by rewriting expires_at directly: Create
-	// always sets a fresh horizon, and the reaper's input is the stored
-	// clock, not the service's memory of it.
-	past := now.Add(-time.Hour)
-	if err := db.Model(stale).Updates(map[string]any{"expires_at": past, "last_polled_at": nil}).Error; err != nil {
-		t.Fatalf("age task: %v", err)
-	}
-	fresh := newTask(t, 1, 1)
-	fresh.ProviderTaskID = "up-2"
-	_ = svc.Create(context.Background(), fresh, now)
-	terminal := newTask(t, 1, 1)
-	terminal.ProviderTaskID = "up-3"
-	terminal.Status = rows.VideoTaskFailed
-	_ = svc.Create(context.Background(), terminal, now)
-
-	moved, err := svc.SweepExpired(context.Background(), now)
-	if err != nil || moved != 1 {
-		t.Fatalf("sweep must expire exactly the stale task, got moved=%d err=%v", moved, err)
-	}
-	got, _ := svc.Get(context.Background(), 1, stale.ID, now)
-	if got.Status != rows.VideoTaskExpired {
-		t.Fatalf("stale task must be expired, got %q", got.Status)
-	}
-	got, _ = svc.Get(context.Background(), 1, fresh.ID, now)
-	if got.Status != rows.VideoTaskPending {
-		t.Fatalf("fresh task must be untouched, got %q", got.Status)
-	}
-	var terminalCount int64
-	db.Model(&rows.VideoTask{}).Where("id = ?", terminal.ID).Count(&terminalCount)
-	if terminalCount != 1 {
-		t.Fatalf("terminal rows must never be deleted, count=%d", terminalCount)
-	}
-}
-
 func TestProviderDestinationChangeExpiresOldTasks(t *testing.T) {
 	db := testutil.NewSQLiteDB(t)
 	svc := NewService(testStoreFrom(db), nil)

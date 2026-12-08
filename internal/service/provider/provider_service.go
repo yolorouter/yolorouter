@@ -96,6 +96,28 @@ type ProviderService struct {
 	// observedAt is stamped BEFORE the probe ran: state recorded between
 	// the probe and this callback is newer than the proof and must win.
 	onKeyRetestPassed func(keyID uint, configVersion int, observedAt time.Time)
+	// videoRetirer, when wired by the assembly, runs the query round the
+	// destination-change and last-key-deleted paths execute before their
+	// expiry: the provider's in-flight tasks get asked upstream once, so
+	// completions settle and terminal answers land before the rows are
+	// buried. Nil (tests, embedders) reads as "nothing to query" — the
+	// expiry then runs blind, the only option it has there.
+	videoRetirer VideoTaskRetirer
+}
+
+// VideoTaskRetirer is the best-effort query round over one provider's
+// in-flight video tasks — the active sweep scoped to a provider, run
+// before an expiry that is about to retire rows no client will ever poll
+// again. A nil-returning failure inside it is the caller's to judge;
+// the expiry must not depend on it.
+type VideoTaskRetirer interface {
+	SweepProviderTasks(ctx context.Context, providerID uint, now time.Time) error
+}
+
+// SetVideoTaskRetirer wires the query round; call once at assembly, before
+// serving traffic. A second call replaces the first, which only tests do.
+func (s *ProviderService) SetVideoTaskRetirer(r VideoTaskRetirer) {
+	s.videoRetirer = r
 }
 
 func NewProviderService(db *gorm.DB, secrets crypto.SecretBox, client providerclient.ProviderClient) *ProviderService {
@@ -531,6 +553,21 @@ func (s *ProviderService) UpdateProvider(ctx context.Context, id uint, input Upd
 		}
 	}
 	proxyChanged := proxyMode != provider.ProxyMode || proxyURL != provider.ProxyURL
+
+	// A destination change strands every task id the old destination
+	// issued. Before the bump, the provider's in-flight tasks are asked
+	// upstream once — completions settle, terminal answers land, and the
+	// rows the answers left non-terminal are the only ones the expiry
+	// inside the transaction buries. Best effort: the edit must not fail
+	// because a query round could not run, and the sweep retries on its
+	// own clock. Unwired (tests, embedders), this is a no-op and the
+	// expiry runs blind, the only option it has there.
+	destinationWillChange := input.BaseURL != provider.BaseURL ||
+		providerType != provider.ProviderType ||
+		protocolEndpoints != provider.ProtocolEndpoints
+	if destinationWillChange && s.videoRetirer != nil {
+		_ = s.videoRetirer.SweepProviderTasks(ctx, id, now)
+	}
 
 	// These writes previously ran
 	// as independent, non-transactional statements: if UpdateProviderBaseURL
@@ -1239,7 +1276,17 @@ func (s *ProviderService) DeleteProviderKey(providerID, keyID uint) error {
 	// sentinel exempts no destination version — there is no key for any of
 	// them.
 	if remaining, rerr := repository.CountProviderKeysByProvider(s.db, providerID); rerr == nil && remaining == 0 {
-		_, _ = repository.ExpireProviderInFlightVideoTasks(s.db, providerID, -1, time.Now())
+		// Nothing can poll this provider's tasks anymore. Before the
+		// expiry, the in-flight rows are asked upstream once, best effort:
+		// with the credentials gone the poll usually has no key to ask
+		// with (the query soft-fails and the row expires blind, the only
+		// option left), but a vendor that already finished a task may
+		// still answer one through whatever the querier can resolve —
+		// and that completion settles instead of expiring unbilled.
+		if s.videoRetirer != nil {
+			_ = s.videoRetirer.SweepProviderTasks(context.Background(), providerID, time.Now().UTC())
+		}
+		_, _ = repository.ExpireProviderInFlightVideoTasks(s.db, providerID, -1, time.Now().UTC())
 	}
 	return nil
 }
