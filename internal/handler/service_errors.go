@@ -94,6 +94,7 @@ var serviceErrorTable = []serviceErrorEntry{
 	// Without the verbatim flag the two-part message would collapse to the
 	// bare registered sentence.
 	{sentinel: errcode.ErrModelVideoBillingMismatch, code: errcode.ModelVideoBillingMismatch, verbatim: true},
+	{sentinel: errcode.ErrModelVideoBillingPriceTableMissing, code: errcode.ModelVideoBillingPriceTableMissing, verbatim: true},
 	{sentinel: errcode.ErrModelMaxOutputExceedsContext, code: errcode.ModelMaxOutputExceedsContext, verbatim: true},
 	{sentinel: errcode.ErrModelTemperatureInvalid, code: errcode.ModelTemperatureInvalid, verbatim: true},
 

@@ -17,6 +17,7 @@ import naive, { NConfigProvider, NDialogProvider, NMessageProvider } from 'naive
 import { defineComponent, h } from 'vue'
 
 import CandidateTable from './CandidateTable.vue'
+import ResponsiveDropdown from '../common/ResponsiveDropdown.vue'
 import zhCN from '../../locales/zh-CN'
 import en from '../../locales/en'
 import { useClientPagination, type ClientPagination } from '../../composables/useClientPagination'
@@ -114,6 +115,7 @@ interface TableConfig {
   searchPlaceholder: string
   emptyTitle: string
   priceColumn: { title: string; tip: string; showBillingModeTag?: boolean }
+  busyRowId?: number | null
 }
 
 function mountTable(locale: 'zh-CN' | 'en', config: TableConfig): ClientPagination {
@@ -126,7 +128,9 @@ function mountTable(locale: 'zh-CN' | 'en', config: TableConfig): ClientPaginati
       return () =>
         h(NConfigProvider, null, () =>
           h(NMessageProvider, null, () =>
-            h(NDialogProvider, null, () => h(CandidateTable, { ...config } as never)),
+            h(NDialogProvider, null, () =>
+              h(CandidateTable, { ...config, busyRowId: config.busyRowId ?? null, pagination } as never),
+            ),
           ),
         )
     },
@@ -138,7 +142,11 @@ function mountTable(locale: 'zh-CN' | 'en', config: TableConfig): ClientPaginati
 // The model page's injection shape: model-row identity adapter (row.id + the
 // page's one model id) and the capability tri-state columns on.
 const MODEL_ID = 7
-function mountModelTable(locale: 'zh-CN' | 'en', candidates: ModelCandidate[]): ClientPagination {
+function mountModelTable(
+  locale: 'zh-CN' | 'en',
+  candidates: ModelCandidate[],
+  busyRowId: number | null = null,
+): ClientPagination {
   const messages = locale === 'zh-CN' ? zhCN : en
   return mountTable(locale, {
     rows: candidates,
@@ -151,6 +159,7 @@ function mountModelTable(locale: 'zh-CN' | 'en', candidates: ModelCandidate[]): 
       tip: messages.models.billingPriceColumn_tip,
       showBillingModeTag: true,
     },
+    busyRowId,
   })
 }
 
@@ -176,6 +185,23 @@ function rowTr(providerModelName: string): HTMLTableRowElement {
   return tr!
 }
 
+// The blocked row's dim lives on the row's own CONTENT cells — the name
+// block (first column, with the inline copy) and the price cell (second
+// column) — not on the tr, and not on the operation cells, which render
+// full-strength. These helpers find them; each is asserted on its own so a
+// converter that drops one dim cannot hide behind the other.
+function nameCell(tr: HTMLTableRowElement): HTMLElement | null {
+  return tr.querySelector('td:first-child > div')
+}
+
+function priceCell(tr: HTMLTableRowElement): HTMLElement | null {
+  return tr.querySelector('td:nth-child(2) > div')
+}
+
+function actionsCell(tr: HTMLTableRowElement): HTMLElement | null {
+  return tr.querySelector('td:last-child > div')
+}
+
 beforeEach(() => {
   stubMatchMedia()
 })
@@ -199,19 +225,26 @@ describe('CandidateTable video billing mismatch row (blocked copy + dim)', () =>
     ])
 
     const mismatch = rowTr('mismatch-row')
-    expect(mismatch.getAttribute('style') ?? '', 'the mismatched row dims').toContain('opacity')
+    const mismatchName = nameCell(mismatch)
+    expect(mismatchName?.getAttribute('style') ?? '', 'the mismatched row\u2019s name block dims').toContain('opacity')
     expect(mismatch.textContent ?? '', 'the repair copy renders in the row').toContain(
       zhCN.models.blockedBy.video_billing_mismatch,
     )
+    // The operation cells stay full-strength: the actions cell renders
+    // without the dim, so the four operations read as clickable.
+    const mismatchActions = actionsCell(mismatch)
+    expect(mismatchActions?.getAttribute('style') ?? '', 'the actions cell renders undimmed').not.toContain('opacity: 0.55')
 
     const other = rowTr('other-reason-row')
-    expect(other.getAttribute('style') ?? '', 'another blocked reason does not dim').not.toContain('opacity')
+    expect(nameCell(other)?.getAttribute('style') ?? '', 'no name-cell dim on another reason').not.toContain('opacity')
+    expect(priceCell(other)?.getAttribute('style') ?? '', 'no price-cell dim on another reason').not.toContain('opacity')
     expect(other.textContent ?? '', 'no video billing copy on another reason').not.toContain(
       zhCN.models.blockedBy.video_billing_mismatch,
     )
 
     const routable = rowTr('routable-row')
-    expect(routable.getAttribute('style') ?? '', 'a routable row does not dim').not.toContain('opacity')
+    expect(nameCell(routable)?.getAttribute('style') ?? '', 'a routable row’s name block stays undimmed').not.toContain('opacity')
+    expect(priceCell(routable)?.getAttribute('style') ?? '', 'a routable row’s price cell stays undimmed').not.toContain('opacity')
   })
 
   it('renders the English copy for the mismatched row (en)', () => {
@@ -223,7 +256,8 @@ describe('CandidateTable video billing mismatch row (blocked copy + dim)', () =>
     expect(tr.textContent ?? '', 'the repair copy renders in English').toContain(
       en.models.blockedBy.video_billing_mismatch,
     )
-    expect(tr.getAttribute('style') ?? '', 'the row dims under the en locale too').toContain('opacity')
+    expect(nameCell(tr)?.getAttribute('style') ?? '', 'the name block dims under the en locale too').toContain('opacity')
+    expect(priceCell(tr)?.getAttribute('style') ?? '', 'the price cell dims under the en locale too').toContain('opacity')
   })
 
   it('pins the blockedBy copy in both locales verbatim', () => {
@@ -241,9 +275,56 @@ describe('CandidateTable video billing mismatch row (blocked copy + dim)', () =>
     ])
 
     const tr = rowTr('up-provider-row')
-    expect(tr.getAttribute('style') ?? '', 'a provider-page row does not dim').not.toContain('opacity')
+    expect(nameCell(tr)?.getAttribute('style') ?? '', 'a provider-page row’s name block does not dim').not.toContain('opacity')
+    expect(priceCell(tr)?.getAttribute('style') ?? '', 'its price cell does not dim either').not.toContain('opacity')
     expect(tr.textContent ?? '', 'no repair copy on the provider page').not.toContain(
       zhCN.models.blockedBy.video_billing_mismatch,
     )
+  })
+
+  // The dim is display-only: on a blocked row the row-end operations stay
+  // clickable — the actions trigger is not disabled, its edit/retest/delete
+  // entries are all operable — with busy as the ONLY thing that disables
+  // them. The repair is a reprice in this table's own dialog; the dim must
+  // not read as "everything here is dead".
+  it('keeps the row-end operations operable on the blocked row', () => {
+    mountModelTable('zh-CN', [
+      modelCandidate({ id: 1, provider_model_name: 'blocked-operable', routable: false, blocked_by: 'video_billing_mismatch' }),
+    ])
+    const tr = rowTr('blocked-operable')
+    expect(nameCell(tr)?.getAttribute('style') ?? '', 'the blocked row still dims (display-only)').toContain('opacity')
+    const actions = actionsCell(tr)
+    expect(actions?.getAttribute('style') ?? '', 'the actions cell renders undimmed').not.toContain('opacity: 0.55')
+
+    const dropdown = wrapper!.findAllComponents(ResponsiveDropdown)[0]
+    expect(dropdown.props('disabled'), 'the actions dropdown is not disabled on a blocked row').toBe(false)
+    const options = (dropdown.props('options') as Array<{ key?: string; type?: string; disabled?: boolean }>).filter(
+      (o) => o.type !== 'divider',
+    )
+    const labels = options.map((o) => o.key)
+    expect(labels, 'edit / retest / delete all ride the menu').toEqual(
+      expect.arrayContaining(['edit', 'retest', 'delete']),
+    )
+    for (const opt of options) {
+      expect(opt.disabled, `${opt.key} stays operable on a blocked row`).toBeFalsy()
+    }
+
+    const trigger = tr.querySelector('button.n-button')
+    expect(trigger, 'the actions trigger renders').toBeTruthy()
+    expect(trigger!.hasAttribute('disabled'), 'the trigger is not disabled on a blocked row').toBe(false)
+    expect(trigger!.classList.contains('n-button--disabled'), 'the trigger renders enabled').toBe(false)
+  })
+
+  it('disables the blocked row’s operations only when that row is busy', () => {
+    mountModelTable('zh-CN', [
+      modelCandidate({ id: 1, provider_model_name: 'blocked-busy', routable: false, blocked_by: 'video_billing_mismatch' }),
+    ], 1)
+
+    const dropdown = wrapper!.findAllComponents(ResponsiveDropdown)[0]
+    expect(dropdown.props('disabled'), 'the busy row’s own trigger is disabled').toBe(true)
+    const tr = rowTr('blocked-busy')
+    const trigger = tr.querySelector('button.n-button')
+    expect(trigger!.hasAttribute('disabled') || trigger!.classList.contains('n-button--disabled'),
+      'the busy trigger renders disabled').toBe(true)
   })
 })

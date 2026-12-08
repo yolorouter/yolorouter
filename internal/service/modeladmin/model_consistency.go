@@ -95,10 +95,13 @@ func billsDeliverableVideo(billingMode, videoTiersJSON string) bool {
 }
 
 // videoBillingRefusal is the video rule's verdict for one candidate: nil when
-// its billing can price a delivered video, the two-part mismatch error
-// otherwise. The first part is the rule statement, the second names the
-// offending candidate — which provider, and whether it bills a non-video
-// mode or carries no price table.
+// its billing can price a delivered video, the two-part refusal otherwise.
+// The first part is the rule statement, the second names the offending
+// candidate. The two failure shapes carry their own codes: a candidate that
+// bills a non-video quantity is the billing-mode mismatch (12114), a
+// candidate that bills video without a pricing table is the missing-table
+// refusal (12115) — one code per repair, so the console's dictionary and the
+// admin's next step never blur.
 func videoBillingRefusal(providerID uint, billingMode, videoTiersJSON string) error {
 	if billsDeliverableVideo(billingMode, videoTiersJSON) {
 		return nil
@@ -109,7 +112,7 @@ func videoBillingRefusal(providerID uint, billingMode, videoTiersJSON string) er
 			errcode.ErrModelVideoBillingMismatch, providerID, billingMode)
 	}
 	return fmt.Errorf("%w: enabled candidate of provider %d has no price table",
-		errcode.ErrModelVideoBillingMismatch, providerID)
+		errcode.ErrModelVideoBillingPriceTableMissing, providerID)
 }
 
 // validateVideoEnableBilling is the video rule's enable-path form, applied by
@@ -146,6 +149,12 @@ func (s *ModelService) gateArmedEnable(c model.ModelCandidate, now time.Time) (b
 	}
 	m, err := repository.FindModelByID(s.db, c.ModelID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The model was deleted while the armed promise stood: the gate
+			// answers the deletion and the caller drops the enable, the
+			// same shape a save against the deleted model gets.
+			return false, errcode.ErrModelNotFound
+		}
 		return false, err
 	}
 	if validateVideoEnableBilling(*m, c) == nil {
@@ -213,6 +222,7 @@ func (s *ModelService) rejudgeEnableAfterProbe(ctx context.Context, candidateID 
 func isSaveRuleRefusal(err error) bool {
 	return errors.Is(err, errcode.ErrModelImageBillingMismatch) ||
 		errors.Is(err, errcode.ErrModelVideoBillingMismatch) ||
+		errors.Is(err, errcode.ErrModelVideoBillingPriceTableMissing) ||
 		errors.Is(err, errcode.ErrModelMaxOutputExceedsContext)
 }
 
@@ -320,6 +330,11 @@ func (s *ModelService) validateModelSaveConsistency(tx *gorm.DB, stored model.Mo
 func (s *ModelService) validateCandidateSaveConsistency(modelID, candidateID uint, effective candidateDeclaration) error {
 	m, err := repository.FindModelByID(s.db, modelID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The model was deleted while this save was in flight — the
+			// candidate save answers the deletion, not a bare 500.
+			return errcode.ErrModelNotFound
+		}
 		return err
 	}
 	rows, err := repository.ListModelCandidatesByModelID(s.db, modelID)

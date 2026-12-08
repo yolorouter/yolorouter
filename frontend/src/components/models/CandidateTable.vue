@@ -143,8 +143,21 @@ function isVideoBillingBlocked(row: Row): boolean {
     return r.routable === false && r.blocked_by === 'video_billing_mismatch'
 }
 
-function candidateRowProps(row: Row): Record<string, unknown> {
-    return isVideoBillingBlocked(row) ? { style: 'opacity: 0.55;' } : {}
+// The row-level dim moved to the content cells so the row-end operations
+// read as clickable, but the hook stays wired — the table's row-props seam
+// is where any future row-level treatment lands.
+function candidateRowProps(_row: Row): Record<string, unknown> {
+    return {}
+}
+
+// The blocked row's dim: display-only, applied to two content cells — the
+// name block with its inline repair copy, and the price cell. The row-end
+// operation cells (the status switch and the actions dropdown) render at
+// full strength so the four operations the row keeps — edit, delete,
+// disable, retest — read as clickable, matching their semantics. dimmed
+// marks the cells the dim covers; the operation cells simply skip it.
+function dimmed(row: Row): string {
+    return isVideoBillingBlocked(row) ? 'opacity: 0.55;' : ''
 }
 
 const props = withDefaults(
@@ -323,10 +336,14 @@ const columns = computed<DataTableColumns<Row>>(() => {
       const name = h(NSpace, { size: 6, align: 'center', wrapItem: false }, { default: () => parts })
       if (!isVideoBillingBlocked(row)) return name
       const reason = t('models.blockedBy.video_billing_mismatch')
-      return h('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
-        name,
-        h('span', { style: 'font-size:var(--text-xs); color:var(--color-text-secondary);' }, reason),
-      ])
+      return h(
+        'div',
+        { style: 'display:flex;flex-direction:column;gap:2px;' + dimmed(row) },
+        [
+          name,
+          h('span', { style: 'font-size:var(--text-xs); color:var(--color-text-secondary);' }, reason),
+        ],
+      )
     },
   })
 
@@ -344,7 +361,7 @@ const columns = computed<DataTableColumns<Row>>(() => {
       if (!price.showBillingModeTag) return h('div', candidatePriceLines(row, t))
       const tag = billingModeDisplay(row.billing_mode)
       const modeTag = h(NTag, { size: 'tiny', bordered: false, type: tag.tagType }, { default: () => t(tag.labelKey) })
-      return h('div', { style: 'display:flex;flex-direction:column;align-items:flex-start;gap:2px;' }, [
+      return h('div', { style: 'display:flex;flex-direction:column;align-items:flex-start;gap:2px;' + dimmed(row) }, [
         modeTag,
         ...candidatePriceLines(row, t),
       ])
@@ -404,7 +421,7 @@ const columns = computed<DataTableColumns<Row>>(() => {
       const rowBusy = props.busyRowId === ids.candidateId
       const anyBusy = props.busyRowId !== null
       const canRetest = props.retestable ? props.retestable(row) : true
-      return h(
+      const actions = h(
         ResponsiveDropdown,
         {
           trigger: 'click',
@@ -448,6 +465,11 @@ const columns = computed<DataTableColumns<Row>>(() => {
             ),
         },
       )
+      // The actions cell renders at full strength: the dim covers the row's
+      // own content (the name block carries the repair copy), while the
+      // four operations stay visually clickable — the dim must not read as
+      // "everything here is dead".
+      return h('div', { style: 'opacity: 1;' }, [actions])
     },
   })
 

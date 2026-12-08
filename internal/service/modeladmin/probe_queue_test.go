@@ -772,9 +772,9 @@ func TestProbeQueuedCandidateFlagsUnrecordedWhenBothCommitsAreDiscarded(t *testi
 	// EVERY probe attempt is raced by an explicit no-op disable that advances
 	// the token before the attempt's commit lands.
 	client.Result = providerclient.TestResult{Outcome: providerclient.TestSuccess}
-	races := 0
+	var races atomic.Int64
 	client.SideEffect = func() {
-		races++
+		races := races.Add(1)
 		session := db.Session(&gorm.Session{NewDB: true})
 		if err := repository.SetModelCandidateManagementStatusAdvancingProbeToken(session, id,
 			model.ModelCandidateStatusDisabled, fmt.Sprintf("competitor-run-%d", races), time.Now().UTC()); err != nil {

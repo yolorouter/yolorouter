@@ -142,7 +142,7 @@ func TestVideoBillingConsistencyRule(t *testing.T) {
 		if !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
 			t.Fatalf("error = %v, want the video billing sentinel", err)
 		}
-		if !strings.Contains(err.Error(), "a video-output model's enabled candidates must bill per second or per million tokens of video with a pricing table") {
+		if !strings.Contains(err.Error(), "a video-output model's enabled candidates must bill per second or per million tokens of video") {
 			t.Fatalf("the refusal must state the rule, got: %v", err)
 		}
 		wantSecond := fmt.Sprintf("enabled candidate of provider %d bills %q", plain.ID, model.BillingModeToken)
@@ -211,8 +211,8 @@ func TestVideoBillingConsistencyRule(t *testing.T) {
 		}
 		enabled := model.ModelCandidateStatusEnabled
 		_, err = svc.UpdateModelCandidate(t.Context(), cand.ID, modeladmin.UpdateCandidateInput{ManagementStatus: &enabled}, now)
-		if !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
-			t.Fatalf("error = %v, want the video billing sentinel", err)
+		if !errors.Is(err, errcode.ErrModelVideoBillingPriceTableMissing) {
+			t.Fatalf("error = %v, want the price-table sentinel", err)
 		}
 		if !strings.Contains(err.Error(), "has no price table") {
 			t.Fatalf("the refusal must name the missing table, got: %v", err)
@@ -309,8 +309,8 @@ func TestVideoBillingEmptyTableLegacyRow(t *testing.T) {
 		id := videoBillingModel(t, svc, "vidempty-toggle")
 		row := seedEmptyTable(t, id, ark.ID, "vidempty-toggle-real", model.BillingModeVideoToken, model.ModelCandidateStatusDisabled)
 		err := svc.SetCandidateStatus(row.ID, true, now)
-		if !errors.Is(err, errcode.ErrModelVideoBillingMismatch) || !strings.Contains(err.Error(), "has no price table") {
-			t.Fatalf("error = %v, want the video billing sentinel naming the missing table", err)
+		if !errors.Is(err, errcode.ErrModelVideoBillingPriceTableMissing) || !strings.Contains(err.Error(), "has no price table") {
+			t.Fatalf("error = %v, want the price-table sentinel naming the missing table", err)
 		}
 		if stored := loadCandidate(t, db, row.ID); stored.ManagementStatus != model.ModelCandidateStatusDisabled {
 			t.Fatalf("a refused enable must not persist, got status %d", stored.ManagementStatus)
@@ -327,8 +327,8 @@ func TestVideoBillingEmptyTableLegacyRow(t *testing.T) {
 	t.Run("an enabled one blocks its model's save until it is disabled", func(t *testing.T) {
 		id := videoBillingModel(t, svc, "vidempty-save")
 		row := seedEmptyTable(t, id, plain.ID, "vidempty-save-real", model.BillingModeVideo, model.ModelCandidateStatusEnabled)
-		if _, err := svc.UpdateModel(id, modeladmin.UpdateModelInput{Name: "vidempty-save-renamed"}, now); !errors.Is(err, errcode.ErrModelVideoBillingMismatch) {
-			t.Fatalf("model save = %v, want the video billing sentinel", err)
+		if _, err := svc.UpdateModel(id, modeladmin.UpdateModelInput{Name: "vidempty-save-renamed"}, now); !errors.Is(err, errcode.ErrModelVideoBillingPriceTableMissing) {
+			t.Fatalf("model save = %v, want the price-table sentinel", err)
 		}
 		if err := svc.SetCandidateStatus(row.ID, false, now); err != nil {
 			t.Fatalf("disable the row: %v", err)

@@ -108,10 +108,11 @@ const (
 	// a save (the status toggle, a retest's first-pass auto-enable and the
 	// flows that honor a standing auto-enable promise), where the pair
 	// re-assertion itself does not run.
-	ModelImageBillingMismatch    = 12111 // an image-output model's enabled candidate does not bill per image with a pricing table
-	ModelMaxOutputExceedsContext = 12112 // an enabled candidate's max_output exceeds the model's declared context_length
-	ModelTemperatureInvalid      = 12113 // model temperature is declared outside the [0, 2] closed interval
-	ModelVideoBillingMismatch    = 12114 // a video-output model's enabled candidate does not bill per second or per million tokens of video with a pricing table
+	ModelImageBillingMismatch          = 12111 // an image-output model's enabled candidate does not bill per image with a pricing table
+	ModelMaxOutputExceedsContext       = 12112 // an enabled candidate's max_output exceeds the model's declared context_length
+	ModelTemperatureInvalid            = 12113 // model temperature is declared outside the [0, 2] closed interval
+	ModelVideoBillingMismatch          = 12114 // a video-output model's enabled candidate bills a non-video quantity (token/image/...)
+	ModelVideoBillingPriceTableMissing = 12115 // a video-output model's enabled candidate bills video but carries no pricing table
 
 	// === User group errors (13xxx) — user group serving three roles at once ===
 	UserGroupNotFound       = 13001
@@ -236,19 +237,20 @@ var ErrorMessages = map[int]string{
 	ProviderProtocolInvalid:  "invalid provider_type or protocol_endpoints",
 	ProviderProxyInvalid:     "invalid provider proxy configuration: proxy_mode must be inherit, off, or custom, and a custom proxy needs a valid proxy URL",
 
-	ModelNotFound:                "model not found",
-	ModelNameTaken:               "model name already taken",
-	ModelCandidateNotFound:       "model candidate not found",
-	ModelCandidateProviderTaken:  "this provider is already a candidate for this model",
-	ModelCandidateNotVerified:    "cannot enable a candidate that has not passed the basic test",
-	ModelSchedulingModeInvalid:   "scheduling mode must be failover or balanced",
-	ModelOutputModalityInvalid:   "output modalities must be a non-empty list of: text, image",
-	ModelBillingInvalid:          "billing declaration is invalid",
-	ModelInputModalityInvalid:    "input modalities must be a list of: text, image, audio, video",
-	ModelImageBillingMismatch:    "an image-output model's enabled candidates must bill per image with a pricing table",
-	ModelMaxOutputExceedsContext: "an enabled candidate's max_output must not exceed the model's declared context_length",
-	ModelTemperatureInvalid:      "temperature must be within [0, 2]",
-	ModelVideoBillingMismatch:    "a video-output model's enabled candidates must bill per second or per million tokens of video with a pricing table",
+	ModelNotFound:                      "model not found",
+	ModelNameTaken:                     "model name already taken",
+	ModelCandidateNotFound:             "model candidate not found",
+	ModelCandidateProviderTaken:        "this provider is already a candidate for this model",
+	ModelCandidateNotVerified:          "cannot enable a candidate that has not passed the basic test",
+	ModelSchedulingModeInvalid:         "scheduling mode must be failover or balanced",
+	ModelOutputModalityInvalid:         "output modalities must be a non-empty list of: text, image",
+	ModelBillingInvalid:                "billing declaration is invalid",
+	ModelInputModalityInvalid:          "input modalities must be a list of: text, image, audio, video",
+	ModelImageBillingMismatch:          "an image-output model's enabled candidates must bill per image with a pricing table",
+	ModelMaxOutputExceedsContext:       "an enabled candidate's max_output must not exceed the model's declared context_length",
+	ModelTemperatureInvalid:            "temperature must be within [0, 2]",
+	ModelVideoBillingMismatch:          "a video-output model's enabled candidates must bill per second or per million tokens of video",
+	ModelVideoBillingPriceTableMissing: "a video-output model's enabled candidates must bill video and carry a pricing table",
 
 	UserGroupNotFound:       "user group not found",
 	UserGroupNameTaken:      "user group name already taken",
@@ -345,19 +347,20 @@ var (
 	ErrProviderProtocolInvalid  = errors.New(ErrorMessages[ProviderProtocolInvalid])
 	ErrProviderProxyInvalid     = errors.New(ErrorMessages[ProviderProxyInvalid])
 
-	ErrModelNotFound                = errors.New(ErrorMessages[ModelNotFound])
-	ErrModelNameTaken               = errors.New(ErrorMessages[ModelNameTaken])
-	ErrModelCandidateNotFound       = errors.New(ErrorMessages[ModelCandidateNotFound])
-	ErrModelCandidateProviderTaken  = errors.New(ErrorMessages[ModelCandidateProviderTaken])
-	ErrModelCandidateNotVerified    = errors.New(ErrorMessages[ModelCandidateNotVerified])
-	ErrModelSchedulingModeInvalid   = errors.New(ErrorMessages[ModelSchedulingModeInvalid])
-	ErrModelOutputModalityInvalid   = errors.New(ErrorMessages[ModelOutputModalityInvalid])
-	ErrModelBillingInvalid          = errors.New(ErrorMessages[ModelBillingInvalid])
-	ErrModelInputModalityInvalid    = errors.New(ErrorMessages[ModelInputModalityInvalid])
-	ErrModelImageBillingMismatch    = errors.New(ErrorMessages[ModelImageBillingMismatch])
-	ErrModelMaxOutputExceedsContext = errors.New(ErrorMessages[ModelMaxOutputExceedsContext])
-	ErrModelTemperatureInvalid      = errors.New(ErrorMessages[ModelTemperatureInvalid])
-	ErrModelVideoBillingMismatch    = errors.New(ErrorMessages[ModelVideoBillingMismatch])
+	ErrModelNotFound                      = errors.New(ErrorMessages[ModelNotFound])
+	ErrModelNameTaken                     = errors.New(ErrorMessages[ModelNameTaken])
+	ErrModelCandidateNotFound             = errors.New(ErrorMessages[ModelCandidateNotFound])
+	ErrModelCandidateProviderTaken        = errors.New(ErrorMessages[ModelCandidateProviderTaken])
+	ErrModelCandidateNotVerified          = errors.New(ErrorMessages[ModelCandidateNotVerified])
+	ErrModelSchedulingModeInvalid         = errors.New(ErrorMessages[ModelSchedulingModeInvalid])
+	ErrModelOutputModalityInvalid         = errors.New(ErrorMessages[ModelOutputModalityInvalid])
+	ErrModelBillingInvalid                = errors.New(ErrorMessages[ModelBillingInvalid])
+	ErrModelInputModalityInvalid          = errors.New(ErrorMessages[ModelInputModalityInvalid])
+	ErrModelImageBillingMismatch          = errors.New(ErrorMessages[ModelImageBillingMismatch])
+	ErrModelMaxOutputExceedsContext       = errors.New(ErrorMessages[ModelMaxOutputExceedsContext])
+	ErrModelTemperatureInvalid            = errors.New(ErrorMessages[ModelTemperatureInvalid])
+	ErrModelVideoBillingMismatch          = errors.New(ErrorMessages[ModelVideoBillingMismatch])
+	ErrModelVideoBillingPriceTableMissing = errors.New(ErrorMessages[ModelVideoBillingPriceTableMissing])
 
 	ErrUserGroupNotFound       = errors.New(ErrorMessages[UserGroupNotFound])
 	ErrUserGroupNameTaken      = errors.New(ErrorMessages[UserGroupNameTaken])
