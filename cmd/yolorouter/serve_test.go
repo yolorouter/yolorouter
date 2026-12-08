@@ -22,9 +22,9 @@ func TestReaperWiring(t *testing.T) {
 	db := testutil.NewSQLiteDB(t)
 	now := time.Now().UTC()
 
-	svc, querier := assembleVideoTasks(db, testutil.ProviderMasterKey(), true, config.GatewayConfig{}, nil)
-	if svc == nil || querier == nil {
-		t.Fatalf("the assembly must wire the sweep's querier, got svc=%v querier=%v", svc, querier)
+	svc := assembleVideoTasks(db, testutil.ProviderMasterKey(), true, config.GatewayConfig{}, nil)
+	if svc == nil {
+		t.Fatalf("the assembly must build the sweep's service")
 	}
 
 	// The behavioral half of the pin: a due task under the wired sweep is

@@ -528,7 +528,7 @@ func (p *videoPayload) Deliver(tools DeliveryTools, resp *http.Response) fact.De
 	// The row outlives this delivery: the upstream accepted the task, so
 	// the create must land even if the caller hangs up mid-response —
 	// caller-lifetime contexts are exactly the wrong scope for it.
-	if err := videoTasks.Create(context.Background(), task, time.Now()); err != nil {
+	if err := videoTasks.Create(context.Background(), task, time.Now().UTC()); err != nil {
 		var budget *BudgetExceededError
 		if errors.As(err, &budget) {
 			// The caller's own ceiling, not any candidate's health:

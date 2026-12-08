@@ -37,7 +37,7 @@ func GetVideoResource(svc *Service) gin.HandlerFunc {
 		if rejectInvalidKey(c, proto, apiKey, rid) {
 			return
 		}
-		task, err := svc.videoTasks.Get(c.Request.Context(), apiKey.ID, c.Param("id"), time.Now())
+		task, err := svc.videoTasks.Get(c.Request.Context(), apiKey.ID, c.Param("id"), time.Now().UTC())
 		if errors.Is(err, ErrVideoTaskNotFound) {
 			WriteIngressError(c, proto, http.StatusNotFound, errTypeInvalidRequest, "no such video job", rid)
 			return
@@ -101,7 +101,7 @@ func GetVideoContent(svc *Service) gin.HandlerFunc {
 		if rejectInvalidKey(c, proto, apiKey, rid) {
 			return
 		}
-		task, err := svc.videoTasks.Get(c.Request.Context(), apiKey.ID, c.Param("id"), time.Now())
+		task, err := svc.videoTasks.Get(c.Request.Context(), apiKey.ID, c.Param("id"), time.Now().UTC())
 		if errors.Is(err, ErrVideoTaskNotFound) {
 			WriteIngressError(c, proto, http.StatusNotFound, errTypeInvalidRequest, "no downloadable video for this job", rid)
 			return

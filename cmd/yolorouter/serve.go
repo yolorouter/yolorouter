@@ -387,10 +387,9 @@ func runServe(ctx context.Context, args []string) error {
 	// expired. It dies with serve's ctx like the probe queue above. The
 	// same instance runs the provider change/delete paths' query round,
 	// so those expiries bury query-confirmed rows too.
-	videoTaskSvc, videoQuerier := assembleVideoTasks(app.DB, masterKey, app.Config.Security.AllowPrivateUpstreams, app.Config.Gateway, proxyResolvers.Upstream)
+	videoTaskSvc := assembleVideoTasks(app.DB, masterKey, app.Config.Security.AllowPrivateUpstreams, app.Config.Gateway, proxyResolvers.Upstream)
 	providerSvc.SetVideoTaskRetirer(videoTaskSvc)
 	videoTaskSvc.StartReaper(ctx, time.Minute)
-	_ = videoQuerier
 
 	// The key auto-recovery loop: periodically retests provider keys the
 	// system itself kicked out of rotation (management on, verification
@@ -723,20 +722,20 @@ func lanListenURL(port int) string {
 	return fmt.Sprintf("http://%s:%d", v4.String(), port)
 }
 
-// assembleVideoTasks builds the deployment's video task domain and the
+// assembleVideoTasks builds the deployment's video task domain over the
 // upstream querier the sweep needs — the same poller pieces the router's
 // video domain uses (the kernel store over the repository, the shared
 // master-key box, the deployment's own upstream transport and proxy
 // stance), so the reaper's queries travel exactly the channel a routed
-// poll travels. The querier is returned beside the service so the
-// assembly test can pin that the wiring exists: a sweep without its
-// querier cannot query, nothing is confirmable, and every non-terminal
-// row would be stranded forever instead of being settled or retired.
-func assembleVideoTasks(db *gorm.DB, masterKey []byte, allowPrivateUpstreams bool, gatewayCfg config.GatewayConfig, upstreamProxy safehttp.ProxyResolver) (*videotask.Service, videotask.Querier) {
+// poll travels. Without it the sweep cannot query: nothing is
+// confirmable, nothing expires, and every non-terminal row would be
+// stranded forever instead of being settled or retired — the assembly
+// test reads that fact out of the sweep's behavior.
+func assembleVideoTasks(db *gorm.DB, masterKey []byte, allowPrivateUpstreams bool, gatewayCfg config.GatewayConfig, upstreamProxy safehttp.ProxyResolver) *videotask.Service {
 	querier := osswire.QuerierAdapter{Poller: gateway.NewVideoTaskPoller(
 		osswire.NewStore(db),
 		crypto.NewSecretBox(masterKey),
 		gateway.NewUpstreamClient(allowPrivateUpstreams, gatewayCfg.HeaderTimeout, gatewayCfg.ConnectTimeout, gatewayCfg.TLSHandshakeTimeout, upstreamProxy),
 	)}
-	return videotask.NewService(osswire.NewVideoStore(db), querier), querier
+	return videotask.NewService(osswire.NewVideoStore(db), querier)
 }

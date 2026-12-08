@@ -104,14 +104,19 @@ func claimVideoTaskPoll(scope *gorm.DB, prev, next time.Time) (bool, error) {
 }
 
 // ListVideoTasksDueForPoll reads the non-terminal tasks whose poll stamp
-// is due — never polled, or last polled before the given floor — oldest
-// first, so a backlog that outgrows one sweep's cap rotates across rounds
-// instead of starving its head. The read proposes; the claim decides.
+// is due — never polled, or last polled before the given floor — ordered
+// longest-unpolled first: rows nothing has ever asked precede rows with a
+// stamp, and among stamped rows the oldest stamp leads, with creation
+// time as the tiebreak. A backlog that outgrows one sweep's cap therefore
+// rotates across rounds by staleness — a row whose queries keep failing
+// falls behind whatever was asked longer ago instead of pinning the head
+// of the queue and starving everything behind it. The read proposes; the
+// claim decides.
 func ListVideoTasksDueForPoll(db *gorm.DB, olderThan time.Time, limit int) ([]model.VideoTask, error) {
 	var tasks []model.VideoTask
 	err := db.
 		Where("status IN ? AND (last_polled_at IS NULL OR last_polled_at < ?)", videoTaskNonTerminal, olderThan).
-		Order("created_at ASC").
+		Order("CASE WHEN last_polled_at IS NULL THEN 0 ELSE 1 END ASC, last_polled_at ASC, created_at ASC").
 		Limit(limit).
 		Find(&tasks).Error
 	return tasks, err

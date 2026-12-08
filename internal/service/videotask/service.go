@@ -98,10 +98,12 @@ const microsPerYuan = 1_000_000
 // served from the row.
 const DefaultPollInterval = 2 * time.Second
 
-// ZombieHorizon is how long a non-terminal task may live before the
-// reaper expires it without another query. Seven days covers the longest
-// upstream task-record window in the supported vendor set; a task older
-// than that cannot be asked about anywhere, terminal or not.
+// ZombieHorizon is how long a non-terminal task may live before the sweep
+// retires it — and since the sweep asks before it buries, the horizon
+// marks when a row's own query, not mere silence, has to say "still
+// running" for the expiry to fire. Seven days covers the longest upstream
+// task-record window in the supported vendor set; a task older than that
+// cannot be asked about anywhere, terminal or not.
 const ZombieHorizon = 7 * 24 * time.Hour
 
 // ErrQuerierUnavailable is what a nil querier answers: the task domain is
@@ -122,8 +124,10 @@ type Service struct {
 }
 
 // NewService builds the state machine. querier may be nil until a dialect
-// is wired; polls then fail with ErrQuerierUnavailable, and everything
-// that does not ask an upstream (create, read, expiry) still works.
+// is wired: everything that does not ask an upstream (create, read, the
+// settlement reconciliation) still works, and the sweep's query round and
+// the query-confirmed expiry skip — nothing can be confirmed, so nothing
+// is expired — until a querier arrives.
 func NewService(store Store, querier Querier) *Service {
 	return &Service{store: store, querier: querier, interval: DefaultPollInterval, flights: map[string]*sync.Mutex{}}
 }
@@ -290,6 +294,7 @@ func (s *Service) priceSnapshot(ctx context.Context, task *rows.VideoTask) (pric
 // pending, and on the clock. ID and horizon are filled here when empty so
 // a caller cannot mint its own.
 func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Time) error {
+	now = now.UTC()
 	if task.ID == "" {
 		task.ID = NewTaskID()
 	}
@@ -335,6 +340,7 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 // ID, status, and horizon are filled here when empty, the same defaults
 // Create applies, so a probe row sits on the same clock a relay row does.
 func (s *Service) CreateProbeTask(ctx context.Context, task *rows.VideoTask, now time.Time) error {
+	now = now.UTC()
 	if task.ID == "" {
 		task.ID = NewTaskID()
 	}
@@ -575,6 +581,7 @@ func (s *Service) checkBudget(ctx context.Context, apiKeyID uint, ask int64) err
 // poll interval has elapsed. A foreign or unknown id is the same miss —
 // ErrNotFound — so the caller can answer 404 without confirming which.
 func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Time) (*rows.VideoTask, error) {
+	now = now.UTC()
 	task, err := s.store.FindVideoTaskForOwner(ctx, apiKeyID, id)
 	if err != nil {
 		return nil, err
@@ -590,10 +597,36 @@ func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Ti
 		return task, nil
 	}
 	if task.ExpiresAt != nil && now.After(*task.ExpiresAt) {
-		// The window closed between sweeps; expire on sight rather than
-		// paying one more upstream query for a task nothing can answer.
-		_, _ = s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
-		task.Status = rows.VideoTaskExpired
+		// The horizon passed. With a querier wired, the row is asked about
+		// once before anything buries it — the same refresh the poll path
+		// runs, so a completion the vendor already finished lands and
+		// settles, and "expired" is written only when the row's own query
+		// answered still non-terminal. A query that failed confirms
+		// nothing and the row keeps its state for the next round. Without
+		// a querier nothing can be asked, and the on-sight expiry stays
+		// the blind-but-only-option it is there.
+		if s.querier == nil {
+			_, _ = s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
+			task.Status = rows.VideoTaskExpired
+			task.ErrorCode = "task_expired"
+			return task, nil
+		}
+		observed := false
+		if s.pollDue(task, now) {
+			observed = s.refresh(ctx, task, now)
+		}
+		if rows.VideoTaskTerminal(task.Status) {
+			return task, nil
+		}
+		if observed {
+			_, _ = s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
+			task.Status = rows.VideoTaskExpired
+			task.ErrorCode = "task_expired"
+			return task, nil
+		}
+		// The claim was lost or the query failed: nothing was confirmed,
+		// nothing is accelerated, and the caller sees the row as it
+		// stands until a later round answers it.
 		return task, nil
 	}
 	if !s.pollDue(task, now) {
@@ -614,7 +647,10 @@ func (s *Service) pollDue(task *rows.VideoTask, now time.Time) bool {
 // and the stamp claim inside decides whether the winner still owes the
 // upstream a query. A lost race, an unavailable querier, or an upstream
 // error leaves the task as it was — a poll failure is not a task failure.
-func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Time) {
+// The answer reports whether an observation actually landed: the claim
+// alone is not that (the stamp precedes the query), and the caller that
+// decides a row's fate on the horizon needs the difference.
+func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Time) bool {
 	s.mu.Lock()
 	flight, ok := s.flights[task.ID]
 	if !ok {
@@ -632,25 +668,25 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 	}
 	claimed, err := s.store.ClaimVideoTaskPoll(ctx, task.APIKeyID, task.ID, prev, now)
 	if err != nil || !claimed {
-		return
+		return false
 	}
 	if s.querier == nil {
-		return
+		return false
 	}
 	result, err := s.querier.QueryTask(ctx, *task)
 	if err != nil {
-		return
+		return false
 	}
 	updates, ok := queryUpdates(result, now)
 	if !ok {
-		return
+		return false
 	}
 	// The one-way guard lives in the store's WHERE clause: if the task
 	// became terminal while the query was in flight, this update matches
 	// zero rows and the terminal state stands.
 	applied, err := s.store.SaveVideoTaskPollResult(ctx, task.ID, updates, now)
 	if err != nil {
-		return
+		return false
 	}
 	if applied {
 		task.Status = result.Status
@@ -666,6 +702,7 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 			s.settle(ctx, task, now)
 		}
 	}
+	return applied
 }
 
 // queryUpdates is the field set one accepted upstream observation writes
@@ -989,6 +1026,7 @@ const activeSweepCap = 50
 // reconciliation alone. Rows are never deleted here or anywhere — the row
 // is the billing evidence.
 func (s *Service) SweepExpired(ctx context.Context, now time.Time) (int64, error) {
+	now = now.UTC()
 	moved, err := s.sweepDueTasks(ctx, now)
 	if err != nil {
 		return 0, err
@@ -1022,7 +1060,13 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 	confirmed := make([]string, 0)
 	unconfirmed := 0
 	for i := range due {
-		status, ok := s.sweepOneTask(ctx, &due[i], now)
+		if !s.claimTaskForSweep(ctx, &due[i], now) {
+			// A lost claim is the interlock working — the client path owns
+			// this round for the row — not a query that failed, and it
+			// counts toward nothing.
+			continue
+		}
+		status, ok := s.queryAndLandTask(ctx, &due[i], now)
 		if !ok {
 			unconfirmed++
 			continue
@@ -1044,25 +1088,28 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 	return s.store.ExpireConfirmedVideoTasks(ctx, confirmed, now)
 }
 
-// sweepOneTask claims one task for the sweep and asks the upstream about
-// it — the same query the routed poll runs, over the task's own
-// snapshots. The claim comes first (the stamp is the throttle, and a lost
-// claim means a client won the race), the query second, and the answer
-// lands through the same field set and the same one-way guard a poll
-// writes; a completion settles exactly once from the row's own snapshot
-// with the observed usage merged in. ok=false covers the whole
-// unconfirmed span — lost claim, query error, a querier answering outside
-// the vocabulary — and the caller reads it as "this row learned nothing
-// this round".
-func (s *Service) sweepOneTask(ctx context.Context, task *rows.VideoTask, now time.Time) (string, bool) {
+// claimTaskForSweep stamps one task for the sweep's round: the key-less
+// claim interlocks with the client path's through the same CAS, so a task
+// a client polled this instant is not queried again here. A lost claim is
+// not a failure — someone else owns this round for the row.
+func (s *Service) claimTaskForSweep(ctx context.Context, task *rows.VideoTask, now time.Time) bool {
 	var prev time.Time
 	if task.LastPolledAt != nil {
 		prev = *task.LastPolledAt
 	}
 	claimed, err := s.store.ClaimVideoTaskPollForSweep(ctx, task.ID, prev, now)
-	if err != nil || !claimed {
-		return "", false
-	}
+	return err == nil && claimed
+}
+
+// queryAndLandTask asks the upstream about one claimed task — the same
+// query the routed poll runs, over the task's own snapshots — and lands
+// the answer through the same field set and the same one-way guard a poll
+// writes; a completion settles exactly once from the row's own snapshot
+// with the observed usage merged in. ok=false covers the unconfirmed
+// span — a query error, a querier answering outside the vocabulary, a
+// write that lost a terminal race — and the caller reads it as "this row
+// learned nothing this round".
+func (s *Service) queryAndLandTask(ctx context.Context, task *rows.VideoTask, now time.Time) (string, bool) {
 	result, err := s.querier.QueryTask(ctx, *task)
 	if err != nil {
 		return "", false
@@ -1098,6 +1145,7 @@ func (s *Service) sweepOneTask(ctx context.Context, task *rows.VideoTask, now ti
 // change — the expiry still runs, and the next sweep retries), and each
 // task's own soft failures are the sweep's to swallow.
 func (s *Service) SweepProviderTasks(ctx context.Context, providerID uint, now time.Time) error {
+	now = now.UTC()
 	if s.querier == nil {
 		return nil
 	}
@@ -1106,7 +1154,10 @@ func (s *Service) SweepProviderTasks(ctx context.Context, providerID uint, now t
 		return err
 	}
 	for i := range tasks {
-		s.sweepOneTask(ctx, &tasks[i], now)
+		if !s.claimTaskForSweep(ctx, &tasks[i], now) {
+			continue
+		}
+		s.queryAndLandTask(ctx, &tasks[i], now)
 	}
 	return nil
 }
@@ -1132,7 +1183,11 @@ func (s *Service) StartReaper(ctx context.Context, every time.Duration) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				if _, err := s.SweepExpired(ctx, now); err != nil {
+				// The ticker's stamps carry the process's local zone; the
+				// sweep's writes and comparisons are UTC, so the zone is
+				// normalized at the boundary — a mixed-zone stamp would
+				// compare wrong in the store's text-sorted timestamps.
+				if _, err := s.SweepExpired(ctx, now.UTC()); err != nil {
 					// Logged by nothing here on purpose: the next tick
 					// retries, and a sweeper that spammed the log every
 					// minute during a transient database hiccup would be

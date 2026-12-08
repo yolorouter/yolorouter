@@ -226,22 +226,80 @@ func TestProviderDestinationChangeExpiresOldTasks(t *testing.T) {
 	}
 }
 
+// Reading a row past its horizon asks the upstream before anything buries
+// it — the same refresh the poll path runs — and the verdict the row's
+// own query reaches is what lands: still running expires (the horizon's
+// verdict, now query-confirmed), completed settles instead of expiring, a
+// failed query confirms nothing and the row keeps its state. Without a
+// querier nothing can be asked, and the on-sight expiry stays the
+// blind-but-only-option it is there.
 func TestOnSightExpiryAfterHorizon(t *testing.T) {
-	db := testutil.NewSQLiteDB(t)
-	svc := NewService(testStoreFrom(db), nil)
-	now := time.Now()
-	task := newTask(t, 1, 1)
-	_ = svc.Create(context.Background(), task, now)
-	past := now.Add(-time.Hour)
-	if err := db.Model(task).Update("expires_at", past).Error; err != nil {
-		t.Fatalf("age task: %v", err)
+	f := newSweepFixture(t)
+	now := time.Now().UTC()
+	svc := NewService(testStoreFrom(f.db), nil)
+
+	mkAged := func(t *testing.T, providerTaskID string) *rows.VideoTask {
+		t.Helper()
+		task := f.task(t, providerTaskID)
+		if err := svc.Create(context.Background(), task, now); err != nil {
+			t.Fatalf("create %s: %v", providerTaskID, err)
+		}
+		past := now.Add(-time.Hour)
+		if err := f.db.Model(task).Update("expires_at", past).Error; err != nil {
+			t.Fatalf("age task: %v", err)
+		}
+		return task
 	}
-	got, err := svc.Get(context.Background(), 1, task.ID, now)
-	if err != nil {
-		t.Fatalf("get: %v", err)
+	read := func(t *testing.T, id string) *rows.VideoTask {
+		t.Helper()
+		got, err := svc.Get(context.Background(), f.apiKey.ID, id, now)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return got
 	}
+
+	// A wired querier and a vendor that says the clip is still rendering:
+	// the horizon's verdict, now confirmed by the row's own query.
+	stillRunning := mkAged(t, "up-onsight-running")
+	svc.querier = &stubQuerier{answers: []QueryResult{{Status: rows.VideoTaskProcessing}}}
+	got := read(t, stillRunning.ID)
+	if got.Status != rows.VideoTaskExpired || got.ErrorCode != "task_expired" {
+		t.Fatalf("a past-horizon read its query confirmed running must expire, got %q / %q", got.Status, got.ErrorCode)
+	}
+
+	// A vendor that already finished the clip: the read lands the
+	// completion and its settlement instead of expiring the row unbilled.
+	finished := mkAged(t, "up-onsight-done")
+	svc.querier = &stubQuerier{answers: []QueryResult{{
+		Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtr(6000),
+	}}}
+	got = read(t, finished.ID)
+	if got.Status != rows.VideoTaskCompleted || !got.Billed {
+		t.Fatalf("a past-horizon read its query completed must settle instead of expiring, got %q billed=%v", got.Status, got.Billed)
+	}
+	// 6000ms at the row's own snapshot unit (720P, 1.5 yuan/s) — the
+	// settlement the row was priced with, not a zero.
+	if got.BilledMicros != 9_000_000 {
+		t.Fatalf("the settlement rides the row's own snapshot, got %d", got.BilledMicros)
+	}
+
+	// A query that fails confirms nothing: the row keeps its state and
+	// waits for a later round, its horizon unaccelerated.
+	failing := mkAged(t, "up-onsight-fail")
+	svc.querier = &stubQuerier{} // no answers: every query errors
+	got = read(t, failing.ID)
+	if got.Status != rows.VideoTaskPending {
+		t.Fatalf("a failed query must not accelerate the horizon, got %q", got.Status)
+	}
+
+	// No querier: nothing can be asked, and the expiry is blind as it has
+	// always been on this path.
+	blind := mkAged(t, "up-onsight-blind")
+	svc.querier = nil
+	got = read(t, blind.ID)
 	if got.Status != rows.VideoTaskExpired {
-		t.Fatalf("a task read past its horizon must expire on sight, got %q", got.Status)
+		t.Fatalf("a nil-querier read past the horizon must expire blind as before, got %q", got.Status)
 	}
 }
 

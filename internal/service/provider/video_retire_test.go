@@ -10,6 +10,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,10 +30,23 @@ import (
 type retireQuerier struct {
 	calls  atomic.Int64
 	byTask map[string]videotask.QueryResult
+	// errFor turns a row's query into a failure, the soft-fail shape the
+	// expiry must treat as "confirmed nothing".
+	errFor map[string]bool
+	// onQuery runs inside QueryTask — the hook that inspects the world at
+	// the moment the query fires, which is where the delete path's
+	// ordering (credentials still present when the round runs) is proven.
+	onQuery func()
 }
 
 func (q *retireQuerier) QueryTask(_ context.Context, task rows.VideoTask) (videotask.QueryResult, error) {
 	q.calls.Add(1)
+	if q.onQuery != nil {
+		q.onQuery()
+	}
+	if q.errFor[task.ProviderTaskID] {
+		return videotask.QueryResult{}, errors.New("upstream unreachable")
+	}
 	res, ok := q.byTask[task.ProviderTaskID]
 	if !ok {
 		return videotask.QueryResult{Status: rows.VideoTaskProcessing}, nil
@@ -163,13 +177,28 @@ func TestExpireInFlightLastKeyDeletedQueriesFirst(t *testing.T) {
 	}
 	seedRetireTask(t, db, provider.ID, now, "vid_retire_lastkey", "up-lastkey")
 
-	q := &retireQuerier{byTask: map[string]videotask.QueryResult{
-		"up-lastkey": {Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtrRetire(6000)},
-	}}
+	q := &retireQuerier{
+		byTask: map[string]videotask.QueryResult{
+			"up-lastkey": {Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtrRetire(6000)},
+		},
+		// The round must run while the credentials it resolves through are
+		// still in the database — after the delete there is nothing to
+		// resolve, and the round would soft-fail on every row, the exact
+		// ordering bug this assertion is here to catch.
+		onQuery: func() {
+			var remaining int64
+			if err := db.Model(&model.ProviderKey{}).Where("provider_id = ?", provider.ID).Count(&remaining).Error; err != nil {
+				t.Errorf("count keys at query time: %v", err)
+			}
+			if remaining == 0 {
+				t.Errorf("the query round must run before the key row is deleted")
+			}
+		},
+	}
 	providerSvc.SetVideoTaskRetirer(videotask.NewService(osswire.NewVideoStore(db), q))
 
 	// Delete the provider's only key: the tasks it could poll are up for
-	// expiry, and the query round runs first.
+	// expiry, and the query round runs first — credentials still present.
 	if err := providerSvc.DeleteProviderKey(provider.ID, key.ID); err != nil {
 		t.Fatalf("DeleteProviderKey: %v", err)
 	}
@@ -183,6 +212,46 @@ func TestExpireInFlightLastKeyDeletedQueriesFirst(t *testing.T) {
 	}
 	if task.Status != model.VideoTaskCompleted || !task.Billed {
 		t.Fatalf("the finished task must be settled and kept, got %s billed=%v", task.Status, task.Billed)
+	}
+}
+
+// A query that fails confirms nothing: the delete path's expiry still
+// runs — blind, its caller's last word — and the row expires as it did
+// before any wiring existed.
+func TestExpireInFlightLastKeyDeletedQueryErrorStillExpires(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	providerSvc := NewProviderService(db, testutil.ProviderSecrets(), nil)
+	provider := &model.Provider{Name: "err-provider", ProviderType: "openai", BaseURL: "https://up.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	key := &model.ProviderKey{
+		ProviderID: provider.ID, Label: "k1", EncryptedKey: "sealed-not-read-here",
+		KeyPrefix: "sk-yr", KeySuffix: "1234", TestModel: "gpt-4o-mini",
+		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusEnabled,
+		VerificationStatus: model.VerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(key).Error; err != nil {
+		t.Fatalf("seed provider key: %v", err)
+	}
+	seedRetireTask(t, db, provider.ID, now, "vid_retire_err", "up-err")
+
+	q := &retireQuerier{errFor: map[string]bool{"up-err": true}}
+	providerSvc.SetVideoTaskRetirer(videotask.NewService(osswire.NewVideoStore(db), q))
+
+	if err := providerSvc.DeleteProviderKey(provider.ID, key.ID); err != nil {
+		t.Fatalf("DeleteProviderKey: %v", err)
+	}
+	if got := q.calls.Load(); got != 1 {
+		t.Fatalf("the query round must run even when it will fail, got %d", got)
+	}
+	var task model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_err").First(&task).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if task.Status != model.VideoTaskExpired {
+		t.Fatalf("a failed query confirms nothing and the expiry must still run, got %s", task.Status)
 	}
 }
 

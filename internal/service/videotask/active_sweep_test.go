@@ -10,6 +10,7 @@ package videotask
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -202,13 +203,18 @@ func TestActiveSweepSoftFail(t *testing.T) {
 // order follows the due list's ordering, so a per-id script is the only
 // deterministic way to give each row its own verdict.
 type sweepQuerier struct {
-	calls   atomic.Int64
-	byTask  map[string]QueryResult
-	failFor map[string]bool
+	calls       atomic.Int64
+	callsByTask map[string]int64
+	byTask      map[string]QueryResult
+	failFor     map[string]bool
 }
 
 func (q *sweepQuerier) QueryTask(_ context.Context, task rows.VideoTask) (QueryResult, error) {
 	q.calls.Add(1)
+	if q.callsByTask == nil {
+		q.callsByTask = map[string]int64{}
+	}
+	q.callsByTask[task.ProviderTaskID]++
 	if q.failFor[task.ProviderTaskID] {
 		return QueryResult{}, errors.New("upstream unreachable")
 	}
@@ -257,9 +263,6 @@ func TestSweepExpiresOnlyStaleNonTerminal(t *testing.T) {
 	ageTask(t, f.db, settling.ID, past, nil)
 	ageTask(t, f.db, failing.ID, past, nil)
 
-	for _, tk := range []*rows.VideoTask{expiring, settling, failing, fresh, terminal} {
-		t.Logf("seeded %s -> %s (status %s)", tk.ProviderTaskID, tk.ID, tk.Status)
-	}
 	q := &sweepQuerier{
 		byTask: map[string]QueryResult{
 			"up-expiring": {Status: rows.VideoTaskProcessing},
@@ -314,7 +317,7 @@ func TestSweepExpiresOnlyStaleNonTerminal(t *testing.T) {
 	}
 }
 
-// The probe rows ticket 01 landed are the sweep's to settle: no client
+// The probe rows are the sweep's to settle: no client
 // can ever poll them (their api_key_id is NULL and every key-scoped read
 // misses), so the sweep is the only path their completion can take — and
 // it charges the row's own purchase price without ever touching a key.
@@ -358,9 +361,12 @@ func TestActiveSweepProbeRow(t *testing.T) {
 	}
 }
 
-// The cap rotates the backlog instead of hammering: one round queries the
-// oldest cap-rows due, the next round picks up exactly the remainder —
-// no row is dropped, none queried twice while its stamp is fresh.
+// The cap rotates the backlog by staleness instead of hammering or
+// starving: one round queries the cap rows that have gone longest without
+// an answer, and the rounds after it pick up the remainder — every row
+// gets its turn even when the head of the queue fails or runs long, which
+// is why the rounds sit a real interval apart rather than on the stamp
+// boundary the throttle's equality would blur.
 func TestActiveSweepCap(t *testing.T) {
 	f := newSweepFixture(t)
 	now := time.Now().UTC()
@@ -368,16 +374,18 @@ func TestActiveSweepCap(t *testing.T) {
 	svc := NewService(testStoreFrom(f.db), nil)
 
 	const total = activeSweepCap + 10
-	answers := make([]QueryResult, 0, total)
+	ids := make([]string, 0, total)
+	byTask := make(map[string]QueryResult, total)
 	for i := 0; i < total; i++ {
-		task := f.task(t, "up-cap")
+		task := f.task(t, fmt.Sprintf("up-cap-%02d", i))
 		if err := svc.Create(ctx, task, now); err != nil {
 			t.Fatalf("create task %d: %v", i, err)
 		}
-		answers = append(answers, QueryResult{Status: rows.VideoTaskProcessing})
+		ids = append(ids, task.ID)
+		byTask[task.ProviderTaskID] = QueryResult{Status: rows.VideoTaskProcessing}
 	}
 
-	q := &stubQuerier{answers: answers}
+	q := &sweepQuerier{byTask: byTask, callsByTask: map[string]int64{}}
 	sweep := NewService(testStoreFrom(f.db), q)
 	if _, err := sweep.SweepExpired(ctx, now.Add(time.Second)); err != nil {
 		t.Fatalf("first round: %v", err)
@@ -385,13 +393,32 @@ func TestActiveSweepCap(t *testing.T) {
 	if got := q.calls.Load(); got != activeSweepCap {
 		t.Fatalf("a round must query at most the cap, got %d", got)
 	}
-	// The first round stamped its fifty; the next round's due set is
-	// exactly the ten unstamped rows.
-	if _, err := sweep.SweepExpired(ctx, now.Add(3*time.Second)); err != nil {
-		t.Fatalf("second round: %v", err)
+	// A real interval later, every stamp has aged past the throttle: the
+	// never-asked rows go first (the ordering's whole point), the rest
+	// follow by staleness, and the backlog keeps rotating until every row
+	// has had its turn.
+	for round := 2; q.calls.Load() < total && round <= 4; round++ {
+		if _, err := sweep.SweepExpired(ctx, now.Add(time.Duration(round)*time.Minute)); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
 	}
-	if got := q.calls.Load(); got != total {
-		t.Fatalf("the next round must pick up the remainder, got %d of %d", got, total)
+	if got := q.calls.Load(); got < total {
+		t.Fatalf("the rounds must reach every row, got %d of %d", got, total)
+	}
+	var tasks []model.VideoTask
+	if err := f.db.Find(&tasks).Error; err != nil {
+		t.Fatalf("reload rows: %v", err)
+	}
+	if len(tasks) != total {
+		t.Fatalf("every seeded row must still exist, got %d", len(tasks))
+	}
+	for _, task := range tasks {
+		if task.LastPolledAt == nil {
+			t.Fatalf("the rotation must reach %s: a row the cap keeps skipping starves", task.ID)
+		}
+		if q.callsByTask[task.ProviderTaskID] < 1 {
+			t.Fatalf("the rotation must query %s at least once, got %d", task.ProviderTaskID, q.callsByTask[task.ProviderTaskID])
+		}
 	}
 }
 

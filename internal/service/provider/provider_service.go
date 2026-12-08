@@ -1243,6 +1243,16 @@ func (s *ProviderService) SetProviderKeyStatus(providerID, keyID uint, enabled b
 // per-id state (key cooldowns, breaker, sticky bindings) is left to expire
 // on its own; entries nothing matches against are harmless.
 func (s *ProviderService) DeleteProvider(id uint) error {
+	// The cascade removes the provider row and its keys, and after it no
+	// round can ever resolve a key to ask the upstream with — the sweep's
+	// later rounds find no provider row and the querier answers those
+	// retirements in band. The tasks' last chance at an answer is now, so
+	// the in-flight rows are asked upstream once, best effort, before the
+	// cascade: a completion the vendor already finished settles instead of
+	// retiring unbilled.
+	if s.videoRetirer != nil {
+		_ = s.videoRetirer.SweepProviderTasks(context.Background(), id, time.Now().UTC())
+	}
 	deleted, err := repository.DeleteProviderCascade(s.db, id)
 	if err != nil {
 		return err
@@ -1262,6 +1272,19 @@ func (s *ProviderService) DeleteProvider(id uint) error {
 // the missing and the cross-provider key, reported identically so a caller
 // cannot probe which provider a key ID belongs to.
 func (s *ProviderService) DeleteProviderKey(providerID, keyID uint) error {
+	// The last-key check runs BEFORE the delete: the query round the
+	// expiry is preceded by resolves a key through the very rows being
+	// deleted, so it must run while the credentials still exist — after
+	// the delete there is nothing to resolve and every query soft-fails,
+	// making the round a no-op exactly when it matters. One key remaining
+	// names the key about to go as the provider's last; a count error
+	// keeps the whole round best-effort, the shape it has always had.
+	remainingBefore, countErr := repository.CountProviderKeysByProvider(s.db, providerID)
+	deletingLastKey := countErr == nil && remainingBefore == 1
+	if deletingLastKey && s.videoRetirer != nil {
+		_ = s.videoRetirer.SweepProviderTasks(context.Background(), providerID, time.Now().UTC())
+	}
+
 	deleted, err := repository.DeleteProviderKey(s.db, providerID, keyID)
 	if err != nil {
 		return err
@@ -1274,18 +1297,11 @@ func (s *ProviderService) DeleteProviderKey(providerID, keyID uint) error {
 	// instead of leaving every task to age out at its zombie horizon. With
 	// keys remaining, polling still works and nothing is expired. The -1
 	// sentinel exempts no destination version — there is no key for any of
-	// them.
+	// them. The expiry buries only what the pre-delete query round left
+	// non-terminal: a completion the vendor already finished settled
+	// instead of expiring unbilled, and a query that failed confirmed
+	// nothing — this hook's expiry is its caller's last word on the row.
 	if remaining, rerr := repository.CountProviderKeysByProvider(s.db, providerID); rerr == nil && remaining == 0 {
-		// Nothing can poll this provider's tasks anymore. Before the
-		// expiry, the in-flight rows are asked upstream once, best effort:
-		// with the credentials gone the poll usually has no key to ask
-		// with (the query soft-fails and the row expires blind, the only
-		// option left), but a vendor that already finished a task may
-		// still answer one through whatever the querier can resolve —
-		// and that completion settles instead of expiring unbilled.
-		if s.videoRetirer != nil {
-			_ = s.videoRetirer.SweepProviderTasks(context.Background(), providerID, time.Now().UTC())
-		}
 		_, _ = repository.ExpireProviderInFlightVideoTasks(s.db, providerID, -1, time.Now().UTC())
 	}
 	return nil

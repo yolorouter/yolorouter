@@ -697,7 +697,7 @@ func (s *Service) BridgeVideoTask(runCtx context.Context, key *model.APIKey, req
 	ticker := time.NewTicker(videoBridgeTick)
 	defer ticker.Stop()
 	for {
-		task, err := s.videoTasks.Get(waitCtx, key.ID, taskID, time.Now())
+		task, err := s.videoTasks.Get(waitCtx, key.ID, taskID, time.Now().UTC())
 		switch {
 		case err == nil && task != nil:
 			switch task.Status {
