@@ -28,6 +28,20 @@ refused at the gateway. The way out is the first entry under Changed.
   the same reason: it was not among the MiniMax video models the
   gateway recognized.
 
+- Video probes land as recorded, billed jobs: every accepted probe render —
+  the probe a candidate mapping runs when you save it, key verification, the
+  background auto-recovery loop — writes the same task row a routed caller's
+  submit writes (source `probe`, the submitting credential's display suffix,
+  the probe's own resolution and duration as the pricing axes), the
+  background sweep settles it when the upstream finishes the render, and no
+  key's budget ever moves. A probe of a stored candidate prices its row on
+  that candidate's purchase side, at the tier the resolution word names —
+  a vendor's own spelling of a tier included, so a MiniMax probe ask for 768P
+  prices the 720P rung. The probes themselves are also tuned to the cheapest
+  legal ask per model: the Ark probe asks 480p (was 720p), and DashScope's
+  wan families ask 480P for 2 seconds (`wan3.0`) and 720P for 2 seconds
+  (`wan2.7`) instead of one flat 720P, 4-second ask.
+
 ### Changed
 
 - A 480P-tier ask on `MiniMax-H3` is refused at the gateway with a 400
@@ -49,6 +63,42 @@ refused at the gateway. The way out is the first entry under Changed.
   for a 480P, 4-second generation — the cheapest legal combination for
   either model. A mapping under either name is verified by this probe, and
   so is a key when the chat probe cannot serve the model.
+
+- A video task nobody polls is still settled: the gateway's background
+  sweeper now queries tasks that are due for a poll (at most 50 per round,
+  claimed so a client polling the same task never doubles up), settles the
+  completions it finds, and back-fills the request row with the settled
+  cost. A client that stops polling no longer leaves a delivered render
+  unbilled until the 7-day horizon. Expiry is tightened with it: a task
+  past its horizon is expired only after a query confirms it still
+  non-terminal, so "expired jobs bill nothing" stays true as a verified
+  conclusion rather than the default for tasks nobody asked about.
+
+- A completed task whose upstream answer names a different model as the one
+  that actually rendered it (`usage.served_model` — the DashScope downgrade
+  shape, where a busy prime model is served by its standard sibling) settles
+  at that model's own price for the task's tier: the task's charge and the
+  request row's cost and pricing snapshot move together. When that model
+  prices nothing usable on the same provider, the recorded submission
+  snapshot decides and the task row carries a fallback annotation. An
+  answer with no served model, or the submitted model's own name, bills
+  as before.
+
+- A DashScope (wan) task whose terminal answer reports no duration bills the
+  seconds the request asked for — the same fallback the Ark, Kling and
+  MiniMax pollers already had, so all four video dialects now share it.
+  Answers that do report a duration keep billing at millisecond precision.
+
+- A submit whose price cannot be represented — a unit price beyond the
+  largest amount the ledger can hold, with no seconds small enough to
+  fit — is refused with a 400 and a plain-language message instead of
+  reserving nothing and proceeding; when a healthy alternative exists, the
+  overflowing candidate is skipped before the upstream sees anything. The
+  settlement side is unchanged.
+
+- Error code 12114 now says one thing: a video model's mapping bills in a
+  mode that cannot settle video. A mapping with no price table answers the
+  new code 12115. Both carry their console dictionary entries.
 
 ## [0.3.0] - 2026-12-06
 

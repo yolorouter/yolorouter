@@ -46,7 +46,7 @@ the box; switch to PostgreSQL when you want it.
 - **Upstream key pool.** Give each provider a pool of upstream keys and load spreads across it round-robin. A rate-limited key is benched for its `Retry-After` window (later requests walk healthier keys first); unauthorized or quota-exhausted keys are taken out until a retest passes.
 - **One-click model import.** After you add a provider, the gateway fetches its live model catalogue — tick the models you want and import them all at once. Every imported mapping is verified against the real upstream in the background and auto-enabled when it passes — unpriced mappings, and mappings whose model outputs images or video, wait for a price and a manual enable; failures keep their diagnostic for a one-click retest. Suggested prices come from a community-maintained [price catalog](https://github.com/yolorouter/price-catalog) that refreshes daily, so most models arrive pre-priced.
 - **Model pricing at a glance.** The models list carries the full pricing surface: a price column shows the lowest priced input across each model's provider mappings, with an unpriced count badge when mappings still carry no price and a filter switch that narrows the list to models with unpriced candidates. Expanding a row turns it into the comparison surface — candidates sorted by price with the cheapest one tagged. Edit a single row through the same editor the mapping tables use, or adjust in bulk: tick models, scale by a factor or reset to suggested prices, previewing every before/after before the server commits them in one audited transaction.
-- **Model aliasing.** Callers request a stable public name; each provider candidate maps it to whatever model id that provider actually expects. Candidate mappings are probed against the real upstream when you save them, so a typo is caught at configuration time, not at 3 a.m.
+- **Model aliasing.** Callers request a stable public name; each provider candidate maps it to whatever model id that provider actually expects. Candidate mappings are probed against the real upstream when you save them, so a typo is caught at configuration time, not at 3 a.m. A video probe is a real, billable render — the gateway keeps it to the cheapest legal size and duration the model allows, records the cost like any video job's, and never charges it to a key's budget.
 - **Image & video generation.** The OpenAI Images and Videos APIs are served beside chat. Images bill per delivered image through a quality×size price table (or by tokens); videos are a job dialect — `POST /v1/videos` returns a pollable job, settlement charges per second or per million tokens against a resolution-tiered price table when completion is observed, and a key's budget reserves every in-flight job's priced bound. Providers whose native media APIs are not OpenAI-shaped are spoken natively: DashScope (wan video, qwen-image), Volcengine Ark (Seedance video), Kling (`kling-3.0`- and `kling-4.0`-family video, `kling-v3` images, and the multi-reference Omni pair — caller-side kling-native fields like `image_list` ride through verbatim), and MiniMax (`MiniMax-H3`, `MiniMax-H3-Max`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite` video through the V2 task API — text-to-video and first-frame image-to-video; note H3-Max generates 5-to-15-second clips, so a 4-second ask is refused for that model; the same host serves the chat dialect, so key verification falls back to the video probe when the chat probe cannot serve the model). Keys on media-only accounts are verified through real media probes when a chat probe cannot serve the model.
 - **Vision fallback.** Let text-only models "see". Mark a model as unable to read images and pick a vision model in the console; images in incoming requests are described by the vision model and forwarded as text, transparently to the caller, on every ingress protocol. With no vision model configured, images degrade to a clear placeholder instead of an upstream error.
 - **Streaming done right.** Key rotation and failover happen *before* the first byte reaches the client; once streaming starts, the provider is locked in. Content from two providers is never stitched into one response.
@@ -278,11 +278,14 @@ or a `size` not spelled as above, is refused locally with a 400
 Billing runs in one of two modes, whichever the routed mapping declares. Both
 price by resolution tier from a price table keyed by the four tiers, plus a
 catch-all tier, but the unit belongs to the mode — per second in one, per
-million tokens in the other. The per-second mode settles once, when
-completion is first observed, charging the duration observed on the completed
-task at millisecond precision against the tier's price per second, read from
-the price the task recorded at submission — a 5.5-second delivery bills 5.5
-seconds; failed, cancelled, and expired jobs bill nothing. The
+million tokens in the other. The per-second mode settles once — when
+completion is first observed, or within minutes of it for a task nobody
+polls, collected by the gateway's background sweep — charging the duration
+observed on the completed task at millisecond precision against the tier's
+price per second, read from the price the task recorded at submission, or
+from the price of the model the upstream names as the one that actually
+rendered the task — a 5.5-second delivery bills 5.5 seconds; failed,
+cancelled, and expired jobs bill nothing. The
 per-million-tokens mode serves upstreams that report a token count for the
 finished task (the Ark Seedance family): the table prices each tier per
 million tokens, the bill is that token count times the tier's price, and it
@@ -330,7 +333,9 @@ when no other route can serve it. `MiniMax-H3-Max`, `MiniMax-H3-Highspeed`
 and `MiniMax-H3-Lite` cover the 480P and 720P tiers (720P renders as 768P)
 — 5–15 second clips on H3-Max, 4–15 on Highspeed and Lite — and their
 1080P and 4K tiers are refused locally. Task queries are answerable for
-7 days — beyond that a pending job expires unbilled — and finished-clip
+7 days — a job past that window is queried once more before it expires:
+if the query lands its completion, it bills as usual; only a job the
+query confirms still unfinished expires unbilled — and finished-clip
 links are time-limited (the vendor states no duration), so download or
 re-host promptly. Video generation on MiniMax bills the pay-as-you-go
 balance (Token Plan subscriptions, credit packs, and the Hailuo video
