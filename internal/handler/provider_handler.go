@@ -10,6 +10,7 @@ import (
 
 	"github.com/yolorouter/yolorouter/internal/audit"
 	"github.com/yolorouter/yolorouter/internal/middleware"
+	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/service/provider"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
 	"github.com/yolorouter/yolorouter/pkg/response"
@@ -491,7 +492,7 @@ func PostProviderKeysTestAll(svc *provider.ProviderService) gin.HandlerFunc {
 // list), and nothing else. The plaintext never enters the document in any
 // form — the row must identify WHICH key was exposed without quoting it.
 func revealDetail(plaintext string) string {
-	detail, err := audit.RedactDetail(map[string]any{"key_suffix": provider.KeySuffixFor(plaintext)})
+	detail, err := audit.RedactDetail(map[string]any{"key_suffix": model.KeySuffixFor(plaintext)})
 	if err != nil {
 		// A map of one string cannot fail to marshal; an error here means
 		// the redaction pipeline refused the document, and a reveal row

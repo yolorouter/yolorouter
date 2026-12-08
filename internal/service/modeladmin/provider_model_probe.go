@@ -78,7 +78,11 @@ func (s *ModelService) ProbeProviderModel(ctx context.Context, providerID uint, 
 	ctx = gateway.WithUpstreamProxyStance(ctx, gateway.UpstreamProxyStance{Mode: provider.ProxyMode, URL: provider.ProxyURL})
 	proto := providerproto.TypeOf(provider.ProviderType)
 
-	report, err := s.runCandidateProbes(ctx, proto, provider.BaseURL, plaintext, providerModelName, shape)
+	report, err := s.runCandidateProbes(ctx, proto, provider.BaseURL, plaintext, providerModelName, shape, providerclient.VideoProbeScope{
+		ProviderID:         providerID,
+		DestinationVersion: provider.DestinationVersion,
+		ProviderKeyID:      model.KeySuffixFor(plaintext),
+	})
 	if err != nil {
 		return ProviderModelProbe{}, err
 	}

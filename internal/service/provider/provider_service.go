@@ -19,6 +19,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/repository"
 	"github.com/yolorouter/yolorouter/internal/service/modeladmin"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient"
+	"github.com/yolorouter/yolorouter/internal/service/videoprobe"
 	"github.com/yolorouter/yolorouter/pkg/crypto"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
 )
@@ -313,31 +314,11 @@ func keyPrefixFor(plaintext string) string {
 	return string(runes[:n])
 }
 
-// keySuffixExposed is how many trailing characters KeySuffixFor stores in
-// plaintext — the column this derives for is display metadata (telling
-// near-identical keys apart), and four trailing characters of a credential
-// whose accept-time minimum is far longer reveals nothing an attacker can
-// work with, the same reasoning that already exposes up to ten leading
-// ones.
-const keySuffixExposed = 4
-
-// KeySuffixFor computes the key_suffix: the last keySuffixExposed
-// characters of the plaintext, or nothing for a key so short that the
-// suffix would span (nearly) all of it — a suffix must never become a
-// second copy of the whole secret. Exported because the startup backfill
-// pass derives legacy rows' suffixes through the exact same rule the
-// insert path uses, so a backfilled column can never disagree with a
-// freshly written one.
-func KeySuffixFor(plaintext string) string {
-	// Rune-sliced for the same reason keyPrefixFor is: a byte-sliced
-	// suffix could split a multi-byte character and round-trip through
-	// JSON as U+FFFD.
-	runes := []rune(plaintext)
-	if len(runes) <= keySuffixExposed {
-		return ""
-	}
-	return string(runes[len(runes)-keySuffixExposed:])
-}
+// keySuffixFor derives the provider key display suffix. The one rule
+// lives in model.KeySuffixFor (the probe task rows record it too, and the
+// startup backfill pass reads the same rule); this alias keeps this
+// file's call sites reading the way they always have.
+func keySuffixFor(plaintext string) string { return model.KeySuffixFor(plaintext) }
 
 func (s *ProviderService) ListProviders() ([]ProviderView, error) {
 	providers, err := repository.ListProviders(s.db)
@@ -421,7 +402,7 @@ func (s *ProviderService) CreateProvider(ctx context.Context, input CreateProvid
 		CreatedAt: now, UpdatedAt: now,
 	}
 	key := &model.ProviderKey{
-		Label: input.KeyLabel, EncryptedKey: encryptedKey, KeyPrefix: keyPrefixFor(input.KeyPlaintext), KeySuffix: KeySuffixFor(input.KeyPlaintext), TestModel: input.TestModel,
+		Label: input.KeyLabel, EncryptedKey: encryptedKey, KeyPrefix: keyPrefixFor(input.KeyPlaintext), KeySuffix: keySuffixFor(input.KeyPlaintext), TestModel: input.TestModel,
 		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusDisabled,
 		VerificationStatus:           model.VerificationStatusUntested,
 		AuthorizedDestinationVersion: 1, ConfigVersion: 1, TestGeneration: 1,
@@ -694,7 +675,7 @@ func (s *ProviderService) CreateProviderKey(ctx context.Context, providerID uint
 		}
 		key = &model.ProviderKey{
 			ProviderID: providerID, Label: input.Label, EncryptedKey: encryptedKey, KeyPrefix: keyPrefixFor(input.Plaintext),
-			KeySuffix: KeySuffixFor(input.Plaintext), TestModel: input.TestModel,
+			KeySuffix: keySuffixFor(input.Plaintext), TestModel: input.TestModel,
 			SortOrder: nextOrder, ManagementStatus: model.ProviderKeyStatusDisabled,
 			VerificationStatus: model.VerificationStatusUntested,
 			CreatedAt:          now, UpdatedAt: now,
@@ -770,7 +751,11 @@ func (s *ProviderService) verifyKeyAllDestinations(ctx context.Context, provider
 	// green by quietly bypassing it.
 	ctx = gateway.WithUpstreamProxyStance(ctx, gateway.UpstreamProxyStance{Mode: provider.ProxyMode, URL: provider.ProxyURL})
 	targets := providerproto.VerificationTargets(provider.ProviderType, provider.ProtocolEndpoints, provider.BaseURL)
-	return s.verifyTargets(ctx, targets, plaintext, testModel)
+	return s.verifyTargets(ctx, targets, plaintext, testModel, providerclient.VideoProbeScope{
+		ProviderID:         provider.ID,
+		DestinationVersion: provider.DestinationVersion,
+		ProviderKeyID:      keySuffixFor(plaintext),
+	})
 }
 
 // verifyTargets tests the plaintext credential against EVERY
@@ -795,7 +780,13 @@ func (s *ProviderService) verifyKeyAllDestinations(ctx context.Context, provider
 // non-overwriting result and leave the key wrongly Passed/Enabled/routable to
 // the rejected destination. Picking the most severe result guarantees any
 // decisive failure anywhere demotes the key to Failed.
-func (s *ProviderService) verifyTargets(ctx context.Context, targets []providerproto.VerificationTarget, plaintext, testModel string) (providerclient.TestResult, []KeyTestTargetResult, error) {
+//
+// probeScope is the identity the video arm's probe rows carry: which
+// provider (if one exists yet — the preview probes nothing stored) and
+// which credential suffix the submit used. The video probe's accepted
+// submits are real renders the vendor bills for, so each one lands as a
+// probe task row through the recorder this scope feeds.
+func (s *ProviderService) verifyTargets(ctx context.Context, targets []providerproto.VerificationTarget, plaintext, testModel string, probeScope providerclient.VideoProbeScope) (providerclient.TestResult, []KeyTestTargetResult, error) {
 	var chosen providerclient.TestResult
 	perTarget := make([]KeyTestTargetResult, 0, len(targets))
 	chosenSeverity := -1
@@ -846,7 +837,14 @@ func (s *ProviderService) verifyTargets(ctx context.Context, targets []providerp
 			}
 			verified := false
 			if providerclient.MediaDialectBase(tgt.URL) {
-				res, err := s.client.TestVideoGeneration(ctx, tgt.URL, plaintext, testModel)
+				// The video arm's submits render and bill for real, so
+				// this arm is the one that carries the probe recorder: an
+				// accepted submit lands as a probe task row (source
+				// 'probe', no owning key) and its first query updates
+				// that row. Only video probes write task rows; the image
+				// and speech arms run without a recorder.
+				probeCtx := providerclient.WithVideoProbeRecorder(ctx, videoprobe.NewProbeTaskRecorder(s.db, probeScope))
+				res, err := s.client.TestVideoGeneration(probeCtx, tgt.URL, plaintext, testModel)
 				verified = tryArm(res, err, "the video task dialect (submit + task query)")
 				if !verified {
 					res, err = s.client.TestImageGeneration(ctx, tgt.URL, plaintext, testModel)
@@ -1137,7 +1135,7 @@ func (s *ProviderService) UpdateProviderKey(ctx context.Context, providerID, key
 	// observe new ciphertext still paired with the OLD credential's
 	// config_version/verification_status).
 	configVersion, testGeneration, snapshotVersion, err := repository.SwapProviderKeyPlaintext(s.db, keyID,
-		input.Label, input.TestModel, encryptedKey, keyPrefixFor(*input.Plaintext), KeySuffixFor(*input.Plaintext), model.ProviderKeyStatusDisabled, now)
+		input.Label, input.TestModel, encryptedKey, keyPrefixFor(*input.Plaintext), keySuffixFor(*input.Plaintext), model.ProviderKeyStatusDisabled, now)
 	if err != nil {
 		if repository.IsUniqueViolation(err) {
 			return nil, errcode.ErrProviderKeyLabelTaken
@@ -1300,7 +1298,12 @@ func (s *ProviderService) TestKeyPreview(ctx context.Context, baseURL, apiKey, m
 	// sorts the extra protocols itself, so both resolve to the same
 	// destinations in the same order.
 	targets := providerproto.VerificationTargets(validatedType, protocolEndpoints, baseURL)
-	return s.verifyTargets(ctx, targets, apiKey, model)
+	// Nothing is stored yet — no provider row, no key row — so the scope
+	// carries only the credential's display suffix: a preview's video
+	// probe row is identified by its own arguments and that tail.
+	return s.verifyTargets(ctx, targets, apiKey, model, providerclient.VideoProbeScope{
+		ProviderKeyID: keySuffixFor(apiKey),
+	})
 }
 
 // ListModelsPreview fetches the upstream model catalogue for a candidate

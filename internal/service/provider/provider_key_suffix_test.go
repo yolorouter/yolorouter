@@ -33,13 +33,13 @@ func TestKeySuffixForDerivation(t *testing.T) {
 		{"multi-byte runes are not split", "sk-αβγδxyzwщ", "yzwщ"},
 	}
 	for _, tc := range cases {
-		if got := KeySuffixFor(tc.plaintext); got != tc.want {
+		if got := model.KeySuffixFor(tc.plaintext); got != tc.want {
 			t.Errorf("%s: KeySuffixFor = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 	// Valid UTF-8 round-trip: a byte-sliced suffix of multi-byte text would
 	// be invalid UTF-8 and marshal through JSON as U+FFFD.
-	if got := KeySuffixFor("sk-αβγδxyzwщ"); !utf8.ValidString(got) {
+	if got := model.KeySuffixFor("sk-αβγδxyzwщ"); !utf8.ValidString(got) {
 		t.Errorf("suffix %q is not valid UTF-8", got)
 	}
 }

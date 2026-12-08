@@ -98,6 +98,33 @@ type Provider struct {
 
 func (Provider) TableName() string { return "providers" }
 
+// keySuffixExposed is how many trailing characters KeySuffixFor stores in
+// the key_suffix column — display metadata (telling near-identical keys
+// apart), not secret material: four trailing characters of a credential
+// whose accept-time minimum is far longer reveals nothing an attacker can
+// work with, the same reasoning that already exposes up to ten leading
+// ones.
+const keySuffixExposed = 4
+
+// KeySuffixFor computes the key_suffix: the last keySuffixExposed
+// characters of the plaintext, or nothing for a key so short that the
+// suffix would span (nearly) all of it — a suffix must never become a
+// second copy of the whole secret. Every writer of the column — the key
+// insert path, the startup backfill pass that derives legacy rows'
+// suffixes, the probe task rows that record which credential submitted —
+// goes through this one rule, so a backfilled or recorded suffix can
+// never disagree with a freshly written one.
+func KeySuffixFor(plaintext string) string {
+	// Rune-sliced for the same reason the key prefix derivation is: a
+	// byte-sliced suffix could split a multi-byte character and
+	// round-trip through JSON as U+FFFD.
+	runes := []rune(plaintext)
+	if len(runes) <= keySuffixExposed {
+		return ""
+	}
+	return string(runes[len(runes)-keySuffixExposed:])
+}
+
 // ProviderKey is one upstream API key belonging to a Provider's key pool.
 // EncryptedKey is never serialized; KeyPrefix and KeySuffix (first/last
 // few characters of the plaintext) are the display-safe representations.

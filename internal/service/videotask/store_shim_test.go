@@ -141,27 +141,46 @@ func (s *testStore) ListUnbilledCompletedVideoTasks(ctx context.Context) ([]rows
 }
 
 func videoToModel(t *rows.VideoTask) *model.VideoTask {
-	return &model.VideoTask{ID: t.ID, APIKeyID: t.APIKeyID, ModelID: t.ModelID, ModelName: t.ModelName,
+	var keyID *uint
+	if t.APIKeyID != 0 {
+		owned := t.APIKeyID
+		keyID = &owned
+	}
+	var credentialSuffix *string
+	if t.ProviderKeyID != "" {
+		suffix := t.ProviderKeyID
+		credentialSuffix = &suffix
+	}
+	return &model.VideoTask{ID: t.ID, APIKeyID: keyID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
+		Source: t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
 }
 
 func videoFromModel(t *model.VideoTask) *rows.VideoTask {
-	return &rows.VideoTask{ID: t.ID, APIKeyID: t.APIKeyID, ModelID: t.ModelID, ModelName: t.ModelName,
+	out := &rows.VideoTask{ID: t.ID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
 		Status: t.Status, ErrorCode: t.ErrorCode, ErrorMessage: t.ErrorMessage, RequestSnapshot: t.RequestSnapshot,
 		Size: t.Size, Seconds: t.Seconds, ResultURL: t.ResultURL, CoverURL: t.CoverURL, UsageSeconds: t.UsageSeconds,
 		UsageMs: t.UsageMS, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
+		Source: t.Source, ServedModel: t.ServedModel,
 		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
+	if t.APIKeyID != nil {
+		out.APIKeyID = *t.APIKeyID
+	}
+	if t.ProviderKeyID != nil {
+		out.ProviderKeyID = *t.ProviderKeyID
+	}
+	return out
 }
 
 // The observed-usage columns must survive the shim's row conversions in

@@ -696,6 +696,24 @@ var isMiniMaxSpeechBase = audio.MiniMaxSpeechBase
 // reason isArkBase is.
 var isMiniMaxBase = videos.IsMiniMaxBase
 
+// ReplaceArkBaseDetectorForTest swaps the Ark base detector and returns
+// the restore that puts the production one back. The var above is the
+// seam this package's own tests already use; it is exported for the
+// CROSS-package tests (the key-verification probe rows', which run the
+// whole verification chain against a local stub) because they face the
+// same wall those in-package tests do: a local httptest upstream never
+// carries the real hostname, so the ark branch cannot be exercised
+// against a live stub without pointing the detector at the stub's URL.
+// Only the Ark detector is exposed — the ark branch has no model-name
+// gate, so one override opens the whole submit-then-poll dialect to a
+// stub without touching any other dialect's routing. Production callers
+// never touch it; tests must defer the restore.
+func ReplaceArkBaseDetectorForTest(detector func(string) bool) (restore func()) {
+	prev := isArkBase
+	isArkBase = detector
+	return func() { isArkBase = prev }
+}
+
 // TestImageGeneration probes a mapping the way an image request actually
 // reaches the provider: the images endpoint on the provider's base, a
 // minimal prompt. A DashScope-compatible base is the exception the

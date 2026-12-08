@@ -778,10 +778,12 @@ func (s *Service) VideoContent(ctx context.Context, requestID string, viewerID u
 		return nil, "", false
 	}
 	task, err := repository.FindVideoTaskByRequestID(s.db, requestID)
-	if err != nil {
+	if err != nil || task.APIKeyID == nil {
+		// A nil owning key is a probe row: it belongs to no account, so
+		// there is no viewer to authorize and nothing to serve.
 		return nil, "", false
 	}
-	key, err := repository.FindAPIKeyByID(s.db, task.APIKeyID)
+	key, err := repository.FindAPIKeyByID(s.db, *task.APIKeyID)
 	if err != nil || key.UserID != viewerID {
 		return nil, "", false
 	}

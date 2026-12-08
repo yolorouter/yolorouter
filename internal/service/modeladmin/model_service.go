@@ -24,6 +24,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/providerproto"
 	"github.com/yolorouter/yolorouter/internal/repository"
 	"github.com/yolorouter/yolorouter/internal/service/providerclient"
+	"github.com/yolorouter/yolorouter/internal/service/videoprobe"
 	"github.com/yolorouter/yolorouter/pkg/crypto"
 	"github.com/yolorouter/yolorouter/pkg/errcode"
 )
@@ -871,7 +872,12 @@ const (
 // misleading "not supported" for a mapping that is simply misconfigured. Once
 // the fundamentals hold the remaining two are independent, so they run together
 // to keep the admin's wait to two round trips rather than three.
-func (s *ModelService) runCandidateProbes(ctx context.Context, proto protocols.ProtocolID, baseURL, apiKey, providerModelName string, shape probeShape) (CandidateTestReport, error) {
+//
+// probeScope is the identity the video arm's probe rows carry: every
+// mapping probe path funnels through here, so every entry — retest,
+// test-and-create, enable, queue, standalone — records its accepted video
+// submits as probe task rows through the one stamping below.
+func (s *ModelService) runCandidateProbes(ctx context.Context, proto protocols.ProtocolID, baseURL, apiKey, providerModelName string, shape probeShape, probeScope providerclient.VideoProbeScope) (CandidateTestReport, error) {
 	var report CandidateTestReport
 
 	// An image-only or video-only model is probed the way traffic reaches
@@ -887,7 +893,11 @@ func (s *ModelService) runCandidateProbes(ctx context.Context, proto protocols.P
 	case probeShapeImage:
 		basic, err = s.client.TestImageGeneration(ctx, baseURL, apiKey, providerModelName)
 	case probeShapeVideo:
-		basic, err = s.client.TestVideoGeneration(ctx, baseURL, apiKey, providerModelName)
+		// The video arm's submits render and bill for real, so this arm
+		// is the one that carries the probe recorder: an accepted submit
+		// lands as a probe task row (source 'probe', no owning key) and
+		// its first query updates that row.
+		basic, err = s.client.TestVideoGeneration(providerclient.WithVideoProbeRecorder(ctx, videoprobe.NewProbeTaskRecorder(s.db, probeScope)), baseURL, apiKey, providerModelName)
 	case probeShapeAudio:
 		basic, err = s.client.TestSpeechGeneration(ctx, baseURL, apiKey, providerModelName)
 	default:
@@ -993,8 +1003,12 @@ func (s *ModelService) candidateModelID(candidateID uint) uint {
 // probeCandidateMapping resolves the provider, its highest-priority usable key
 // and the effective upstream model name, then probes the mapping. modelID
 // names the parent model row, which is where the modality — and therefore
-// which probe to run — is declared.
-func (s *ModelService) probeCandidateMapping(ctx context.Context, modelID, providerID uint, providerModelName string) (CandidateTestReport, error) {
+// which probe to run — is declared. candidateID names the stored candidate
+// row the probe is aimed at, zero when the probe runs before any row
+// exists (test-and-create): the probe task rows carry it, because it is
+// what a probe row prices from and what a later question about "which
+// candidate did that probe test" joins through.
+func (s *ModelService) probeCandidateMapping(ctx context.Context, modelID, candidateID, providerID uint, providerModelName string) (CandidateTestReport, error) {
 	provider, err := repository.FindProviderByID(s.db, providerID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1025,7 +1039,13 @@ func (s *ModelService) probeCandidateMapping(ctx context.Context, modelID, provi
 	// rides the provider's proxy stance so what it measures is the channel
 	// routed traffic through this candidate will actually use.
 	ctx = gateway.WithUpstreamProxyStance(ctx, gateway.UpstreamProxyStance{Mode: provider.ProxyMode, URL: provider.ProxyURL})
-	return s.runCandidateProbes(ctx, providerproto.TypeOf(provider.ProviderType), provider.BaseURL, plaintext, providerModelName, shape)
+	return s.runCandidateProbes(ctx, providerproto.TypeOf(provider.ProviderType), provider.BaseURL, plaintext, providerModelName, shape, providerclient.VideoProbeScope{
+		ProviderID:         providerID,
+		ModelID:            modelID,
+		CandidateID:        candidateID,
+		DestinationVersion: provider.DestinationVersion,
+		ProviderKeyID:      model.KeySuffixFor(plaintext),
+	})
 }
 
 // TestAndCreateCandidate probes a mapping and only then decides whether to
@@ -1081,7 +1101,7 @@ func (s *ModelService) TestAndCreateCandidate(ctx context.Context, modelID uint,
 		return nil, err
 	}
 
-	report, err := s.probeCandidateMapping(ctx, modelID, input.ProviderID, providerModelName)
+	report, err := s.probeCandidateMapping(ctx, modelID, 0, input.ProviderID, providerModelName)
 	if err != nil {
 		// The probe could not run at all — no verified key on the provider yet, or
 		// the provider vanished. Asking to enable cannot be honoured, so the
@@ -1651,7 +1671,7 @@ func (s *ModelService) probeAndCommitExistingCandidate(
 	expectedManagementStatus int, expectedProbeRunID, probeRunID string, enableIfPassed, enableWhenArmed bool,
 	expectedRowUpdatedAt time.Time, now time.Time,
 ) (report CandidateTestReport, applied, ran bool, err error) {
-	report, err = s.probeCandidateMapping(ctx, s.candidateModelID(candidateID), providerID, providerModelName)
+	report, err = s.probeCandidateMapping(ctx, s.candidateModelID(candidateID), candidateID, providerID, providerModelName)
 	if err != nil {
 		return report, false, false, err
 	}
@@ -2223,7 +2243,7 @@ func (s *ModelService) RetestModelCandidate(ctx context.Context, id uint, now ti
 		}
 		return nil, false, err
 	}
-	report, err := s.probeCandidateMapping(ctx, candidate.ModelID, candidate.ProviderID, candidate.ProviderModelName)
+	report, err := s.probeCandidateMapping(ctx, candidate.ModelID, candidate.ID, candidate.ProviderID, candidate.ProviderModelName)
 	if err != nil {
 		return nil, false, err
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/yolorouter/yolorouter/internal/audit"
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/repository"
-	"github.com/yolorouter/yolorouter/internal/service/provider"
 	"github.com/yolorouter/yolorouter/internal/testutil"
 	"github.com/yolorouter/yolorouter/pkg/crypto"
 )
@@ -45,7 +44,7 @@ func seedRevealProvider(t *testing.T, f *auditFixture, plaintexts ...string) (ui
 		}
 		k := &model.ProviderKey{
 			ProviderID: p.ID, Label: fmt.Sprintf("key-%02d", i), EncryptedKey: encrypted,
-			KeyPrefix: "sk-reveal-", KeySuffix: provider.KeySuffixFor(plaintext), TestModel: "gpt-4o-mini",
+			KeyPrefix: "sk-reveal-", KeySuffix: model.KeySuffixFor(plaintext), TestModel: "gpt-4o-mini",
 			SortOrder: i + 1, ManagementStatus: model.ProviderKeyStatusEnabled,
 			VerificationStatus: model.VerificationStatusUntested, CreatedAt: now, UpdatedAt: now,
 		}

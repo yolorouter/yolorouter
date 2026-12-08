@@ -156,7 +156,12 @@ type APIKey struct {
 // VideoTask is the asynchronous job resource the video modality creates
 // and the poll side renders.
 type VideoTask struct {
-	ID                 string
+	ID string
+	// APIKeyID owns the task; zero reads as "belongs to no key" — the
+	// probe rows, whose ownership fields are the probe's own arguments
+	// and which no key-scoped read may ever match. The stored column is
+	// NULL for those; this vocabulary keeps the plain word so the
+	// ownership arithmetic never changes shape.
 	APIKeyID           uint
 	ModelID            uint
 	ModelName          string
@@ -175,6 +180,13 @@ type VideoTask struct {
 	ResultURL          string
 	CoverURL           string
 	UsageSeconds       int
+	// Source is where the task came from: 'relay' is a routed caller
+	// request (every row's historical default), 'probe' a submit the
+	// gateway itself made and now records as billing evidence.
+	Source string
+	// ProviderKeyID is the display suffix of the provider credential a
+	// probe submitted with; empty on relay rows for now.
+	ProviderKeyID string
 	// UsageMs and UsageTokens are the observed-usage columns written at
 	// completion: the duration the upstream reported a completed job by,
 	// at the precision it reported (NULL when nothing was observed), and
@@ -184,7 +196,12 @@ type VideoTask struct {
 	// the submit priced the task with. Empty on unpriced rows and rows
 	// created before the column — and empty reads as the legacy
 	// "seconds × stored rate" settlement, never as a zero unit price.
-	PricingSnapshot     string
+	PricingSnapshot string
+	// ServedModel is the upstream's own account of the model that
+	// actually rendered the task, when its answer names one (nil = never
+	// stated). Carried by the row's shape onward; nothing writes or reads
+	// it yet.
+	ServedModel         *string
 	UsageTokens         *int64
 	EstimatedMicros     int64
 	Billed              bool
@@ -232,6 +249,13 @@ const (
 	VideoTaskFailed     = "failed"
 	VideoTaskExpired    = "expired"
 	VideoTaskCancelled  = "cancelled"
+
+	// VideoTaskSourceRelay is a task a routed caller request created —
+	// the historical kind, and the stored default. VideoTaskSourceProbe
+	// is a task the gateway's own probe submitted, recorded so a real,
+	// vendor-billed render has a row to be reconciled against.
+	VideoTaskSourceRelay = "relay"
+	VideoTaskSourceProbe = "probe"
 
 	RequestLogSourceVisionFallback = "vision_fallback"
 	RequestLogSourcePlayground     = "playground"
@@ -423,6 +447,26 @@ func (t *VideoPricingTiers) ResolveSellPrice(resolution string) (price float64, 
 		}
 		if normalizeVideoTierName(tier.Resolution) == normalizeVideoTierName(resolution) {
 			return tier.SellPrice, true
+		}
+	}
+	return 0, false
+}
+
+// ResolvePurchasePrice is ResolveSellPrice's cost-side twin: the same
+// table, the same fold, the same first-match-wins — read for what the
+// gateway PAYS the vendor instead of what it charges the caller. The
+// probe rows read this side: a probe is a cost the gateway paid, and its
+// task row settles on that cost.
+func (t *VideoPricingTiers) ResolvePurchasePrice(resolution string) (price float64, ok bool) {
+	if t == nil {
+		return 0, false
+	}
+	for _, tier := range t.Tiers {
+		if tier.Resolution == "" {
+			return tier.PurchasePrice, true
+		}
+		if normalizeVideoTierName(tier.Resolution) == normalizeVideoTierName(resolution) {
+			return tier.PurchasePrice, true
 		}
 	}
 	return 0, false

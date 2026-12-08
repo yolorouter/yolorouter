@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -309,6 +310,117 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 	return s.store.CreateVideoTask(ctx, task)
 }
 
+// CreateProbeTask records one probe-originated task row: the row a
+// background probe's accepted submit earns. A probe is a real render the
+// vendor bills for, so it lands in the same table a routed submit does —
+// but it belongs to no key (source 'probe', APIKeyID zero, which the
+// store writes as NULL and every key-scoped read therefore never
+// matches), it runs no budget gate (there is no key to hold it against —
+// a probe is deliberately not anyone's reservation), and it prices from
+// the probed candidate's PURCHASE side when that candidate row exists: a
+// probe is a cost the gateway paid, not a sale. A probe of a mapping not
+// stored yet (a preview, a test-and-create) carries no candidate and so
+// no snapshot — its eventual cost reads unknown, the honest record, not a
+// known zero.
+//
+// ID, status, and horizon are filled here when empty, the same defaults
+// Create applies, so a probe row sits on the same clock a relay row does.
+func (s *Service) CreateProbeTask(ctx context.Context, task *rows.VideoTask, now time.Time) error {
+	if task.ID == "" {
+		task.ID = NewTaskID()
+	}
+	if task.Status == "" {
+		task.Status = rows.VideoTaskPending
+	}
+	if task.ExpiresAt == nil {
+		horizon := now.Add(ZombieHorizon)
+		task.ExpiresAt = &horizon
+	}
+	task.UpstreamSubmittedAt = now
+	task.Source = rows.VideoTaskSourceProbe
+	task.APIKeyID = 0
+
+	if snap, priced, err := s.probePriceSnapshot(ctx, task); err != nil {
+		return err
+	} else if priced {
+		raw, err := marshalPricingSnapshot(snap)
+		if err != nil {
+			return err
+		}
+		task.PricingSnapshot = raw
+		// The estimate records the probe's cost bound — the same
+		// seconds-times-unit shape a relay row reserves, at the purchase
+		// unit — and nothing holds it against anyone.
+		task.EstimatedMicros = reserveMicros(snap, task.Seconds)
+	}
+	return s.store.CreateVideoTask(ctx, task)
+}
+
+// probePriceSnapshot resolves what a probe row settles by: the probed
+// candidate's own table at the resolution the probe asked for, read on
+// the purchase side. A row with no candidate — nothing stored to probe —
+// is unpriced, the same reading priceSnapshot gives a vanished candidate.
+func (s *Service) probePriceSnapshot(ctx context.Context, task *rows.VideoTask) (pricingSnapshot, bool, error) {
+	if task.CandidateID == 0 {
+		return pricingSnapshot{}, false, nil
+	}
+	cand, err := s.store.FindModelCandidateByID(ctx, task.CandidateID)
+	if err != nil {
+		if errors.Is(err, rows.ErrNotFound) {
+			return pricingSnapshot{}, false, nil
+		}
+		return pricingSnapshot{}, false, err
+	}
+	snap, ok := probePricingFor(cand, task.Size)
+	return snap, ok, nil
+}
+
+// probePricingFor reads one candidate's {billing mode, resolution tier,
+// purchase unit price} for one probe ask — the purchase-side twin of
+// pricingFor. The resolution axis arrives as the probe's own word
+// ("480p", "768P", "720P") rather than a routed request's WIDTHxHEIGHT
+// size, so it folds through the tier word ladder instead of the size
+// parse, and a vendor's own wire word prices at the tier it means. A
+// word no tier names prices nothing: the wildcard rung is the routed
+// request's "resolution matching no named tier" reading, and a probe's
+// unasked-for word is not that — its row settles as cost unknown.
+func probePricingFor(cand *rows.ModelCandidate, resolution string) (pricingSnapshot, bool) {
+	mode := rows.NormalizeBillingMode(cand.BillingMode)
+	if mode != rows.BillingModeVideo && mode != rows.BillingModeVideoToken {
+		return pricingSnapshot{}, false
+	}
+	tier := tierForResolutionWord(resolution)
+	if tier == "" {
+		return pricingSnapshot{}, false
+	}
+	price, ok := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolvePurchasePrice(tier)
+	if !ok || price < 0 || math.IsNaN(price) {
+		return pricingSnapshot{}, false
+	}
+	return pricingSnapshot{BillingMode: mode, Resolution: tier, UnitPrice: price}, true
+}
+
+// tierForResolutionWord folds a probe's resolution word onto the pricing
+// tier ladder — the tier names are a closed set, the dialects submit them
+// in their own case, and the fold is the same trim-and-uppercase the
+// tier tables' own matching uses. The vendors' own wire words that name
+// another tier price at that tier: the MiniMax capability table spells
+// its 720P tier "768P" and its 1080P tier "2K", so a probe that asks the
+// vendor's own word settles at the price table's rung for the tier the
+// ask actually renders.
+func tierForResolutionWord(resolution string) string {
+	folded := strings.ToUpper(strings.TrimSpace(resolution))
+	switch folded {
+	case videos.Tier480P, videos.Tier720P, videos.Tier1080P, videos.Tier4K:
+		return folded
+	case "768P":
+		return videos.Tier720P
+	case "2K":
+		return videos.Tier1080P
+	}
+	return ""
+}
+
 // rangeCapability resolves the documented generation range one candidate
 // speaks, from the vendor host its provider names, through the videos
 // package's own host predicates. listed=false covers a base no task
@@ -520,25 +632,8 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 	if err != nil {
 		return
 	}
-	updates := map[string]any{"status": result.Status, "error_code": result.ErrorCode, "error_message": result.ErrorMessage, "updated_at": now}
-	switch result.Status {
-	case rows.VideoTaskCompleted:
-		updates["result_url"] = result.ResultURL
-		updates["cover_url"] = result.CoverURL
-		updates["usage_seconds"] = result.UsageSeconds
-		if result.UsageMs != nil {
-			updates["usage_ms"] = *result.UsageMs
-		}
-		if result.UsageTokens != nil {
-			updates["usage_tokens"] = *result.UsageTokens
-		}
-		updates["upstream_completed_at"] = now
-	case rows.VideoTaskPending, rows.VideoTaskProcessing, rows.VideoTaskFailed, rows.VideoTaskCancelled, rows.VideoTaskExpired:
-		// No result fields beyond the status and its error text.
-	default:
-		// A querier answering outside the vocabulary is a dialect bug;
-		// recording it verbatim would poison the state machine, so the
-		// observation is dropped and the task keeps its last known state.
+	updates, ok := queryUpdates(result, now)
+	if !ok {
 		return
 	}
 	// The one-way guard lives in the store's WHERE clause: if the task
@@ -562,6 +657,55 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 			s.settle(ctx, task, now)
 		}
 	}
+}
+
+// queryUpdates is the field set one accepted upstream observation writes
+// to a task row: the status and its error text, plus (completion only)
+// the result and usage columns. ok=false is an observation answering
+// outside the state machine's vocabulary — a dialect bug; recording it
+// verbatim would poison the one-way transitions, so the caller drops it
+// and the task keeps its last known state. Both writers of an
+// observation — the routed poll's refresh and the probe's first query —
+// go through this one shape, so a task row can never learn two spellings
+// of "what a poll answer writes".
+func queryUpdates(result QueryResult, now time.Time) (map[string]any, bool) {
+	updates := map[string]any{"status": result.Status, "error_code": result.ErrorCode, "error_message": result.ErrorMessage, "updated_at": now}
+	switch result.Status {
+	case rows.VideoTaskCompleted:
+		updates["result_url"] = result.ResultURL
+		updates["cover_url"] = result.CoverURL
+		updates["usage_seconds"] = result.UsageSeconds
+		if result.UsageMs != nil {
+			updates["usage_ms"] = *result.UsageMs
+		}
+		if result.UsageTokens != nil {
+			updates["usage_tokens"] = *result.UsageTokens
+		}
+		updates["upstream_completed_at"] = now
+	case rows.VideoTaskPending, rows.VideoTaskProcessing, rows.VideoTaskFailed, rows.VideoTaskCancelled, rows.VideoTaskExpired:
+		// No result fields beyond the status and its error text.
+	default:
+		return nil, false
+	}
+	return updates, true
+}
+
+// RecordProbeQueryResult lands the probe's one task query on the probe
+// row its submit created — the same field set, the same one-way guard,
+// and the same vocabulary a routed task's poll writes, so a first query
+// that already answers terminal (the upstream refused the task it
+// accepted) retires the row right there instead of leaving it to the
+// zombie horizon. Nothing settles here: the row's settlement rides the
+// completed-unbilled reconciliation, and a probe row belongs to no key to
+// charge. An observation outside the vocabulary is dropped, the same
+// reading refresh gives one.
+func (s *Service) RecordProbeQueryResult(ctx context.Context, taskID string, result QueryResult, now time.Time) error {
+	updates, ok := queryUpdates(result, now)
+	if !ok {
+		return nil
+	}
+	_, err := s.store.SaveVideoTaskPollResult(ctx, taskID, updates, now)
+	return err
 }
 
 // videoBill is what one completed task settles into: the charge, and the

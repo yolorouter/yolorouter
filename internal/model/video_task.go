@@ -20,8 +20,18 @@ type VideoTask struct {
 	// foreign id does not even confirm existence.
 	ID string `gorm:"primaryKey;type:varchar(32)" json:"id"`
 	// APIKeyID owns the task: the key that created it is the only key
-	// that may see it.
-	APIKeyID uint `gorm:"index;not null" json:"api_key_id"`
+	// that may see it. NULL on probe rows — a probe belongs to no key,
+	// which is what keeps it out of every key's budget and every
+	// key-scoped read: ownership filters, the in-flight reservation sum,
+	// and the poll claim all match on api_key_id = ?, which a NULL can
+	// never satisfy.
+	APIKeyID *uint `gorm:"index" json:"api_key_id"`
+	// Source is where the task came from. 'relay' is a routed caller
+	// request — what every row was before the column existed, and what
+	// the column's default keeps every such row reading as. 'probe' is a
+	// submit the gateway itself made: a background probe's real render,
+	// recorded so the vendor's bill has a row to be reconciled against.
+	Source string `gorm:"type:varchar(20);not null;default:'relay'" json:"source"`
 	// ModelID and ModelName snapshot the routing target as the caller
 	// asked for it; CandidateID and ProviderModelName snapshot what was
 	// actually submitted. An operator renaming or re-pointing either side
@@ -80,7 +90,25 @@ type VideoTask struct {
 	// rows and rows created before the column — and empty reads as the
 	// legacy "seconds × stored rate" settlement, never as a zero unit
 	// price, so history settles the same way no matter when it completes.
+	// A probe row's unit price is its candidate's PURCHASE price — a
+	// probe is a cost the gateway paid, not a sale — when the probed
+	// candidate row existed to price from; a probe of a not-yet-stored
+	// mapping carries no snapshot and settles as cost unknown.
 	PricingSnapshot string `gorm:"column:pricing_snapshot;type:text;not null;default:''" json:"pricing_snapshot"`
+	// ServedModel is the upstream's own account of the model that actually
+	// rendered the task, when its answer names one. NULL means never
+	// stated. No writer or reader yet — the column lands with the row's
+	// shape so the pricing change that parses the wire field and settles
+	// by it starts from a stable row, exactly as the money columns did.
+	ServedModel *string `gorm:"column:served_model" json:"served_model"`
+	// ProviderKeyID identifies the provider credential a probe submitted
+	// with, as its display suffix — the same last-four derivation
+	// provider_keys.key_suffix carries, because a probe may run before the
+	// credential is stored anywhere (a preview, a test-and-create) and the
+	// tail is what an operator reconciles a vendor bill against. NULL
+	// means nothing recorded yet — the state every relay row and every
+	// pre-column row reads as; probe rows are the column's writers.
+	ProviderKeyID *string `gorm:"column:provider_key_id" json:"provider_key_id"`
 
 	// EstimatedMicros is the exact upper bound known at submit time
 	// (seconds × snapshot sell price): the budget gate sums it over

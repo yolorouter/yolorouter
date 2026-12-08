@@ -27,8 +27,8 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/repository"
-	"github.com/yolorouter/yolorouter/internal/service/provider"
 	"github.com/yolorouter/yolorouter/pkg/crypto"
 	"github.com/yolorouter/yolorouter/pkg/logger"
 )
@@ -190,7 +190,7 @@ func (t *Task) round(ctx context.Context, afterID uint) (lastID uint, scanned, u
 		plaintext, decErr := t.secrets.Decrypt(encrypted)
 		suffix := ""
 		if decErr == nil {
-			suffix = provider.KeySuffixFor(plaintext)
+			suffix = model.KeySuffixFor(plaintext)
 		}
 		if suffix == "" {
 			underivable++
