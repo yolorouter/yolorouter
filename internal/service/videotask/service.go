@@ -624,9 +624,10 @@ func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Ti
 			task.ErrorCode = "task_expired"
 			return task, nil
 		}
-		// The claim was lost or the query failed: nothing was confirmed,
-		// nothing is accelerated, and the caller sees the row as it
-		// stands until a later round answers it.
+		// The claim was lost, the query failed, or the stamp was fresh
+		// enough that this read did not query at all: nothing was
+		// confirmed, nothing is accelerated, and the caller sees the row
+		// as it stands until a later round answers it.
 		return task, nil
 	}
 	if !s.pollDue(task, now) {
@@ -746,6 +747,7 @@ func queryUpdates(result QueryResult, now time.Time) (map[string]any, bool) {
 // charge. An observation outside the vocabulary is dropped, the same
 // reading refresh gives one.
 func (s *Service) RecordProbeQueryResult(ctx context.Context, taskID string, result QueryResult, now time.Time) error {
+	now = now.UTC()
 	updates, ok := queryUpdates(result, now)
 	if !ok {
 		return nil
@@ -1058,7 +1060,7 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 	// A row this round's own query confirmed still non-terminal past its
 	// horizon: the only rows the expiry pass may bury.
 	confirmed := make([]string, 0)
-	unconfirmed := 0
+	queried, unconfirmed := 0, 0
 	for i := range due {
 		if !s.claimTaskForSweep(ctx, &due[i], now) {
 			// A lost claim is the interlock working — the client path owns
@@ -1066,6 +1068,7 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 			// counts toward nothing.
 			continue
 		}
+		queried++
 		status, ok := s.queryAndLandTask(ctx, &due[i], now)
 		if !ok {
 			unconfirmed++
@@ -1080,7 +1083,7 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 		// are the round's operational fact — the rows involved stay
 		// non-terminal and retry — not an incident worth a line each.
 		logger.Warn("video sweep: upstream queries left rows unconfirmed; they stay non-terminal and retry next round",
-			zap.Int("queried", len(due)), zap.Int("unconfirmed", unconfirmed))
+			zap.Int("queried", queried), zap.Int("unconfirmed", unconfirmed))
 	}
 	if len(confirmed) == 0 {
 		return 0, nil
@@ -1168,6 +1171,7 @@ func (s *Service) SweepProviderTasks(ctx context.Context, providerID uint, now t
 // destination, and pretending otherwise would strand it until the
 // horizon anyway.
 func (s *Service) ExpireProviderTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
+	now = now.UTC()
 	return s.store.ExpireProviderInFlightVideoTasks(ctx, providerID, newDestinationVersion, now)
 }
 

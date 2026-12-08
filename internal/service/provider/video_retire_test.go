@@ -215,6 +215,98 @@ func TestExpireInFlightLastKeyDeletedQueriesFirst(t *testing.T) {
 	}
 }
 
+// Deleting the whole provider asks its in-flight rows once BEFORE the
+// cascade removes the provider row and its keys — the rows' last chance
+// at an answer, since every later round finds no provider row and the
+// querier answers those retirements in band. The query-time hook proves
+// the ordering: provider and key rows still present when the round fires,
+// and the vendor's finished task settled and kept through the cascade.
+func TestExpireInFlightDeleteProviderSweepsBeforeCascade(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	providerSvc := NewProviderService(db, testutil.ProviderSecrets(), nil)
+	provider := &model.Provider{Name: "cascade-provider", ProviderType: "openai", BaseURL: "https://up.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	key := &model.ProviderKey{
+		ProviderID: provider.ID, Label: "k1", EncryptedKey: "sealed-not-read-here",
+		KeyPrefix: "sk-yr", KeySuffix: "1234", TestModel: "gpt-4o-mini",
+		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusEnabled,
+		VerificationStatus: model.VerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(key).Error; err != nil {
+		t.Fatalf("seed provider key: %v", err)
+	}
+	owner := &model.APIKey{KeyHash: "hash-cascade", KeyPrefix: "sk-yr-cascade", Status: model.APIKeyStatusActive, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(owner).Error; err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+	task := &model.VideoTask{
+		ID: "vid_retire_cascade", APIKeyID: &owner.ID, ModelID: 1, ModelName: "m",
+		CandidateID: 1, ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+		ProviderTaskID: "up-cascade", DestinationVersion: 1,
+		Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+		PricingSnapshot:     `{"billing_mode":"video","resolution":"720P","unit_price":1.5}`,
+		UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+
+	q := &retireQuerier{
+		byTask: map[string]videotask.QueryResult{
+			"up-cascade": {Status: rows.VideoTaskCompleted, ResultURL: "https://v", UsageSeconds: 6, UsageMs: msPtrRetire(6000)},
+		},
+		// The world at query time is the ordering's proof: the provider
+		// row and its credentials must still be there, or the round is
+		// asking through rows that no longer exist.
+		onQuery: func() {
+			var providers, keys int64
+			if err := db.Model(&model.Provider{}).Where("id = ?", provider.ID).Count(&providers).Error; err != nil {
+				t.Errorf("count providers at query time: %v", err)
+			}
+			if err := db.Model(&model.ProviderKey{}).Where("provider_id = ?", provider.ID).Count(&keys).Error; err != nil {
+				t.Errorf("count keys at query time: %v", err)
+			}
+			if providers != 1 || keys != 1 {
+				t.Errorf("the query round must run before the cascade removes the provider and its keys")
+			}
+		},
+	}
+	providerSvc.SetVideoTaskRetirer(videotask.NewService(osswire.NewVideoStore(db), q))
+
+	if err := providerSvc.DeleteProvider(provider.ID); err != nil {
+		t.Fatalf("DeleteProvider: %v", err)
+	}
+	if got := q.calls.Load(); got != 1 {
+		t.Fatalf("the delete path must run its query round, got %d", got)
+	}
+
+	var finished model.VideoTask
+	if err := db.Where("id = ?", "vid_retire_cascade").First(&finished).Error; err != nil {
+		t.Fatalf("reload finished: %v", err)
+	}
+	if finished.Status != model.VideoTaskCompleted || !finished.Billed || finished.BilledMicros != 9_000_000 {
+		t.Fatalf("the vendor's finished task must settle and survive the cascade, got %s billed=%v micros=%d", finished.Status, finished.Billed, finished.BilledMicros)
+	}
+	var providerGone int64
+	if err := db.Model(&model.Provider{}).Where("id = ?", provider.ID).Count(&providerGone).Error; err != nil || providerGone != 0 {
+		t.Fatalf("the provider row must be gone after the cascade, err=%v count=%d", err, providerGone)
+	}
+	var keyGone int64
+	if err := db.Model(&model.ProviderKey{}).Where("provider_id = ?", provider.ID).Count(&keyGone).Error; err != nil || keyGone != 0 {
+		t.Fatalf("the key rows must be gone after the cascade, err=%v count=%d", err, keyGone)
+	}
+	var apiKey model.APIKey
+	if err := db.First(&apiKey, owner.ID).Error; err != nil {
+		t.Fatalf("reload api key: %v", err)
+	}
+	if apiKey.BudgetSpentMicros != 9_000_000 {
+		t.Fatalf("the settled row's charge must book on its key, got %d", apiKey.BudgetSpentMicros)
+	}
+}
+
 // A query that fails confirms nothing: the delete path's expiry still
 // runs — blind, its caller's last word — and the row expires as it did
 // before any wiring existed.

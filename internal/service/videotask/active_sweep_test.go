@@ -374,14 +374,12 @@ func TestActiveSweepCap(t *testing.T) {
 	svc := NewService(testStoreFrom(f.db), nil)
 
 	const total = activeSweepCap + 10
-	ids := make([]string, 0, total)
 	byTask := make(map[string]QueryResult, total)
 	for i := 0; i < total; i++ {
 		task := f.task(t, fmt.Sprintf("up-cap-%02d", i))
 		if err := svc.Create(ctx, task, now); err != nil {
 			t.Fatalf("create task %d: %v", i, err)
 		}
-		ids = append(ids, task.ID)
 		byTask[task.ProviderTaskID] = QueryResult{Status: rows.VideoTaskProcessing}
 	}
 
