@@ -116,6 +116,17 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 					Fault: fact.FaultClient,
 				}
 			}
+			var overflow *PricingOverflowError
+			if errors.As(err, &overflow) {
+				// The price is beyond what the money column can represent:
+				// no reservation exists to hold, and the caller's request
+				// cannot be served until the mapping's prices are sane.
+				return nil, &Rejection{
+					Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
+					Message: overflow.Error(), FailReason: failVideoPricingOverflow,
+					Fault: fact.FaultClient,
+				}
+			}
 		}
 	}
 	return payload, nil
@@ -153,6 +164,12 @@ func (p *videoPayload) EstimateCost(PricingView) CostEstimate { return CostEstim
 // modality carry — the door's certain precheck and Create's exact gate —
 // so analytics keeps one spelling however a caller hit the ceiling.
 const failVideoBudgetExceeded = "video_budget_exceeded"
+
+// failVideoPricingOverflow is the fail reason both overflow refusals of
+// this modality carry — the door's certain precheck and Create's exact
+// gate — the ask whose reservation cannot be held by the money column,
+// answered before the upstream sees it.
+const failVideoPricingOverflow = "video_pricing_overflow"
 
 // failNoRouteSupportsRequest is the fail reason and error code of the
 // exhausted-chain answer when every candidate was refused by this
@@ -541,6 +558,20 @@ func (p *videoPayload) Deliver(tools DeliveryTools, resp *http.Response) fact.De
 				return *failed
 			}
 			return fact.Rejected(http.StatusTooManyRequests, fact.FaultClient, failVideoBudgetExceeded, budget)
+		}
+		var overflow *PricingOverflowError
+		if errors.As(err, &overflow) {
+			// The reservation cannot be held by the money column: refused
+			// before the upstream sees the submit, so no unrepresentable
+			// render runs unbilled. The mapping's prices are the fault,
+			// but the caller's request carries them.
+			body, _ := json.Marshal(map[string]any{"error": map[string]string{
+				"message": overflow.Error(), "type": errTypeInvalidRequest,
+			}})
+			if failed := writeVideoJSON(tools, http.StatusBadRequest, body); failed != nil {
+				return *failed
+			}
+			return fact.Rejected(http.StatusBadRequest, fact.FaultClient, failVideoPricingOverflow, overflow)
 		}
 		return fact.HandedOn(fact.FaultGateway, "persist video task: "+err.Error(), err)
 	}

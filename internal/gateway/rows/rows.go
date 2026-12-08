@@ -513,6 +513,20 @@ func (e *BudgetExceededError) Error() string {
 	return fmt.Sprintf("video budget exceeded: limit %d, spent %d, in-flight %d, this task %d", e.Limit, e.Spent, e.InFlight, e.Ask)
 }
 
+// PricingOverflowError says the submit's reservation cannot be held by
+// the money column — the unit price times the asked seconds, or the
+// tier-ceiling token estimate, lands past what int64 micros represent.
+// The submit is refused at the door instead of reserving nothing for a
+// bill that can never be represented.
+type PricingOverflowError struct {
+	UnitPrice float64
+	Seconds   int
+}
+
+func (e *PricingOverflowError) Error() string {
+	return fmt.Sprintf("video pricing overflow: the price this task carries (unit price %g over %d seconds) is beyond the largest amount the money column can hold", e.UnitPrice, e.Seconds)
+}
+
 // VideoTaskTerminal reports whether a status is one the state machine
 // never moves out of; only terminal rows may settle.
 func VideoTaskTerminal(status string) bool {

@@ -84,6 +84,10 @@ func translateVideoErr(err error) error {
 	if errors.As(err, &budget) {
 		return &rows.BudgetExceededError{Limit: budget.Limit, Spent: budget.Spent, InFlight: budget.InFlight, Ask: budget.Ask}
 	}
+	var overflow *videotask.PricingOverflowError
+	if errors.As(err, &overflow) {
+		return &rows.PricingOverflowError{UnitPrice: overflow.UnitPrice, Seconds: overflow.Seconds}
+	}
 	if errors.Is(err, repository.ErrVideoTaskNotFound) {
 		return rows.ErrVideoTaskNotFound
 	}

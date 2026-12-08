@@ -167,6 +167,22 @@ func (e *BudgetExceededError) Error() string {
 	return fmt.Sprintf("video budget exceeded: limit %d, spent %d, in-flight %d, this task %d", e.Limit, e.Spent, e.InFlight, e.Ask)
 }
 
+// PricingOverflowError says the submit's reservation cannot be held by
+// the money column: the unit price times the asked seconds (per second),
+// or the tier-ceiling token estimate (per million tokens), lands past
+// what int64 micros can represent. The submit is refused instead of
+// reserving nothing for a bill it could never represent — a zero hold
+// would pass the budget gate and let an unrepresentable render run
+// unbilled.
+type PricingOverflowError struct {
+	UnitPrice float64
+	Seconds   int
+}
+
+func (e *PricingOverflowError) Error() string {
+	return fmt.Sprintf("video pricing overflow: the price this task carries (unit price %g over %d seconds) is beyond the largest amount the money column can hold", e.UnitPrice, e.Seconds)
+}
+
 // pricingSnapshot is the price a task was priced with when it was
 // submitted: the candidate's billing mode, the resolution tier the size
 // folded to, and the tier's sell price in that mode's unit (yuan per
@@ -235,33 +251,33 @@ const tokenReserveMargin = 1.1
 // bill is computable at submit to the micro), and token rows reserve the
 // vendors' own token-estimate formula — floor(pixels × seconds × frames ÷
 // 1024) at the tier's pixel ceiling — priced and margined. Each estimate
-// goes through the conversion guard the bills use: an estimate the money
-// column cannot hold reserves nothing — a zero hold, not a wrapped negative
-// that would pass the budget gate and credit the key's in-flight sum. Only
-// the estimate is bounded here; what the task is billed is settled from
-// what is observed, under the same guard.
-func reserveMicros(snap pricingSnapshot, seconds int) int64 {
+// goes through the conversion guard the bills use, and the answer reports
+// whether the estimate fits the money column at all: one that does not
+// reserves nothing — a zero hold, not a wrapped negative — and the
+// submit-time gates refuse the task outright rather than running a render
+// whose bill can never be represented. Only the estimate is bounded here;
+// what the task is billed is settled from what is observed, under the
+// same guard.
+func reserveMicros(snap pricingSnapshot, seconds int) (int64, bool) {
 	if seconds <= 0 {
-		return 0
+		return 0, true
 	}
 	switch snap.BillingMode {
 	case rows.BillingModeVideo:
-		ask, _ := microsOf(math.Round(snap.UnitPrice*microsPerYuan) * float64(seconds))
-		return ask
+		return microsOf(math.Round(snap.UnitPrice*microsPerYuan) * float64(seconds))
 	case rows.BillingModeVideoToken:
 		pixels, ok := tierMaxPixels[snap.Resolution]
 		if !ok {
-			return 0
+			return 0, true
 		}
 		// The product is computed in 64-bit integers before the conversion —
 		// a 32-bit int would overflow the wide tiers — and dividing by 1024
 		// is exact in binary floating point, so the floor never wobbles on
 		// rounding.
 		tokens := math.Floor(float64(int64(pixels)*int64(seconds)*tokenBillingFrameRate) / 1024)
-		ask, _ := microsOf(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
-		return ask
+		return microsOf(math.Round(tokens * snap.UnitPrice * tokenReserveMargin))
 	}
-	return 0
+	return 0, true
 }
 
 // marshalPricingSnapshot writes the snapshot's stored spelling; the field
@@ -323,7 +339,13 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 			return err
 		}
 		task.PricingSnapshot = raw
-		ask := reserveMicros(snap, task.Seconds)
+		ask, fits := reserveMicros(snap, task.Seconds)
+		if !fits {
+			// The reservation cannot be held by the money column: the
+			// submit is refused instead of reserving nothing for a render
+			// whose bill can never be represented.
+			return &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: task.Seconds}
+		}
 		task.EstimatedMicros = ask
 		if err := s.checkBudget(ctx, task.APIKeyID, ask); err != nil {
 			return err
@@ -373,8 +395,11 @@ func (s *Service) CreateProbeTask(ctx context.Context, task *rows.VideoTask, now
 		task.PricingSnapshot = raw
 		// The estimate records the probe's cost bound — the same
 		// seconds-times-unit shape a relay row reserves, at the purchase
-		// unit — and nothing holds it against anyone.
-		task.EstimatedMicros = reserveMicros(snap, task.Seconds)
+		// unit — and nothing holds it against anyone. A probe row runs no
+		// budget gate, so an estimate the column cannot hold stays a zero
+		// hold here: the probe's cost is what the settlement records.
+		ask, _ := reserveMicros(snap, task.Seconds)
+		task.EstimatedMicros = ask
 	}
 	return s.store.CreateVideoTask(ctx, task)
 }
@@ -501,6 +526,12 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 	// certain, and the door stays silent rather than refusing a call that
 	// might have been free.
 	unpricedEnabled := false
+	// An enabled candidate whose reservation cannot be held by the money
+	// column: a submit routed to it is refused outright. When every priced
+	// candidate overflows and none is unpriced, that refusal is certain.
+	overflowEnabled := false
+	var overflowUnitPrice float64
+	overflowSeconds := seconds
 	// The request's own fold onto the resolution tier: one judgment per
 	// request, not one per candidate.
 	tier, _ := videos.TierForSize(size)
@@ -543,15 +574,34 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 			unpricedEnabled = true
 			continue
 		}
-		ask := reserveMicros(snap, seconds)
+		ask, fits := reserveMicros(snap, seconds)
+		if !fits {
+			// This candidate's reservation cannot be held: a submit routed
+			// to it would be refused outright, so its ask is beyond any
+			// limit and counts toward a certain overflow. The first such
+			// candidate's ask is what the refusal quotes.
+			overflowEnabled = true
+			if overflowUnitPrice == 0 {
+				overflowUnitPrice = snap.UnitPrice
+			}
+			continue
+		}
 		if minAsk < 0 || ask < minAsk {
 			minAsk = ask
 		}
 	}
+	if minAsk < 0 && overflowEnabled && !unpricedEnabled {
+		// Every priced candidate the gates admit overflows, and none is
+		// unpriced: whichever one routes, the reservation cannot be held —
+		// the certain overflow, refused before the budget arithmetic runs.
+		return &PricingOverflowError{UnitPrice: overflowUnitPrice, Seconds: overflowSeconds}
+	}
 	if minAsk < 0 || unpricedEnabled {
 		// No candidate the gates admit prices this resolution — or one does
 		// not, so nothing is certain: either way there is no number to hold
-		// the caller to, the same leniency Create's gate takes.
+		// the caller to, the same leniency Create's gate takes. An
+		// unpriced candidate might route free, which also un-clarifies an
+		// overflowing one — Create's exact gate catches whichever routes.
 		return nil
 	}
 	return s.checkBudget(ctx, apiKeyID, minAsk)

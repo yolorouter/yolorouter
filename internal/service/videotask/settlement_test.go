@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -1930,14 +1931,21 @@ func TestSettlementRejectsUnusableSnapshotPrices(t *testing.T) {
 		// The unit converts cleanly at 5e12 yuan a second; five observed
 		// seconds then price past what the column holds. The bill reads
 		// unknown — never a negative wrapped against the key's spend — and
-		// the observed usage still lands on the row.
-		f := newPricedFixture(t, 5e12, nil)
+		// the observed usage still lands on the row. The row arrives here
+		// hand-edited: the submit-time gates now refuse an overflowing
+		// ask outright, and only a row edited past them can carry the
+		// price for the settlement side to read.
+		f := newPricedFixture(t, 0.5, nil)
 		now := time.Now()
 		seedVideoRequestLog(t, f.db, "req-second-product-overflow", f.apiKey.ID, now)
 		task := f.task(6)
 		task.RequestID = "req-second-product-overflow"
 		if err := f.svc.Create(context.Background(), task, now); err != nil {
 			t.Fatalf("create: %v", err)
+		}
+		if err := f.db.Model(&rows.VideoTask{}).Where("id = ?", task.ID).
+			Update("pricing_snapshot", `{"billing_mode":"video","resolution":"720P","unit_price":5000000000000}`).Error; err != nil {
+			t.Fatalf("edit snapshot: %v", err)
 		}
 		ms := int64(5000)
 		f.svc.querier = &stubQuerier{answers: []QueryResult{{
@@ -1997,10 +2005,10 @@ func TestMicrosOf(t *testing.T) {
 
 // TestReserveHoldsOnlyWhatTheColumnHolds pins the reservation's conversions
 // in both modes: an ordinary price reserves its number exactly as before, and
-// a price whose estimate the money column cannot hold reserves nothing — in
-// the per-second mode when the unit alone or unit × seconds passes the
-// ceiling, in the token mode when the margined estimate does — instead of
-// wrapping into a negative that would pass the budget gate.
+// a price whose estimate the money column cannot hold reserves nothing and
+// reports it — in the per-second mode when the unit alone or unit × seconds
+// passes the ceiling, in the token mode when the margined estimate does —
+// the report the submit-time gates turn into a refusal.
 func TestReserveHoldsOnlyWhatTheColumnHolds(t *testing.T) {
 	perSecond := func(price float64) pricingSnapshot {
 		return pricingSnapshot{BillingMode: rows.BillingModeVideo, Resolution: "720P", UnitPrice: price}
@@ -2013,37 +2021,72 @@ func TestReserveHoldsOnlyWhatTheColumnHolds(t *testing.T) {
 		snap    pricingSnapshot
 		seconds int
 		want    int64
+		fits    bool
 	}{
-		{"per-second at an ordinary price", perSecond(1.2), 5, 6_000_000},
-		{"per-second, unit past the ceiling", perSecond(1e13), 5, 0},
-		{"per-second, unit × seconds past the ceiling", perSecond(5e12), 5, 0},
-		{"per-second, not a number", perSecond(math.NaN()), 5, 0},
-		{"per-second, infinite", perSecond(math.Inf(1)), 5, 0},
-		{"token at an ordinary price", perToken(70), 5, 8_368_360},
-		{"token, estimate past the ceiling", perToken(1e14), 5, 0},
-		{"token, not a number", perToken(math.NaN()), 5, 0},
-		{"a tier off the table", pricingSnapshot{BillingMode: rows.BillingModeVideoToken, Resolution: "768P", UnitPrice: 70}, 5, 0},
-		{"no seconds", perSecond(1.2), 0, 0},
+		{"per-second at an ordinary price", perSecond(1.2), 5, 6_000_000, true},
+		{"per-second, unit past the ceiling", perSecond(1e13), 5, 0, false},
+		{"per-second, unit × seconds past the ceiling", perSecond(5e12), 5, 0, false},
+		{"per-second, not a number", perSecond(math.NaN()), 5, 0, false},
+		{"per-second, infinite", perSecond(math.Inf(1)), 5, 0, false},
+		{"token at an ordinary price", perToken(70), 5, 8_368_360, true},
+		{"token, estimate past the ceiling", perToken(1e14), 5, 0, false},
+		{"token, not a number", perToken(math.NaN()), 5, 0, false},
+		{"a tier off the table", pricingSnapshot{BillingMode: rows.BillingModeVideoToken, Resolution: "768P", UnitPrice: 70}, 5, 0, true},
+		{"no seconds", perSecond(1.2), 0, 0, true},
 	}
 	for _, c := range cases {
-		if got := reserveMicros(c.snap, c.seconds); got != c.want {
-			t.Fatalf("%s: reserve = %d, want %d", c.name, got, c.want)
+		got, fits := reserveMicros(c.snap, c.seconds)
+		if got != c.want || fits != c.fits {
+			t.Fatalf("%s: reserve = %d, %v; want %d, %v", c.name, got, fits, c.want, c.fits)
 		}
 	}
 
-	t.Run("a price with no representable estimate leaves both budget gates nothing to hold", func(t *testing.T) {
+	t.Run("a price with no representable estimate is refused at both gates", func(t *testing.T) {
 		limit := int64(10_000_000) // ten yuan
 		f := newPricedFixture(t, 1e13, &limit)
-		now := time.Now()
+		now := time.Now().UTC()
+		task := f.task(5)
+		err := f.svc.Create(context.Background(), task, now)
+		var overflow *PricingOverflowError
+		if !errors.As(err, &overflow) {
+			t.Fatalf("the create must refuse a reservation the column cannot hold, got %v", err)
+		}
+		if overflow.UnitPrice != 1e13 || overflow.Seconds != 5 {
+			t.Fatalf("the refusal must name the price that overflowed, got %+v", overflow)
+		}
+		if !strings.Contains(overflow.Error(), "beyond the largest amount the money column can hold") {
+			t.Fatalf("the refusal must say the price is beyond the representable range, got %q", overflow.Error())
+		}
+		var rows_ int64
+		f.db.Model(&rows.VideoTask{}).Count(&rows_)
+		if rows_ != 0 {
+			t.Fatalf("a refused submit must not leave a task row behind, got %d", rows_)
+		}
+		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 5, false); !errors.As(err, &overflow) {
+			t.Fatalf("the precheck must refuse the certain overflow, got %v", err)
+		}
+		if overflow.UnitPrice != 1e13 || overflow.Seconds != 5 {
+			t.Fatalf("the precheck's refusal must name the price that overflowed, got %+v", overflow)
+		}
+	})
+
+	t.Run("a huge but representable price still submits", func(t *testing.T) {
+		// Nine hundred thousand yuan a second over five seconds lands past
+		// any sane budget but inside the money column: the narrow criterion
+		// refuses only what cannot be represented, and this submits —
+		// on a key with no limit, so the budget arithmetic cannot be the
+		// reason it passes.
+		f := newPricedFixture(t, 9e11, nil)
+		now := time.Now().UTC()
 		task := f.task(5)
 		if err := f.svc.Create(context.Background(), task, now); err != nil {
 			t.Fatalf("create: %v", err)
 		}
-		if task.EstimatedMicros != 0 {
-			t.Fatalf("the estimate = %d, want nothing reserved", task.EstimatedMicros)
+		if task.EstimatedMicros != 4_500_000_000_000_000_000 {
+			t.Fatalf("the estimate = %d, want the full representable reservation", task.EstimatedMicros)
 		}
 		if err := f.svc.PrecheckBudget(context.Background(), f.apiKey.ID, "video-priced", "720x1280", 5, false); err != nil {
-			t.Fatalf("the precheck must stay silent with no representable number, got %v", err)
+			t.Fatalf("a representable price must pass the precheck on an unlimited key, got %v", err)
 		}
 	})
 }

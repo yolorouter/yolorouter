@@ -754,6 +754,63 @@ func TestVideoPricedSubmitSettlesExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestVideoPricingOverflowAnswers400(t *testing.T) {
+	rig := newVideoRig(t, "wan2.7-t2v")
+	rig.priceVideo(t, 1e13, nil) // the unit alone cannot be held: no seconds fix it
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"unrepresentable","seconds":8}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("an unrepresentable price must answer 400, got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "video pricing overflow") ||
+		!strings.Contains(w.Body.String(), "beyond the largest amount the money column can hold") {
+		t.Fatalf("the body must say the price is beyond the representable range: %s", w.Body.String())
+	}
+	var doc struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("parse body: %v (%s)", err, w.Body.String())
+	}
+	if doc.Error.Type != errTypeInvalidRequest {
+		t.Fatalf("the body must name the request-shaped error type, got %q", doc.Error.Type)
+	}
+	var taskCount int64
+	rig.db.Model(&VideoTask{}).Count(&taskCount)
+	if taskCount != 0 {
+		t.Fatalf("a refused submit must leave no task row, got %d", taskCount)
+	}
+	if spent := rig.keySpent(t); spent != 0 {
+		t.Fatalf("nothing was charged, spent=%d", spent)
+	}
+}
+
+func TestVideoCreatePricingOverflowAnswers400(t *testing.T) {
+	rig := newVideoRig(t, "wan2.7-t2v")
+	rig.priceVideo(t, 1e13, nil) // the routing candidate's unit alone cannot be held
+	// An unpriced sibling keeps the door's precheck silent — a request it
+	// cannot call certain might route free — so the overflow is caught at
+	// Create's exact gate, after the walk picked this candidate.
+	rig.addVideoCandidate(t, "wan2.7-t2v", BillingModeVideo, 2)
+	rig.db.Model(&ModelCandidate{}).Where("sort_order = ?", 2).Update("video_pricing_tiers", "")
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"unrepresentable","seconds":8}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("a create-time pricing overflow must answer 400, got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "video pricing overflow") ||
+		!strings.Contains(w.Body.String(), "beyond the largest amount the money column can hold") {
+		t.Fatalf("the body must say the price is beyond the representable range: %s", w.Body.String())
+	}
+	var taskCount int64
+	rig.db.Model(&VideoTask{}).Count(&taskCount)
+	if taskCount != 0 {
+		t.Fatalf("a refused submit must leave no task row, got %d", taskCount)
+	}
+}
+
 func TestVideoBudgetExceededAnswers429(t *testing.T) {
 	rig := newVideoRig(t, "wan2.7-t2v")
 	limit := int64(1_000_000)

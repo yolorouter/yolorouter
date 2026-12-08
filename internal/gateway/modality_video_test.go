@@ -443,6 +443,27 @@ func TestVideoAdmitBudgetPrecheckRefuses(t *testing.T) {
 	}
 }
 
+func TestVideoAdmitPricingOverflowPrecheckRefuses(t *testing.T) {
+	withVideoStore(t, &stubVideoStore{precheckErr: &PricingOverflowError{
+		UnitPrice: 1e13, Seconds: 5,
+	}})
+	_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model": "sora-2", "prompt": "a calico cat at a piano",
+	}))
+	if rej == nil {
+		t.Fatalf("a certain pricing overflow must be refused at the door")
+	}
+	if rej.Status != http.StatusBadRequest || rej.ErrorType != errTypeInvalidRequest {
+		t.Fatalf("the refusal must be a request-shaped 400, got %+v", rej)
+	}
+	if rej.FailReason != "video_pricing_overflow" {
+		t.Fatalf("the refusal must keep the pricing-overflow fail reason, got %q", rej.FailReason)
+	}
+	if !strings.Contains(rej.Message, "unit price 1e+13") || !strings.Contains(rej.Message, "beyond the largest amount the money column can hold") {
+		t.Fatalf("the refusal must say the price is beyond the representable range, got %q", rej.Message)
+	}
+}
+
 func TestVideoAdmitBudgetPrecheckStaysSilentWhenUnsure(t *testing.T) {
 	// A precheck that cannot say — any error that is not a budget
 	// refusal — must not refuse the call: the exact gate still runs in

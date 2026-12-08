@@ -11,19 +11,20 @@ import (
 // subpackage can share it without a cycle; the bare names here keep the
 // kernel's own reads unqualified.
 type (
-	Provider            = rows.Provider
-	ProviderKey         = rows.ProviderKey
-	ModelCandidate      = rows.ModelCandidate
-	Model               = rows.Model
-	APIKey              = rows.APIKey
-	VideoTask           = rows.VideoTask
-	SchedulingMode      = rows.SchedulingMode
-	QueryResult         = rows.QueryResult
-	BudgetExceededError = rows.BudgetExceededError
-	ImagePricingTiers   = rows.ImagePricingTiers
-	ImagePricingTier    = rows.ImagePricingTier
-	VideoPricingTiers   = rows.VideoPricingTiers
-	VideoPricingTier    = rows.VideoPricingTier
+	Provider             = rows.Provider
+	ProviderKey          = rows.ProviderKey
+	ModelCandidate       = rows.ModelCandidate
+	Model                = rows.Model
+	APIKey               = rows.APIKey
+	VideoTask            = rows.VideoTask
+	SchedulingMode       = rows.SchedulingMode
+	QueryResult          = rows.QueryResult
+	BudgetExceededError  = rows.BudgetExceededError
+	PricingOverflowError = rows.PricingOverflowError
+	ImagePricingTiers    = rows.ImagePricingTiers
+	ImagePricingTier     = rows.ImagePricingTier
+	VideoPricingTiers    = rows.VideoPricingTiers
+	VideoPricingTier     = rows.VideoPricingTier
 )
 
 const (
