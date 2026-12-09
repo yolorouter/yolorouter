@@ -301,7 +301,7 @@ func reconcileCreate(req *CreateRequest) error {
 	return nil
 }
 
-// The slot normalizers. A slot carries media under one of two spellings —
+// slotURL normalizes the frame slot's media under one of two spellings —
 // the URL the caller named, or the attached bytes as a data URI, the
 // content type sniffed when the part carried none — the first-frame
 // slot's own upload precedent, now one judgment for every slot. Empty
