@@ -93,6 +93,22 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 			Fault:      fact.FaultClient,
 		}
 	}
+	// The callback endpoint the task's terminal notification will be
+	// signed and POSTed to: judged here, before anything routes — an
+	// endpoint no outbound POST can mean is the caller's 400, not a row
+	// carrying a URL the notifier would fail on days later. Absent and
+	// empty read alike as "no callback", so a multipart field left blank
+	// stays the valueless field it looks like.
+	if req.CallbackURL != nil && *req.CallbackURL != "" {
+		if err := videos.ValidateCallbackURL(*req.CallbackURL); err != nil {
+			return nil, &Rejection{
+				Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
+				Message:    err.Error(),
+				FailReason: "invalid_callback_url",
+				Fault:      fact.FaultClient,
+			}
+		}
+	}
 	// A Files-API id names an upload this gateway has no Files API to
 	// hold; pretending to serve it would strand the caller's reference.
 	// URL and file attachments are the shapes this gateway can carry.
@@ -462,6 +478,16 @@ func (p *videoPayload) effectiveSeconds() int {
 	return videos.DefaultSeconds
 }
 
+// callbackURL reads the endpoint the submit named for its terminal
+// notification — nil and empty reading alike as "no callback", the same
+// reading the door's validation judges.
+func (p *videoPayload) callbackURL() string {
+	if p.req.CallbackURL == nil {
+		return ""
+	}
+	return *p.req.CallbackURL
+}
+
 func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 	// Supports memoized its verdict; a PrepareUpstream for a different
 	// candidate would mean the kernel picked one nobody approved.
@@ -686,6 +712,12 @@ func (p *videoPayload) Deliver(tools DeliveryTools, resp *http.Response) fact.De
 		RequestID:          tools.RequestID,
 		RequestSnapshot:    p.SanitizeForLog(BodyClientRequest, p.contentType, p.body),
 		Size:               p.effectiveSize(), Seconds: p.effectiveSeconds(),
+		// The endpoint this task's terminal notification goes to — the
+		// door validated it, so whatever non-empty value survived is the
+		// URL the row stores verbatim. An extension submit (its own
+		// route, its own ask) never passes through here, so an extension
+		// row carries no callback endpoint and none is inherited.
+		CallbackURL: p.callbackURL(),
 	}
 	// The row outlives this delivery: the upstream accepted the task, so
 	// the create must land even if the caller hangs up mid-response —

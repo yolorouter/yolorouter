@@ -152,14 +152,22 @@ type Store interface {
 	UpdateRequestLogVideoSettlement(ctx context.Context, requestID string, micros int64, costKnown bool, seconds int, usageMs *int64, outputTokens int, snapshot string) error
 	// The active sweep's port: the due-task read proposes, the key-less
 	// claim decides, the query-confirmed expiry buries, and the provider
-	// scoped read serves the change/delete paths' query round.
+	// scoped read serves the change/delete paths' query round. Both
+	// expiry writes answer the rows they actually buried, so the caller
+	// can notify each buried row's callback endpoint exactly once.
 	ListVideoTasksDueForPoll(ctx context.Context, olderThan time.Time, limit int) ([]rows.VideoTask, error)
 	ClaimVideoTaskPollForSweep(ctx context.Context, id string, prev, next time.Time) (bool, error)
-	ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error)
+	ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) ([]rows.VideoTask, error)
 	ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error)
-	ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error)
+	ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) ([]rows.VideoTask, error)
 	SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error)
 	ListUnbilledCompletedVideoTasks(ctx context.Context) ([]rows.VideoTask, error)
+	// RecordVideoCallbackAudit writes the audit row one callback
+	// notification leaves — the request-log row naming the task, the
+	// target host, and the one attempt's outcome. Best-effort on the
+	// notifier's side: a failed audit write is logged and never
+	// resurrects the POST it recorded.
+	RecordVideoCallbackAudit(ctx context.Context, entry rows.VideoCallbackAudit) error
 }
 
 // microsPerYuan is the micro-yuan per yuan fixed point this package
@@ -195,10 +203,48 @@ type Service struct {
 	querier  Querier
 	canceler Canceler
 	extender Extender
-	interval time.Duration
+	// callbacks is the outbound face terminal tasks with a callback URL
+	// notify through; nil (tests, bare assemblies) means no task ever
+	// notifies. Firing is fire-and-forget: spawnDelivery runs the
+	// delivery off the observation's critical path, and the terminal
+	// compare-and-set is what keeps it once per task.
+	callbacks CallbackSink
+	// spawnDelivery schedules one fire-and-forget delivery. Production
+	// answers `go f()`; tests swap the seam to run deliveries inline, so
+	// a terminal observation's notification is observable before the
+	// observation call returns.
+	spawnDelivery func(func())
+	interval      time.Duration
 
 	mu      sync.Mutex
 	flights map[string]*sync.Mutex
+}
+
+// Option is one wiring choice NewService takes at construction time.
+type Option func(*Service)
+
+// WithCallbackSink wires the outbound face a terminal task's callback
+// notification fires through. Without it (and on a nil answer) a task
+// with a callback URL still lands, settles, and polls exactly as before
+// — the notification is the only thing that never happens, the same
+// zero-notice shape every task without a callback URL already rides.
+func WithCallbackSink(sink CallbackSink) Option {
+	return func(s *Service) { s.callbacks = sink }
+}
+
+// ReplaceCallbackDeliveryForTest swaps a service's callback sink and
+// makes its deliveries run inline (not on their own goroutine), and
+// returns the restore that puts the previous wiring back. Exported for
+// the CROSS-package end-to-end tests (the gateway's, which drive the
+// whole relay from fixtures that build the domain the router assembly
+// does), whose polls must observe the notification before the poll call
+// returns; production callers never touch it. Tests must defer the
+// restore.
+func ReplaceCallbackDeliveryForTest(s *Service, sink CallbackSink) (restore func()) {
+	prevSink, prevSpawn := s.callbacks, s.spawnDelivery
+	s.callbacks = sink
+	s.spawnDelivery = func(f func()) { f() }
+	return func() { s.callbacks, s.spawnDelivery = prevSink, prevSpawn }
 }
 
 // NewService builds the state machine. querier may be nil until a dialect
@@ -209,13 +255,19 @@ type Service struct {
 // Canceler face is discovered here, so a deployment wires one poller and
 // the cancel route rides the same dialer; one that speaks the Extender
 // face likewise, so the extension route submits through the same dialer.
-func NewService(store Store, querier Querier) *Service {
+// The remaining options wire the outbound faces that are not a querier's
+// to own — the callback sink among them.
+func NewService(store Store, querier Querier, opts ...Option) *Service {
 	s := &Service{store: store, querier: querier, interval: DefaultPollInterval, flights: map[string]*sync.Mutex{}}
 	if canceler, ok := any(querier).(Canceler); ok {
 		s.canceler = canceler
 	}
 	if extender, ok := any(querier).(Extender); ok {
 		s.extender = extender
+	}
+	s.spawnDelivery = func(f func()) { go f() }
+	for _, opt := range opts {
+		opt(s)
 	}
 	return s
 }
@@ -439,6 +491,11 @@ func (s *Service) CreateProbeTask(ctx context.Context, task *rows.VideoTask, now
 	task.UpstreamSubmittedAt = now
 	task.Source = rows.VideoTaskSourceProbe
 	task.APIKeyID = 0
+	// The probe submit path passes no callback URL — a probe is the
+	// gateway's own render, announced to nobody — and this drop makes the
+	// rule structural: whatever a caller of this recorder stuffed into
+	// the row, the stored probe row carries no endpoint to notify.
+	task.CallbackURL = ""
 
 	if snap, priced, err := s.probePriceSnapshot(ctx, task); err != nil {
 		return err
@@ -725,9 +782,7 @@ func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Ti
 		// a querier nothing can be asked, and the on-sight expiry stays
 		// the blind-but-only-option it is there.
 		if s.querier == nil {
-			_, _ = s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
-			task.Status = rows.VideoTaskExpired
-			task.ErrorCode = "task_expired"
+			s.blindExpire(ctx, task, now)
 			return task, nil
 		}
 		observed := false
@@ -738,9 +793,7 @@ func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Ti
 			return task, nil
 		}
 		if observed {
-			_, _ = s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
-			task.Status = rows.VideoTaskExpired
-			task.ErrorCode = "task_expired"
+			s.blindExpire(ctx, task, now)
 			return task, nil
 		}
 		// The claim was lost, the query failed, or the stamp was fresh
@@ -760,6 +813,32 @@ func (s *Service) Get(ctx context.Context, apiKeyID uint, id string, now time.Ti
 // A never-polled task is always due.
 func (s *Service) pollDue(task *rows.VideoTask, now time.Time) bool {
 	return task.LastPolledAt == nil || now.Sub(*task.LastPolledAt) >= s.interval
+}
+
+// blindExpire buries one past-horizon row without asking anything — the
+// expiry both querier-less reads and query-confirmed-but-still-running
+// reads run — and notifies the task's callback endpoint when the bury
+// actually landed. The notification renders the STORED row (re-read
+// after the write), so the payload names the state any later GET would
+// answer with, not this call's in-memory copy whose error text the
+// caller-facing answer has always kept stale. The re-read is the
+// notification's, not the bury's: a task that asked for no callback (or
+// a deployment with no sink) pays the write and nothing more.
+func (s *Service) blindExpire(ctx context.Context, task *rows.VideoTask, now time.Time) {
+	applied, _ := s.store.SaveVideoTaskPollResult(ctx, task.ID, terminalUpdate(rows.VideoTaskExpired, "task_expired", now), now)
+	task.Status = rows.VideoTaskExpired
+	task.ErrorCode = "task_expired"
+	if !applied {
+		// The row turned terminal under another writer's landing — that
+		// landing owns the notification, and the bury changed nothing.
+		return
+	}
+	if s.callbacks == nil || task.CallbackURL == "" {
+		return
+	}
+	if fresh, err := s.store.FindVideoTaskForOwner(ctx, task.APIKeyID, task.ID); err == nil {
+		s.notifyCallback(fresh)
+	}
 }
 
 // refresh performs one lazy upstream observation under the task's
@@ -833,6 +912,13 @@ func (s *Service) landTask(ctx context.Context, task *rows.VideoTask, result Que
 		task.ServedModel = result.ServedModel
 		task.UpstreamCompletedAt = &now
 		s.settle(ctx, task, now)
+	}
+	if rows.VideoTaskTerminal(result.Status) {
+		// The landing whose write won owns the task's one notification:
+		// it fires here, after the state and (for a completion) the
+		// settlement have landed. A later observation of the same row is
+		// a no-op read — this branch never runs again for it.
+		s.notifyCallback(task)
 	}
 	return true
 }
@@ -942,6 +1028,9 @@ func (s *Service) Cancel(ctx context.Context, apiKeyID uint, id string, now time
 	task.Status = rows.VideoTaskCancelled
 	task.ErrorCode = videos.ErrCodeTaskCancelled
 	task.ErrorMessage = "the job was cancelled at the caller's request"
+	// The cancelled landing owns the notification like any terminal
+	// landing: the compare-and-set above is the once-guard.
+	s.notifyCallback(task)
 	return task, CancelVerdictCancelled, nil
 }
 
@@ -1464,7 +1553,18 @@ func (s *Service) sweepDueTasks(ctx context.Context, now time.Time) (int64, erro
 	if len(confirmed) == 0 {
 		return 0, nil
 	}
-	return s.store.ExpireConfirmedVideoTasks(ctx, confirmed, now)
+	expired, err := s.store.ExpireConfirmedVideoTasks(ctx, confirmed, now)
+	if err != nil {
+		return 0, err
+	}
+	for i := range expired {
+		// Each buried row's own notification — the write's read-back is
+		// exactly the set the expiry landed on, so no row hears of its
+		// expiry twice and no raced row (buried by nobody) hears of it
+		// at all.
+		s.notifyCallback(&expired[i])
+	}
+	return int64(len(expired)), nil
 }
 
 // claimTaskForSweep stamps one task for the sweep's round: the key-less
@@ -1530,10 +1630,48 @@ func (s *Service) SweepProviderTasks(ctx context.Context, providerID uint, now t
 // destination version moves, every in-flight task issued by an older
 // destination is expired — its upstream task id is unqueryable at the new
 // destination, and pretending otherwise would strand it until the
-// horizon anyway.
+// horizon anyway. Each row this buried notifies its callback endpoint
+// exactly once, like any other expired landing.
 func (s *Service) ExpireProviderTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
 	now = now.UTC()
-	return s.store.ExpireProviderInFlightVideoTasks(ctx, providerID, newDestinationVersion, now)
+	expired, err := s.store.ExpireProviderInFlightVideoTasks(ctx, providerID, newDestinationVersion, now)
+	if err != nil {
+		return 0, err
+	}
+	for i := range expired {
+		s.notifyCallback(&expired[i])
+	}
+	return int64(len(expired)), nil
+}
+
+// notifyCallback hands one terminal landing's notification to the sink,
+// fire-and-forget: the delivery runs on its own goroutine (or inline,
+// under the test seam), the observation that landed the terminal state
+// never waits for the POST, and a sink that is absent or a task that
+// asked for no callback costs nothing at all — not a goroutine, not a
+// read, not a line. The task row is copied: the caller keeps mutating
+// its own copy after this returns.
+func (s *Service) notifyCallback(task *rows.VideoTask) {
+	if s.callbacks == nil || task.CallbackURL == "" {
+		return
+	}
+	snapshot := *task
+	s.spawnDelivery(func() { s.deliverCallback(snapshot) })
+}
+
+// deliverCallback runs one notification with the panic guard the
+// fire-and-forget contract needs: a sink that panics must not take a
+// poll request (inline deliveries) or a whole goroutine (asynchronous
+// ones) down with it — one logged line, nothing retried, the task's
+// state unaffected.
+func (s *Service) deliverCallback(task rows.VideoTask) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("video callback: delivery panicked; nothing retries and the task's state stands",
+				zap.String("task_id", task.ID), zap.Any("panic", r))
+		}
+	}()
+	s.callbacks.DeliverCallback(context.Background(), task)
 }
 
 // StartReaper runs SweepExpired on a ticker until the context is

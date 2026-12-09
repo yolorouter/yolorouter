@@ -85,7 +85,8 @@ func (s *testStore) FindAPIKeyByID(ctx context.Context, id uint) (*rows.APIKey, 
 		return nil, s.notFound(err)
 	}
 	return &rows.APIKey{ID: k.ID, UserID: k.UserID, Status: k.Status,
-		BudgetLimitMicros: k.BudgetLimitMicros, BudgetSpentMicros: k.BudgetSpentMicros}, nil
+		BudgetLimitMicros: k.BudgetLimitMicros, BudgetSpentMicros: k.BudgetSpentMicros,
+		EncryptedKey: k.EncryptedKey}, nil
 }
 
 func (s *testStore) CreateVideoTask(ctx context.Context, task *rows.VideoTask) error {
@@ -143,8 +144,16 @@ func (s *testStore) ClaimVideoTaskPollForSweep(ctx context.Context, id string, p
 	return repository.ClaimVideoTaskPollForSweep(s.db.WithContext(ctx), id, prev, next)
 }
 
-func (s *testStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error) {
-	return repository.ExpireConfirmedVideoTasks(s.db.WithContext(ctx), ids, now)
+func (s *testStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) ([]rows.VideoTask, error) {
+	expired, err := repository.ExpireConfirmedVideoTasks(s.db.WithContext(ctx), ids, now)
+	if err != nil || len(expired) == 0 {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(expired))
+	for i := range expired {
+		out = append(out, *videoFromModel(&expired[i]))
+	}
+	return out, nil
 }
 
 func (s *testStore) ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error) {
@@ -159,8 +168,21 @@ func (s *testStore) ListProviderInFlightVideoTasks(ctx context.Context, provider
 	return out, nil
 }
 
-func (s *testStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
-	return repository.ExpireProviderInFlightVideoTasks(s.db.WithContext(ctx), providerID, newDestinationVersion, now)
+func (s *testStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) ([]rows.VideoTask, error) {
+	expired, err := repository.ExpireProviderInFlightVideoTasks(s.db.WithContext(ctx), providerID, newDestinationVersion, now)
+	if err != nil || len(expired) == 0 {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(expired))
+	for i := range expired {
+		out = append(out, *videoFromModel(&expired[i]))
+	}
+	return out, nil
+}
+
+func (s *testStore) RecordVideoCallbackAudit(ctx context.Context, entry rows.VideoCallbackAudit) error {
+	return repository.CreateVideoCallbackAudit(s.db.WithContext(ctx), entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail)
 }
 
 func (s *testStore) SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error) {
@@ -190,6 +212,11 @@ func videoToModel(t *rows.VideoTask) *model.VideoTask {
 		suffix := t.ProviderKeyID
 		credentialSuffix = &suffix
 	}
+	var callbackURL *string
+	if t.CallbackURL != "" {
+		endpoint := t.CallbackURL
+		callbackURL = &endpoint
+	}
 	return &model.VideoTask{ID: t.ID, APIKeyID: keyID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
@@ -198,6 +225,7 @@ func videoToModel(t *rows.VideoTask) *model.VideoTask {
 		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, UsageInputImages: t.UsageInputImages, PricingSnapshot: t.PricingSnapshot,
 		Source: t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
 		ServedModelPriceFallback: t.ServedModelPriceFallback,
+		CallbackURL:              callbackURL,
 		EstimatedMicros:          t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
@@ -219,6 +247,9 @@ func videoFromModel(t *model.VideoTask) *rows.VideoTask {
 	}
 	if t.ProviderKeyID != nil {
 		out.ProviderKeyID = *t.ProviderKeyID
+	}
+	if t.CallbackURL != nil {
+		out.CallbackURL = *t.CallbackURL
 	}
 	return out
 }

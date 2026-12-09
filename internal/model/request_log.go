@@ -197,6 +197,14 @@ const RequestLogSourceVideoCancel = "video_cancel"
 // settlement projects onto this row exactly as a relay submit's does.
 const RequestLogSourceVideoExtension = "video_extension"
 
+// RequestLogSourceVideoCallback marks a request_logs row that records
+// one video job callback notification: the gateway's own outbound POST
+// to the endpoint a submit named, fired once when the task first landed
+// in a terminal state. The row carries the delivery outcome — the
+// receiver's status, or the failure word and its sentence — with the
+// target host on the path column; it never carries a bill.
+const RequestLogSourceVideoCallback = "video_callback"
+
 // RequestLogSourceCallerFilter is the FILTER-ONLY sentinel meaning "normal
 // caller rows" (stored source = ”). It is never stored: the stored value
 // for a caller request is the empty string, but a query param needs a

@@ -628,7 +628,14 @@ func newWithDistFS(distFS fs.FS, deps Deps) (*gin.Engine, error) {
 	store := osswire.NewStore(db)
 	pollerClient := gateway.NewUpstreamClient(allowPrivateUpstreams, gatewayCfg.HeaderTimeout, gatewayCfg.ConnectTimeout, gatewayCfg.TLSHandshakeTimeout, proxies.Upstream)
 	poller := gateway.NewVideoTaskPoller(store, secrets, pollerClient)
-	videoDomain := videotask.NewService(osswire.NewVideoStore(db), osswire.QuerierAdapter{Poller: poller})
+	// The video domain's callback sink: the signed one-attempt POST a
+	// terminal task with a callback URL owes its caller, signed with the
+	// caller's own API key recovered from the same master-key box. Its
+	// own plain client dials the CALLER's endpoint — private addresses
+	// included, by design — never the screened upstream transport.
+	videoStore := osswire.NewVideoStore(db)
+	callbackSink := videotask.NewCallbackNotifier(videoStore, secrets, nil)
+	videoDomain := videotask.NewService(videoStore, osswire.QuerierAdapter{Poller: poller}, videotask.WithCallbackSink(callbackSink))
 	relaySvc := gateway.NewService(store, osswire.NewVideoTasks(videoDomain), secrets, allowPrivateUpstreams, settingsSvc, gatewayCfg, proxies)
 	// The model detail view shows per-candidate sticky-binding counts for
 	// balanced models; both sides must read the registry the relay actually

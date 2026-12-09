@@ -13,12 +13,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/yolorouter/yolorouter/internal/protocols/videos"
+	"github.com/yolorouter/yolorouter/internal/service/videotask"
 )
 
 // GetVideoResource handles GET /v1/videos/{id}: the job in the dialect's
@@ -53,34 +53,11 @@ func GetVideoResource(svc *Service) gin.HandlerFunc {
 // renderVideoResource maps a task onto the wire's job shape. The status
 // vocabulary is the four the SDK's strict typing accepts; the internal
 // cancelled and expired states travel as failed plus the error channel,
-// which is how the caller learns which one it was.
+// which is how the caller learns which one it was. The rendering is the
+// task domain's own — one function serves the poll route and the
+// callback notification's payload, so the two answers cannot drift.
 func renderVideoResource(task *VideoTask) videos.Resource {
-	wire, wireErrCode := videos.MapWireStatus(task.Status)
-	res := videos.Resource{
-		ID: task.ID, Object: "video", Model: task.ModelName,
-		Status: wire, Progress: 0,
-		CreatedAt: task.CreatedAt.Unix(),
-		Size:      task.Size, Seconds: strconv.Itoa(task.Seconds),
-	}
-	if task.RemixedFromVideoID != "" {
-		res.RemixedFromVideoID = &task.RemixedFromVideoID
-	}
-	if task.UpstreamCompletedAt != nil {
-		unix := task.UpstreamCompletedAt.Unix()
-		res.CompletedAt = &unix
-		if task.Status == VideoTaskCompleted {
-			expires := task.UpstreamCompletedAt.Add(videos.ResultURLWindow).Unix()
-			res.ExpiresAt = &expires
-		}
-	}
-	if task.Status == VideoTaskFailed || wireErrCode != "" {
-		code := task.ErrorCode
-		if code == "" {
-			code = wireErrCode
-		}
-		res.Error = &videos.ResourceError{Code: code, Message: task.ErrorMessage}
-	}
-	return res
+	return videotask.RenderResource(task)
 }
 
 // GetVideoContent handles GET /v1/videos/{id}/content: the finished

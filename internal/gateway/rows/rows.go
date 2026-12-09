@@ -150,8 +150,15 @@ type APIKey struct {
 	CompressEnabled                   bool
 	KeyHash                           string
 	KeyPrefix                         string
-	CreatedAt                         time.Time
-	UpdatedAt                         time.Time
+	// EncryptedKey is the AES-GCM ciphertext of the key's own plaintext —
+	// the copy the callback notification's signature is computed from, so
+	// the secret a caller verifies the POST with is the key they called
+	// with. Empty on pre-encrypted-storage keys, whose plaintext survives
+	// nowhere and whose tasks therefore notify nothing (one logged
+	// failure, no retry — the poll stays the fallback).
+	EncryptedKey string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // VideoTask is the asynchronous job resource the video modality creates
@@ -208,6 +215,15 @@ type VideoTask struct {
 	// extension rows; empty on every task born from its own submit — the
 	// column's default, and the wire's remixed_from_video_id null.
 	RemixedFromVideoID string
+	// CallbackURL is the endpoint the gateway notifies once — a signed
+	// POST, one best-effort attempt, no retry — when the task first lands
+	// in a terminal state. Empty on every task that submitted without
+	// one: empty is the column's "no callback was asked for", never an
+	// URL of its own. Extension rows never inherit their source's value —
+	// an extension is its own submit, and a caller that wants its
+	// continuation announced names an endpoint on the extension ask's
+	// sibling submit.
+	CallbackURL string
 	// ServedModel is the upstream's own account of the model that
 	// actually rendered the task, when its answer names one (nil = never
 	// stated). The settlement's served-model repricing reads it.
@@ -491,6 +507,33 @@ type VideoExtensionAudit struct {
 	FailReason string
 	// Detail is the human-readable sentence: what was decided about which
 	// task, and why.
+	Detail string
+}
+
+// VideoCallbackAudit is one callback notification's audit entry — the
+// same request-log shape the cancel and extension rows take, for the
+// gateway's own outbound POST: the notification the gateway fires to the
+// endpoint a submit named, once, when the task first landed terminal.
+// There is no inbound request behind this row — it mints its own request
+// id — and it never carries a bill.
+type VideoCallbackAudit struct {
+	RequestID string
+	APIKeyID  uint
+	ModelName string
+	// StatusCode is the receiver's answer status when one arrived (a
+	// success and a non-2xx refusal alike); zero when the POST never
+	// earned an answer (a transport failure, an unsignable task).
+	StatusCode int
+	// Path is the notification's target host — the callback URL's
+	// host:port, the "where did this row's POST go" fact an operator
+	// filters the audit view by. A callback row has no URL path of its
+	// own; the host is what the delivery outcome is about.
+	Path string
+	// FailReason is the stable outcome word on every delivery that did
+	// not end in a 2xx answer; empty on a delivered notification.
+	FailReason string
+	// Detail is the human-readable sentence: which task, which host, what
+	// the attempt came to.
 	Detail string
 }
 

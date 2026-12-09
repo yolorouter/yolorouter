@@ -732,10 +732,17 @@ func lanListenURL(port int) string {
 // stranded forever instead of being settled or retired — the assembly
 // test reads that fact out of the sweep's behavior.
 func assembleVideoTasks(db *gorm.DB, masterKey []byte, allowPrivateUpstreams bool, gatewayCfg config.GatewayConfig, upstreamProxy safehttp.ProxyResolver) *videotask.Service {
+	videoStore := osswire.NewVideoStore(db)
 	querier := osswire.QuerierAdapter{Poller: gateway.NewVideoTaskPoller(
 		osswire.NewStore(db),
 		crypto.NewSecretBox(masterKey),
 		gateway.NewUpstreamClient(allowPrivateUpstreams, gatewayCfg.HeaderTimeout, gatewayCfg.ConnectTimeout, gatewayCfg.TLSHandshakeTimeout, upstreamProxy),
 	)}
-	return videotask.NewService(osswire.NewVideoStore(db), querier)
+	// The same callback sink the request-path domain carries: a task the
+	// sweep lands (or buries past its horizon) notifies its caller's
+	// endpoint exactly as one a routed poll lands does — the terminal
+	// compare-and-set keeps the notification once per task across the
+	// two domains.
+	return videotask.NewService(videoStore, querier,
+		videotask.WithCallbackSink(videotask.NewCallbackNotifier(videoStore, crypto.NewSecretBox(masterKey), nil)))
 }

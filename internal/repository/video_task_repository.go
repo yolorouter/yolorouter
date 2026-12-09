@@ -160,32 +160,85 @@ func terminalVideoTaskUpdate(status, code, message string, now time.Time) map[st
 // queries confirmed still non-terminal past their horizon: the sweep
 // names the ids its queries answered this round, and the WHERE re-asserts
 // both facts — non-terminal, past the horizon — so a row that turned
-// terminal between the query and this write is left standing, and a
-// row whose completion settled is never buried unbilled. Terminal rows
+// terminal between the query and this write is left standing, and a row
+// whose completion settled is never buried unbilled. Terminal rows
 // are never touched and never deleted — expiry is a state transition,
 // not cleanup, and "expired" reads as a query-confirmed conclusion.
-func ExpireConfirmedVideoTasks(db *gorm.DB, ids []string, now time.Time) (int64, error) {
+// The rows the write actually expired are returned (read back under the
+// write's own updated-at stamp, exact because an expired row is
+// write-stable from here on), so the caller can say — per row, not per
+// count — what this round buried and owes its caller a notification.
+func ExpireConfirmedVideoTasks(db *gorm.DB, ids []string, now time.Time) ([]model.VideoTask, error) {
 	if len(ids) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	tx := db.Model(&model.VideoTask{}).
 		Where("id IN ? AND status IN ? AND expires_at IS NOT NULL AND expires_at < ?", ids, videoTaskNonTerminal, now).
 		Updates(terminalVideoTaskUpdate(model.VideoTaskExpired, "task_expired",
 			"the upstream task window closed before completion", now))
-	return tx.RowsAffected, tx.Error
+	if tx.Error != nil || tx.RowsAffected == 0 {
+		return nil, tx.Error
+	}
+	return readRowsExpiredBy(db, ids, now)
+}
+
+// readRowsExpiredBy reads back the rows one bulk expiry write just
+// buried: the write's own WHERE facts re-asserted against the stamp the
+// write itself stored, which no other writer of these rows can be
+// holding (a terminal row is never updated again except by the
+// completed-billed CAS, a different status). Exact under the
+// one-writer-per-stamp rule the expiry writes already run on.
+func readRowsExpiredBy(db *gorm.DB, ids []string, now time.Time) ([]model.VideoTask, error) {
+	var rows []model.VideoTask
+	err := db.Where("id IN ? AND status = ? AND updated_at = ?", ids, model.VideoTaskExpired, now).
+		Find(&rows).Error
+	return rows, err
 }
 
 // ExpireProviderInFlightVideoTasks is the provider-change hook: when a
 // provider's destination changes (base URL, protocol), every task id that
 // destination issued is unqueryable at the new one, so its non-terminal
 // tasks are expired rather than left to poll a destination that cannot
-// know them.
-func ExpireProviderInFlightVideoTasks(db *gorm.DB, providerID uint, exceptDestinationVersion int, now time.Time) (int64, error) {
+// know them. The rows the write actually expired are returned, the same
+// read-back the confirmed expiry does, so the caller knows exactly which
+// rows changed.
+func ExpireProviderInFlightVideoTasks(db *gorm.DB, providerID uint, exceptDestinationVersion int, now time.Time) ([]model.VideoTask, error) {
 	tx := db.Model(&model.VideoTask{}).
 		Where("provider_id = ? AND destination_version != ? AND status IN ?", providerID, exceptDestinationVersion, videoTaskNonTerminal).
 		Updates(terminalVideoTaskUpdate(model.VideoTaskExpired, "provider_destination_changed",
 			"the provider address changed after this task was submitted", now))
-	return tx.RowsAffected, tx.Error
+	if tx.Error != nil || tx.RowsAffected == 0 {
+		return nil, tx.Error
+	}
+	var rows []model.VideoTask
+	err := db.Where("provider_id = ? AND destination_version != ? AND status = ? AND updated_at = ?",
+		providerID, exceptDestinationVersion, model.VideoTaskExpired, now).Find(&rows).Error
+	return rows, err
+}
+
+// CreateVideoCallbackAudit writes the request_logs row one callback
+// notification leaves — the gateway's own outbound POST's outcome, under
+// the callback source word: which task, which target host, what the one
+// delivery attempt came to. Best-effort by the caller's contract, like
+// every other video action audit row.
+func CreateVideoCallbackAudit(db *gorm.DB, requestID string, apiKeyID uint, modelName string,
+	statusCode int, path, failReason, detail string) error {
+	row := &model.RequestLog{
+		RequestID:   requestID,
+		APIKeyID:    &apiKeyID,
+		ModelName:   modelName,
+		StatusCode:  statusCode,
+		RequestPath: path,
+		Source:      model.RequestLogSourceVideoCallback,
+		// The delivery's own sentence: which task was announced where, and
+		// how the one attempt ended — the field the request-log views
+		// render as the row's explanation.
+		AttemptsDetail: &detail,
+	}
+	if failReason != "" {
+		row.FailReason = &failReason
+	}
+	return CreateRequestLog(db, row)
 }
 
 // ListVideoTasksFilter is the admin list's query shape. Every field is

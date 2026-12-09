@@ -97,6 +97,14 @@ func (s *VideoStore) UpdateRequestLogVideoSettlement(ctx context.Context, reques
 	return repository.UpdateRequestLogVideoSettlement(s.db.WithContext(ctx), requestID, micros, costKnown, seconds, usageMs, outputTokens, snapshot)
 }
 
+// RecordVideoCallbackAudit writes the audit row one callback notification
+// leaves — the repository's one assembly of the callback request-log row,
+// shared by every shim of the domain's Store.
+func (s *VideoStore) RecordVideoCallbackAudit(ctx context.Context, entry rows.VideoCallbackAudit) error {
+	return repository.CreateVideoCallbackAudit(s.db.WithContext(ctx), entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail)
+}
+
 func (s *VideoStore) ListVideoTasksDueForPoll(ctx context.Context, olderThan time.Time, limit int) ([]rows.VideoTask, error) {
 	tasks, err := repository.ListVideoTasksDueForPoll(s.db.WithContext(ctx), olderThan, limit)
 	if err != nil {
@@ -113,8 +121,16 @@ func (s *VideoStore) ClaimVideoTaskPollForSweep(ctx context.Context, id string, 
 	return repository.ClaimVideoTaskPollForSweep(s.db.WithContext(ctx), id, prev, next)
 }
 
-func (s *VideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error) {
-	return repository.ExpireConfirmedVideoTasks(s.db.WithContext(ctx), ids, now)
+func (s *VideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) ([]rows.VideoTask, error) {
+	expired, err := repository.ExpireConfirmedVideoTasks(s.db.WithContext(ctx), ids, now)
+	if err != nil || len(expired) == 0 {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(expired))
+	for i := range expired {
+		out = append(out, *rowsVideoFromModel(&expired[i]))
+	}
+	return out, nil
 }
 
 func (s *VideoStore) ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error) {
@@ -129,8 +145,16 @@ func (s *VideoStore) ListProviderInFlightVideoTasks(ctx context.Context, provide
 	return out, nil
 }
 
-func (s *VideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
-	return repository.ExpireProviderInFlightVideoTasks(s.db.WithContext(ctx), providerID, newDestinationVersion, now)
+func (s *VideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) ([]rows.VideoTask, error) {
+	expired, err := repository.ExpireProviderInFlightVideoTasks(s.db.WithContext(ctx), providerID, newDestinationVersion, now)
+	if err != nil || len(expired) == 0 {
+		return nil, err
+	}
+	out := make([]rows.VideoTask, 0, len(expired))
+	for i := range expired {
+		out = append(out, *rowsVideoFromModel(&expired[i]))
+	}
+	return out, nil
 }
 
 func (s *VideoStore) SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error) {
@@ -170,6 +194,13 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		source := t.RemixedFromVideoID
 		remixedFrom = &source
 	}
+	// The callback endpoint folds the same way: an empty word is "no
+	// callback was asked for", and the column says that with NULL.
+	var callbackURL *string
+	if t.CallbackURL != "" {
+		endpoint := t.CallbackURL
+		callbackURL = &endpoint
+	}
 	return &model.VideoTask{
 		ID: t.ID, APIKeyID: keyID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
@@ -181,8 +212,8 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		PricingSnapshot: t.PricingSnapshot,
 		Source:          t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
 		ServedModelPriceFallback: t.ServedModelPriceFallback,
-		RemixedFromVideoID:       remixedFrom,
-		EstimatedMicros:          t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
+		RemixedFromVideoID:       remixedFrom, CallbackURL: callbackURL,
+		EstimatedMicros: t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
@@ -207,6 +238,9 @@ func rowsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 	}
 	if t.RemixedFromVideoID != nil {
 		out.RemixedFromVideoID = *t.RemixedFromVideoID
+	}
+	if t.CallbackURL != nil {
+		out.CallbackURL = *t.CallbackURL
 	}
 	if t.APIKeyID != nil {
 		out.APIKeyID = *t.APIKeyID

@@ -210,15 +210,19 @@ func (s *testVideoStore) ClaimVideoTaskPollForSweep(ctx context.Context, id stri
 	return s.inner.ClaimVideoTaskPollForSweep(ctx, id, prev, next)
 }
 
-func (s *testVideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) (int64, error) {
+func (s *testVideoStore) ExpireConfirmedVideoTasks(ctx context.Context, ids []string, now time.Time) ([]rows.VideoTask, error) {
 	return s.inner.ExpireConfirmedVideoTasks(ctx, ids, now)
 }
 
 func (s *testVideoStore) ListProviderInFlightVideoTasks(ctx context.Context, providerID uint) ([]rows.VideoTask, error) {
 	return s.inner.ListProviderInFlightVideoTasks(ctx, providerID)
 }
-func (s *testVideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) (int64, error) {
+func (s *testVideoStore) ExpireProviderInFlightVideoTasks(ctx context.Context, providerID uint, newDestinationVersion int, now time.Time) ([]rows.VideoTask, error) {
 	return s.inner.ExpireProviderInFlightVideoTasks(ctx, providerID, newDestinationVersion, now)
+}
+
+func (s *testVideoStore) RecordVideoCallbackAudit(ctx context.Context, entry rows.VideoCallbackAudit) error {
+	return s.inner.RecordVideoCallbackAudit(ctx, entry)
 }
 func (s *testVideoStore) SumInFlightVideoEstimated(ctx context.Context, apiKeyID uint) (int64, error) {
 	return s.inner.SumInFlightVideoEstimated(ctx, apiKeyID)

@@ -16,9 +16,13 @@ func APIKey(k *model.APIKey) *rows.APIKey {
 		return nil
 	}
 	return &rows.APIKey{
-		ID:                                k.ID,
-		KeyHash:                           k.KeyHash,
-		KeyPrefix:                         k.KeyPrefix,
+		ID:        k.ID,
+		KeyHash:   k.KeyHash,
+		KeyPrefix: k.KeyPrefix,
+		// The encrypted plaintext rides with the key row: the callback
+		// notification's signature is computed from the caller's own key,
+		// recovered here at notify time.
+		EncryptedKey:                      k.EncryptedKey,
 		UserID:                            k.UserID,
 		Status:                            k.Status,
 		ExpiresAt:                         k.ExpiresAt,

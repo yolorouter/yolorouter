@@ -124,6 +124,15 @@ type VideoTask struct {
 	// which is the column's default and the wire's remixed_from_video_id
 	// null.
 	RemixedFromVideoID *string `gorm:"column:remixed_from_video_id;type:varchar(64)" json:"remixed_from_video_id"`
+	// CallbackURL is the caller-supplied http(s) endpoint the gateway
+	// notifies once — a signed POST, one best-effort attempt, no retry —
+	// when the task first lands in a terminal state. Validated at submit
+	// time (scheme http or https, at most 2048 characters) and stored
+	// verbatim; NULL on every task that submitted without one, which is
+	// the column's "no callback was asked for" and never an empty string.
+	// Probe rows never carry one: the probe submit path passes no callback
+	// URL, and the probe recorder drops whatever arrived.
+	CallbackURL *string `gorm:"column:callback_url" json:"callback_url"`
 	// ProviderKeyID identifies the provider credential a probe submitted
 	// with, as its display suffix — the same last-four derivation
 	// provider_keys.key_suffix carries, because a probe may run before the
