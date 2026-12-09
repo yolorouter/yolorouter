@@ -507,6 +507,15 @@ func TestKlingSubmitReferenced(t *testing.T) {
 	if KlingSubmitReferenced(KlingSubmitRequest{LastFrame: &FrameRef{}, MiddleFrames: []FrameRef{{}}}) {
 		t.Fatal("present-but-empty frames are the text generation they are")
 	}
+	if KlingSubmitReferenced(KlingSubmitRequest{RefData: []byte{}}) {
+		t.Fatal("an empty-bytes first frame is the text generation it is")
+	}
+	if KlingSubmitReferenced(KlingSubmitRequest{LastFrame: &FrameRef{File: &File{}}}) {
+		t.Fatal("a file part with no bytes is not a reference")
+	}
+	if KlingSubmitReferenced(KlingSubmitRequest{MiddleFrames: []FrameRef{{File: &File{}}}}) {
+		t.Fatal("a zero-byte middle frame part is no frame")
+	}
 	if !KlingSubmitReferenced(KlingSubmitRequest{RefURL: "https://x/1.png"}) {
 		t.Fatal("a URL first frame is referenced")
 	}
@@ -526,16 +535,17 @@ func TestKlingSubmitReferenced(t *testing.T) {
 
 // TestKlingCapabilityRows pins the kling slot-and-parameter rows: the
 // pages' own caps — every row its first frame, the 4.0 and 3.0 rows the
-// tail frame, only the 4.0 row the ordered middle frames — and the
-// parameter sets, the watermark knob on every row and the HDR knob on
-// the 4.0 row alone, with none of the knobs the kling pages never had.
+// tail frame, only the 4.0 row the ordered middle frames, and that row's
+// page capping the frame pictures together — and the parameter sets, the
+// watermark knob on every row and the HDR knob on the 4.0 row alone,
+// with none of the knobs the kling pages never had.
 func TestKlingCapabilityRows(t *testing.T) {
 	cases := []struct {
 		model  string
 		slots  SlotRange
 		params ParamSet
 	}{
-		{"kling-4.0", SlotRange{FirstFrame: 1, LastFrame: 1, MiddleFrames: 10}, ParamSet{Watermark: true, HDR: true}},
+		{"kling-4.0", SlotRange{FirstFrame: 1, LastFrame: 1, MiddleFrames: 10, KeyframesTotal: 10}, ParamSet{Watermark: true, HDR: true}},
 		{"kling-4.0-flash", SlotRange{FirstFrame: 1}, ParamSet{Watermark: true}},
 		{"kling-3.0", SlotRange{FirstFrame: 1, LastFrame: 1}, ParamSet{Watermark: true}},
 		{"kling-3.0-turbo", SlotRange{FirstFrame: 1}, ParamSet{Watermark: true}},
@@ -597,6 +607,31 @@ func TestKlingCapabilityRows(t *testing.T) {
 	if reason, ok := kling40.SlotRefusal("kling-4.0", eleven); ok ||
 		reason != "kling-4.0 takes at most 10 middle_frames; the request carries 11" {
 		t.Errorf("cap verdict = %q,%v", reason, ok)
+	}
+	// The page caps the frame pictures together — first, middle, and last
+	// are ten pictures at most, not ten of each kind: one first frame,
+	// ten middle frames, and one last frame pass every per-kind cap and
+	// refuse with the combined count's own sentence, while ten pictures
+	// in one submit ride.
+	full := &CreateRequest{
+		FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"},
+		LastFrame:  &FrameRef{ImageURL: "https://example.test/last.png"},
+	}
+	for i := 0; i < 10; i++ {
+		full.MiddleFrames = append(full.MiddleFrames, FrameRef{ImageURL: "https://example.test/m.png"})
+	}
+	if reason, ok := kling40.SlotRefusal("kling-4.0", full); ok ||
+		reason != "kling-4.0 takes at most 10 keyframes in one submit, first, middle, and last frames together; the request carries 12" {
+		t.Errorf("keyframe-total verdict = %q,%v", reason, ok)
+	}
+	ten := &CreateRequest{
+		FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"},
+	}
+	for i := 0; i < 9; i++ {
+		ten.MiddleFrames = append(ten.MiddleFrames, FrameRef{ImageURL: "https://example.test/m.png"})
+	}
+	if _, ok := kling40.SlotRefusal("kling-4.0", ten); !ok {
+		t.Error("ten frame pictures in one submit must ride")
 	}
 	// No kling row names reference media, so any of those slots refuses
 	// with the slot verdict's own sentence.

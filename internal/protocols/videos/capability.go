@@ -59,6 +59,14 @@ type SlotRange struct {
 	// it. False covers families whose pages allow the audios alone (the
 	// series that accepts an audio-only submit outright).
 	ReferenceAudiosNeedVisual bool
+	// KeyframesTotal is the combined frame-picture cap one family's page
+	// documents: the first frame, the ordered middle frames, and the
+	// last frame are pictures in one request, and the page caps the
+	// pictures rather than each kind, so a submit whose frames pass
+	// every per-kind cap but together pass the picture cap is refused
+	// locally with the combined count's own sentence. Zero covers
+	// families whose pages cap each kind separately or name no frames.
+	KeyframesTotal int
 }
 
 // ParamSet is the set of submit parameters a model's page documents — one
@@ -151,6 +159,13 @@ const (
 	// request passes: the vendor refuses the overflow upstream, and the
 	// caller should learn the cap instead of the error.
 	slotCountExceeded = "%s takes at most %d %s; the request carries %d"
+	// keyframeTotalExceeded is the keyframe verdict: the row's page caps
+	// its frame pictures together — the first frame, the ordered middle
+	// frames, and the last frame are pictures in one request, and the
+	// page caps the pictures, not each kind — so a submit whose frames
+	// pass every per-kind cap but together pass the picture cap is one
+	// the upstream refuses outright.
+	keyframeTotalExceeded = "%s takes at most %d keyframes in one submit, first, middle, and last frames together; the request carries %d"
 	// slotUndeclared is an undeclared row's verdict for the slots this
 	// vocabulary added: no row data exists to judge or carry them, and a
 	// submit naming one would be dropped silently on the way upstream.
@@ -251,6 +266,7 @@ func SmartDurationRefusal(providerModel string) string {
 
 // SlotRefusal judges the request's named slots against one model's
 // documented slot range — each slot's carried count, then the row's
+// combined keyframe cap where its page documents one, then the row's
 // frame-versus-reference exclusivity, then the row's audio-alone
 // restriction where its page documents one — and answers the first
 // mismatch's verdict, worded for an attempt record; ok=true means every
@@ -301,6 +317,14 @@ func (c ModelCapability) SlotRefusal(providerModel string, req *CreateRequest) (
 		if slot.carried > slot.count {
 			return fmt.Sprintf(slotCountExceeded, providerModel, slot.count, slot.word, slot.carried), false
 		}
+	}
+	// The combined keyframe cap rides after the per-slot caps: a frame
+	// kind past its own bound names the kind — a bound the page's picture
+	// cap implies — and frames that pass every per-kind bound but
+	// together pass the picture cap name the picture count, the one fact
+	// the row's page actually states.
+	if total := census.firstFrame + census.middleFrames + census.lastFrame; c.Slots.KeyframesTotal > 0 && total > c.Slots.KeyframesTotal {
+		return fmt.Sprintf(keyframeTotalExceeded, providerModel, c.Slots.KeyframesTotal, total), false
 	}
 	if c.Slots.FramesExcludeReferences &&
 		(census.firstFrame > 0 || census.lastFrame > 0) &&

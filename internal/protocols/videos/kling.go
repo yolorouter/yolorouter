@@ -90,8 +90,11 @@ func KlingModelSupported(providerModel string) bool {
 // turbo first-frame-only by their own words — turbo's page says so in
 // terms), the 4.0 and 3.0 rows carry the tail frame, only the 4.0 row
 // takes the ordered middle frames its multi-keyframe page documents,
-// and the watermark knob rides every row while the dynamic-range knob
-// rides the 4.0 row alone — its page is the only one that spells a
+// and that page caps the frame pictures together — first, middle, and
+// last are ten pictures at most, not ten of each kind — so the row
+// carries the combined count beside the per-kind bounds it implies. The
+// watermark knob rides every row while the dynamic-range knob rides the
+// 4.0 row alone — its page is the only one that spells a
 // dynamic_range field. Kling names no reference slots, no seed, no
 // negative prompt, and no smart duration anywhere, so no row declares
 // them and the walks refuse the asks.
@@ -114,7 +117,7 @@ var klingCapabilities = []capabilityEntry{
 			MinSeconds:      3, MaxSeconds: 30,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
-			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, MiddleFrames: 10},
+			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, MiddleFrames: 10, KeyframesTotal: 10},
 			Params:     &ParamSet{Watermark: true, HDR: true},
 		},
 	},
@@ -240,9 +243,9 @@ func KlingSubmitReferenced(req KlingSubmitRequest) bool {
 	return false
 }
 
-// KlingSubmitPath builds the submit route for a model: the image-to-video
-// endpoint when the reference carries an image, the text-to-video one when
-// not.
+// KlingSubmitPath builds the submit route for a model: the
+// image-to-video endpoint when the submit carries frame media — the
+// first frame or any named frame slot — the text-to-video one when not.
 func KlingSubmitPath(model string, referenced bool) string {
 	if referenced {
 		return KlingI2VPathPrefix + model

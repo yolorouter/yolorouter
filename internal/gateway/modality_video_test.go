@@ -829,6 +829,37 @@ func TestVideoGateSlots(t *testing.T) {
 		}
 	})
 
+	t.Run("the kling 4.0 row counts its keyframes together", func(t *testing.T) {
+		prevKling, prevDS := isKlingBase, isDashScopeBase
+		isKlingBase = func(string) bool { return true }
+		isDashScopeBase = func(string) bool { return false }
+		t.Cleanup(func() { isKlingBase, isDashScopeBase = prevKling, prevDS })
+		// One first frame, ten middle frames, and one last frame: every
+		// per-kind cap passes and the pictures together pass the page's
+		// own ten-picture cap, the one bound the page actually states.
+		middles := make([]map[string]any, 10)
+		for i := range middles {
+			middles[i] = map[string]any{"image_url": "https://example.test/m.png"}
+		}
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"first_frame":   map[string]any{"image_url": "https://example.test/f.png"},
+			"middle_frames": middles,
+			"last_frame":    map[string]any{"image_url": "https://example.test/last.png"}})
+		v := payload.Supports(Candidate{ProviderModelName: "kling-4.0", BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"})
+		if v.OK || !v.LocalRefusal ||
+			v.Reason != "kling-4.0 takes at most 10 keyframes in one submit, first, middle, and last frames together; the request carries 12" {
+			t.Fatalf("got %+v, want the keyframe-total refusal", v)
+		}
+		// Ten pictures in one submit ride: the combined cap is the count
+		// the page states, not one fewer.
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p",
+			"first_frame":   map[string]any{"image_url": "https://example.test/f.png"},
+			"middle_frames": middles[:9]})
+		if v := payload.Supports(Candidate{ProviderModelName: "kling-4.0", BillingMode: BillingModeVideo, BaseURL: "https://api-beijing.klingai.com"}); !v.OK {
+			t.Fatalf("ten frame pictures must pass the walk, got %+v", v)
+		}
+	})
+
 	t.Run("a present-but-empty slot is no slot", func(t *testing.T) {
 		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
 			"last_frame": map[string]any{}, "reference_images": []map[string]any{{}}})
