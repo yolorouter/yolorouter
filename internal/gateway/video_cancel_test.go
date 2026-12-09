@@ -335,6 +335,70 @@ func TestCancelForwarding(t *testing.T) {
 			t.Fatalf("the audit row must carry the running word, got %v", row.FailReason)
 		}
 	})
+	t.Run("a dashscope verb the vendor refuses is a 409, not a gateway fault", func(t *testing.T) {
+		rig := newVideoRig(t, "wan2.7-t2v")
+		rig.upstream.tasks["up-task-1"] = []string{`{"output":{"task_status":"PENDING"},"usage":{}}`}
+		// The fresh query says queued, the verb goes out, and the vendor
+		// refuses it with its own UnsupportedOperation — the corner the
+		// race guard cannot see coming, answered as an unconfirmed
+		// cancellation with the row exactly as it stood.
+		rig.upstream.cancelScripts["up-task-1"] = wanCancelScript{
+			status: http.StatusBadRequest,
+			body:   `{"code":"UnsupportedOperation","message":"task is not PENDING"}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		jobID := jobIDOf(t, w)
+		w = rig.cancel(t, rig.key, jobID)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("a refused verb must answer 409, got %d %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "could not be confirmed") {
+			t.Fatalf("the 409 must say the cancellation did not land: %s", w.Body.String())
+		}
+		if rig.upstream.cancelHitsTotal != 1 {
+			t.Fatalf("the refused verb must have gone out exactly once, cancels=%d", rig.upstream.cancelHitsTotal)
+		}
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobID).First(&task).Error; err != nil {
+			t.Fatalf("reload task: %v", err)
+		}
+		if task.Status != VideoTaskPending {
+			t.Fatalf("a refused cancellation must leave the row untouched, got %q", task.Status)
+		}
+		row := cancelAuditRow(t, rig)
+		if row.FailReason == nil || *row.FailReason != "video_cancel_unconfirmed" {
+			t.Fatalf("the audit row must carry the unconfirmed word, got %v", row.FailReason)
+		}
+	})
+	t.Run("a minimax delete answering the deleted action is not read as a cancellation", func(t *testing.T) {
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3")
+		rig.upstream.minimaxTasks["mm-task-1"] = []string{`{"task":{"id":"mm-task-1","status":"queued"}}`}
+		// The fresh query says queued and the verb goes out, but the
+		// vendor answers with the deleted action — the record-removal arm
+		// the guard exists to keep unreachable. Reading it as success
+		// would land cancelled on a row whose upstream record is gone;
+		// the answer is the same unconfirmed 409, the row untouched.
+		rig.upstream.cancelScripts["mm-task-1"] = wanCancelScript{
+			status: http.StatusOK,
+			body:   `{"task_id":"mm-task-1","action":"deleted","status":"deleted"}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		jobID := jobIDOf(t, w)
+		w = rig.cancel(t, rig.key, jobID)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("a deleted-action answer must not cancel, got %d %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "could not be confirmed") {
+			t.Fatalf("the 409 must say the cancellation did not land: %s", w.Body.String())
+		}
+		var task VideoTask
+		if err := rig.db.Where("id = ?", jobID).First(&task).Error; err != nil {
+			t.Fatalf("reload task: %v", err)
+		}
+		if task.Status != VideoTaskPending {
+			t.Fatalf("the row must not stand cancelled on a deleted answer, got %q", task.Status)
+		}
+	})
 }
 
 // TestCancelE2E walks the whole loop once on a priced mapping: submit →

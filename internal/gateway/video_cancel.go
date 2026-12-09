@@ -8,10 +8,11 @@ package gateway
 // for a foreign or unknown id (the same miss every job route answers
 // with), 400 for a job already terminal or a vendor with no cancel
 // route, and 409 when the upstream's actual state forbids the
-// cancellation — already finished, already rendering, or unreachable.
-// Every answered cancel leaves one audit row beside the task's own
-// submit row, so the action is visible in the same trail every other
-// caller action lands in.
+// cancellation — already finished, already rendering, or unconfirmed.
+// Every answered cancel that reaches the video domain leaves one audit
+// row beside the task's own submit row, so the action is visible in the
+// same trail every other caller action lands in; the 404 (nothing was
+// acted on) and a store failure (nothing was decided) write none.
 
 import (
 	"errors"
@@ -105,10 +106,14 @@ func CancelVideoResource(svc *Service) gin.HandlerFunc {
 			WriteIngressError(c, proto, http.StatusConflict, errTypeInvalidRequest,
 				"the upstream is already rendering this job; it can no longer be cancelled and will settle as usual", rid)
 		case VideoCancelVerdictUpstreamUnknown:
+			// Two corners wear this verdict — an upstream that could not
+			// be asked at all, and one that took the verb but would not
+			// confirm it — so the answer speaks of the confirmation, not
+			// of the asking.
 			svc.recordVideoCancelAudit(c, apiKey.ID, task.ModelName, http.StatusConflict, auditCancelUnconfirmed,
-				fmt.Sprintf("cancel not confirmed for video job %s: the upstream could not be asked; the job continues unchanged", task.ID))
+				fmt.Sprintf("cancel not confirmed for video job %s: the upstream would not confirm the cancellation; the job continues unchanged", task.ID))
 			WriteIngressError(c, proto, http.StatusConflict, errTypeInvalidRequest,
-				"the upstream could not be asked about this job; nothing was cancelled and the job continues", rid)
+				"the cancellation could not be confirmed with the upstream; nothing was cancelled and the job continues", rid)
 		default:
 			WriteIngressError(c, proto, http.StatusInternalServerError, errTypeServer, "internal error", rid)
 		}
