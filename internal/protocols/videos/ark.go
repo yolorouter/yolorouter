@@ -318,7 +318,7 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 	// camera_fixed stays off the wire entirely: where the models
 	// document it at all it is already the default, and the current
 	// families give no basis for sending it.
-	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark
+	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params != nil && row.Params.Watermark
 	body := map[string]any{
 		"model": req.Model, "content": content,
 		"resolution": req.Resolution, "duration": req.Duration,
@@ -327,7 +327,7 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 	// generate_audio false is the one value the caller can choose that
 	// the upstream default does not already say; an explicit true rides
 	// silent exactly as an omitted one does.
-	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params.GenerateAudio {
+	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params != nil && row.Params.GenerateAudio {
 		body["generate_audio"] = false
 	}
 	if ref == "" && !arkHasVisualMedia(req) && req.Ratio != "" {

@@ -345,7 +345,7 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	// delivery default — on only when the caller chose it and the row
 	// documents the knob, so an unlisted row keeps the standing false a
 	// caller's knob must not override.
-	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark
+	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params != nil && row.Params.Watermark
 	params := map[string]any{
 		"resolution":    req.Resolution,
 		"prompt_extend": true,
@@ -357,12 +357,12 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	// generate_audio false is the one value the caller can choose that
 	// the upstream default does not already say; an explicit true rides
 	// silent exactly as an omitted one does.
-	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params.GenerateAudio {
+	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params != nil && row.Params.GenerateAudio {
 		params["audio"] = false
 	}
 	// The seed rides as the caller wrote it, the sentinel value included:
 	// the upstream reads -1 as "pick one yourself".
-	if req.Seed != nil && listed && row.Params.Seed {
+	if req.Seed != nil && listed && row.Params != nil && row.Params.Seed {
 		params["seed"] = *req.Seed
 	}
 	referenced := ref != "" || (family == DashScopeFamilyMedia && dashScopeHasVisualMedia(req))
@@ -391,7 +391,7 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 		if audioURL != "" {
 			input["audio_url"] = audioURL
 		}
-		if req.NegativePrompt != nil && listed && row.Params.NegativePrompt {
+		if req.NegativePrompt != nil && listed && row.Params != nil && row.Params.NegativePrompt {
 			input["negative_prompt"] = *req.NegativePrompt
 		}
 	case DashScopeFamilyLegacy:
