@@ -927,3 +927,29 @@ func TestVideosRouteReachesGatewayWithValidKey(t *testing.T) {
 		t.Fatalf("expected the gateway's model-not-found answer, got %d, body: %s", w.Code, w.Body.String())
 	}
 }
+
+// TestVideoCancelRouteReachesGatewayWithValidKey proves POST
+// /v1/videos/:id/cancel is registered on the protected /v1 group and
+// dispatches into the task domain's cancel handler — an unknown job id is
+// the task domain's own 404 answer, wording no routing-layer envelope
+// would produce.
+func TestVideoCancelRouteReachesGatewayWithValidKey(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	seedAPIKey(t, db, "sk-yr-cancel-route")
+	r, err := New(testDeps(t, db))
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos/vid_unknown-id/cancel", nil)
+	req.Header.Set("X-Api-Key", "sk-yr-cancel-route")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected the task domain's 404, got %d, body: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "no such video job") {
+		t.Fatalf("expected the task domain's own miss wording, got %d, body: %s", w.Code, w.Body.String())
+	}
+}

@@ -183,6 +183,13 @@ const RequestLogSourceVisionFallback = "vision_fallback"
 // but attributable as "came from Playground" for filtering.
 const RequestLogSourcePlayground = "playground"
 
+// RequestLogSourceVideoCancel marks a request_logs row that records one
+// video job cancellation: an action a caller launched on the cancel
+// route, answered by the task domain rather than a relay. The row
+// carries the HTTP answer and the outcome sentence, never a bill — a
+// cancellation settles at nothing.
+const RequestLogSourceVideoCancel = "video_cancel"
+
 // RequestLogSourceCallerFilter is the FILTER-ONLY sentinel meaning "normal
 // caller rows" (stored source = ”). It is never stored: the stored value
 // for a caller request is the empty string, but a query param needs a

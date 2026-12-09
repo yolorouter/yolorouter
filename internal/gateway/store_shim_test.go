@@ -178,6 +178,18 @@ func (s *testStore) IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uin
 	return repository.IncrementAPIKeyBudgetSpent(s.db, apiKeyID, micros)
 }
 
+func (s *testStore) RecordVideoCancelAudit(ctx context.Context, entry VideoCancelAudit) error {
+	row := &model.RequestLog{
+		RequestID: entry.RequestID, APIKeyID: &entry.APIKeyID, ModelName: entry.ModelName,
+		StatusCode: entry.StatusCode, RequestPath: entry.Path,
+		Source: model.RequestLogSourceVideoCancel, AttemptsDetail: &entry.Detail,
+	}
+	if entry.FailReason != "" {
+		row.FailReason = &entry.FailReason
+	}
+	return repository.CreateRequestLog(s.db.WithContext(ctx), row)
+}
+
 // stubVideoTasks answers nothing: tests that need the video domain
 // install their own into the package seam.
 type stubVideoTasks struct{}
@@ -188,6 +200,9 @@ func (stubVideoTasks) PrecheckBudget(context.Context, uint, string, string, int,
 }
 func (stubVideoTasks) Get(context.Context, uint, string, time.Time) (*VideoTask, error) {
 	return nil, ErrVideoTaskNotFound
+}
+func (stubVideoTasks) Cancel(context.Context, uint, string, time.Time) (*VideoTask, VideoCancelVerdict, error) {
+	return nil, VideoCancelVerdictNone, ErrVideoTaskNotFound
 }
 
 // Video-domain methods the test video store delegates to.

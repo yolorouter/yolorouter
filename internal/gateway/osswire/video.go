@@ -40,6 +40,33 @@ func (v *VideoTasks) Get(ctx context.Context, apiKeyID uint, id string, now time
 	return v.svc.Get(ctx, apiKeyID, id, now)
 }
 
+func (v *VideoTasks) Cancel(ctx context.Context, apiKeyID uint, id string, now time.Time) (*rows.VideoTask, rows.VideoCancelVerdict, error) {
+	task, verdict, err := v.svc.Cancel(ctx, apiKeyID, id, now)
+	if err != nil {
+		// The row rides the refusal where one was loaded — the caller's
+		// 400 names the state it stands in.
+		return task, rows.VideoCancelVerdictNone, translateVideoErr(err)
+	}
+	return task, cancelVerdictFromDomain(verdict), nil
+}
+
+// cancelVerdictFromDomain maps the domain's cancel verdict onto the
+// kernel vocabulary's, word for word — the same ladder, one conversion
+// named here so tests can hold every step.
+func cancelVerdictFromDomain(verdict videotask.CancelVerdict) rows.VideoCancelVerdict {
+	switch verdict {
+	case videotask.CancelVerdictCancelled:
+		return rows.VideoCancelVerdictCancelled
+	case videotask.CancelVerdictUpstreamTerminal:
+		return rows.VideoCancelVerdictUpstreamTerminal
+	case videotask.CancelVerdictUpstreamRunning:
+		return rows.VideoCancelVerdictUpstreamRunning
+	case videotask.CancelVerdictUpstreamUnknown:
+		return rows.VideoCancelVerdictUpstreamUnknown
+	}
+	return rows.VideoCancelVerdictNone
+}
+
 // QuerierAdapter turns the kernel's poller into the domain service's
 // Querier, converting the task row in and the query result out.
 type QuerierAdapter struct {
@@ -78,6 +105,18 @@ func (a QuerierAdapter) QueryTask(ctx context.Context, task rows.VideoTask) (vid
 	return queryResultFromRows(res), nil
 }
 
+// CancelsTask implements videotask.Canceler, forwarding the dialect
+// judgment to the poller the adapter already wraps.
+func (a QuerierAdapter) CancelsTask(ctx context.Context, task rows.VideoTask) bool {
+	return a.Poller.CancelsTask(ctx, task)
+}
+
+// CancelTask implements videotask.Canceler, forwarding the cancel dial
+// to the poller the adapter already wraps.
+func (a QuerierAdapter) CancelTask(ctx context.Context, task rows.VideoTask) error {
+	return a.Poller.CancelTask(ctx, task)
+}
+
 // translateVideoErr maps the domain's own error types onto the kernel
 // vocabulary's, so the kernel's errors.As/Is checks see what they expect
 // through the port.
@@ -92,6 +131,12 @@ func translateVideoErr(err error) error {
 	}
 	if errors.Is(err, repository.ErrVideoTaskNotFound) {
 		return rows.ErrVideoTaskNotFound
+	}
+	if errors.Is(err, videotask.ErrVideoTaskTerminal) {
+		return rows.ErrVideoTaskTerminal
+	}
+	if errors.Is(err, videotask.ErrCancelUnsupported) {
+		return rows.ErrCancelUnsupported
 	}
 	return err
 }

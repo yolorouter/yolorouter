@@ -41,6 +41,9 @@ func (pendingVideoTasks) PrecheckBudget(context.Context, uint, string, string, i
 func (pendingVideoTasks) Get(context.Context, uint, string, time.Time) (*gateway.VideoTask, error) {
 	return &gateway.VideoTask{Status: gateway.VideoTaskPending}, nil
 }
+func (pendingVideoTasks) Cancel(context.Context, uint, string, time.Time) (*gateway.VideoTask, gateway.VideoCancelVerdict, error) {
+	return nil, gateway.VideoCancelVerdictNone, gateway.ErrVideoTaskNotFound
+}
 
 // recordingVideoSink collects the bridge's sink calls under a lock. The
 // overlap test must not assert on WHICH event the race produced (either

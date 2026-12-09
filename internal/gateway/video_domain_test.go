@@ -40,8 +40,34 @@ func (v testVideoTasks) Get(ctx context.Context, apiKeyID uint, id string, now t
 	return t, nil
 }
 
+func (v testVideoTasks) Cancel(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, VideoCancelVerdict, error) {
+	t, verdict, err := v.svc.Cancel(ctx, apiKeyID, id, now)
+	if err != nil {
+		// The row rides the refusal where one was loaded — the caller's
+		// 400 names the state it stands in.
+		return t, VideoCancelVerdictNone, translateVideoErr(err)
+	}
+	return t, translateCancelVerdict(verdict), nil
+}
+
+// translateCancelVerdict maps the domain's cancel verdict onto the
+// kernel vocabulary's, word for word.
+func translateCancelVerdict(verdict videotask.CancelVerdict) VideoCancelVerdict {
+	switch verdict {
+	case videotask.CancelVerdictCancelled:
+		return VideoCancelVerdictCancelled
+	case videotask.CancelVerdictUpstreamTerminal:
+		return VideoCancelVerdictUpstreamTerminal
+	case videotask.CancelVerdictUpstreamRunning:
+		return VideoCancelVerdictUpstreamRunning
+	case videotask.CancelVerdictUpstreamUnknown:
+		return VideoCancelVerdictUpstreamUnknown
+	}
+	return VideoCancelVerdictNone
+}
+
 // testVideoQuerierAdapter adapts the kernel poller to the domain's
-// Querier, converting the task row in and the result out.
+// Querier and Canceler, converting the task row in and the results out.
 type testVideoQuerierAdapter struct{ poller *UpstreamVideoTaskPoller }
 
 func (a testVideoQuerierAdapter) QueryTask(ctx context.Context, task rows.VideoTask) (videotask.QueryResult, error) {
@@ -61,6 +87,14 @@ func (a testVideoQuerierAdapter) QueryTask(ctx context.Context, task rows.VideoT
 		ErrorCode:       res.ErrorCode,
 		ErrorMessage:    res.ErrorMessage,
 	}, nil
+}
+
+func (a testVideoQuerierAdapter) CancelsTask(ctx context.Context, task rows.VideoTask) bool {
+	return a.poller.CancelsTask(ctx, task)
+}
+
+func (a testVideoQuerierAdapter) CancelTask(ctx context.Context, task rows.VideoTask) error {
+	return a.poller.CancelTask(ctx, task)
 }
 
 // newTestVideoTasks builds the real domain over the test database; the
@@ -86,6 +120,12 @@ func translateVideoErr(err error) error {
 	}
 	if errors.Is(err, repository.ErrVideoTaskNotFound) {
 		return rows.ErrVideoTaskNotFound
+	}
+	if errors.Is(err, videotask.ErrVideoTaskTerminal) {
+		return rows.ErrVideoTaskTerminal
+	}
+	if errors.Is(err, videotask.ErrCancelUnsupported) {
+		return rows.ErrCancelUnsupported
 	}
 	return err
 }

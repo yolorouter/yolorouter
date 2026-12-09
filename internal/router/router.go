@@ -719,6 +719,12 @@ func newWithDistFS(distFS fs.FS, deps Deps) (*gin.Engine, error) {
 	v1.POST("/videos", gateway.PostChatCompletions(relaySvc))
 	v1.GET("/videos/:id", gateway.GetVideoResource(relaySvc))
 	v1.GET("/videos/:id/content", gateway.GetVideoContent(relaySvc))
+	// The cancel route rides the same chain and the same group: the
+	// caller presents the key that owns the job, the shared auth and
+	// rate-limit and audit apply, and the task domain drives the
+	// upstream conversation — including the fresh-state check that keeps
+	// the cancel verb off a finished task.
+	v1.POST("/videos/:id/cancel", gateway.CancelVideoResource(relaySvc))
 	// The speech route rides the same chain for the same reasons the image
 	// and video routes do: the path resolves to the audio protocol, the
 	// modality registry hands the request to the speech modality, and the

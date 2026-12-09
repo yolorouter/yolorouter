@@ -53,24 +53,87 @@ type wanUpstream struct {
 	minimaxQueryErrors map[string]string
 	// media serves /media/* verbatim with the given content type.
 	media map[string]string
+	// queriesFail turns every query route (the GET routes) into a 500
+	// answer while set — the controllable failure the cancel race guard's
+	// query-failure arm needs; unsetting it lets the next round speak.
+	queriesFail bool
+	// cancelScripts maps upstream task id → canned cancel answer, served
+	// verbatim with its status. Unscripted ids take the dialect's plain
+	// success shape.
+	cancelScripts map[string]wanCancelScript
 	// recorded requests
-	lastSubmitBody []byte
-	lastSubmitPath string
-	lastAsyncHdr   string
-	lastAuthHeader string
-	lastQueryPath  string
-	submitHits     int
-	queryHits      int
+	lastSubmitBody  []byte
+	lastSubmitPath  string
+	lastAsyncHdr    string
+	lastAuthHeader  string
+	lastQueryPath   string
+	lastCancelPath  string
+	lastCancelMeth  string
+	submitHits      int
+	queryHits       int
+	cancelHitsTotal int
+}
+
+// wanCancelScript is one canned cancel answer: the status code and the
+// body to serve verbatim.
+type wanCancelScript struct {
+	status int
+	body   string
 }
 
 func newWanUpstream() *wanUpstream {
-	return &wanUpstream{tasks: map[string][]string{}, arkTasks: map[string][]string{}, klingTasks: map[string][]string{}, minimaxTasks: map[string][]string{}, minimaxQueryErrors: map[string]string{}, media: map[string]string{}}
+	return &wanUpstream{tasks: map[string][]string{}, arkTasks: map[string][]string{}, klingTasks: map[string][]string{}, minimaxTasks: map[string][]string{}, minimaxQueryErrors: map[string]string{}, media: map[string]string{}, cancelScripts: map[string]wanCancelScript{}}
+}
+
+// serveCancelScript answers one cancel hit: the scripted entry when the
+// task id carries one, the dialect's plain success shape otherwise.
+func (u *wanUpstream) serveCancelScript(w http.ResponseWriter, id, okBody string) {
+	if script, scripted := u.cancelScripts[id]; scripted {
+		w.WriteHeader(script.status)
+		_, _ = w.Write([]byte(script.body))
+		return
+	}
+	_, _ = w.Write([]byte(okBody))
 }
 
 func (u *wanUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	// The controllable query failure sits ahead of every dialect route:
+	// while set, each due poll reads a 500 and the poller treats it as
+	// the transport failure it looks like — the task keeps its state and
+	// nothing is accelerated.
+	if u.queriesFail && r.Method == http.MethodGet {
+		u.queryHits++
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"scripted outage"}`))
+		return
+	}
 	switch {
+	// The cancel routes stand ahead of the poll routes that share their
+	// path prefixes: the verb and the /cancel suffix are what tell the
+	// cancel arm from the query arm on the two trees that overlap.
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/cancel"):
+		u.cancelHitsTotal++
+		u.lastCancelPath = r.URL.Path
+		u.lastCancelMeth = r.Method
+		u.lastAuthHeader = r.Header.Get("Authorization")
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/"), "/cancel")
+		u.serveCancelScript(w, id, `{"request_id":"r-cancel"}`)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v3/contents/generations/tasks/"):
+		u.cancelHitsTotal++
+		u.lastCancelPath = r.URL.Path
+		u.lastCancelMeth = r.Method
+		u.lastAuthHeader = r.Header.Get("Authorization")
+		id := strings.TrimPrefix(r.URL.Path, "/api/v3/contents/generations/tasks/")
+		u.serveCancelScript(w, id, `{}`)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v2/video_generation/"):
+		u.cancelHitsTotal++
+		u.lastCancelPath = r.URL.Path
+		u.lastCancelMeth = r.Method
+		u.lastAuthHeader = r.Header.Get("Authorization")
+		id := strings.TrimPrefix(r.URL.Path, "/v2/video_generation/")
+		u.serveCancelScript(w, id, `{"task_id":"`+id+`","action":"cancelled","status":"cancelled"}`)
 	case r.URL.Path == "/api/v1/services/aigc/video-generation/video-synthesis":
 		u.submitHits++
 		u.lastSubmitPath = r.URL.Path
@@ -338,6 +401,20 @@ func (r *videoRig) content(t *testing.T, jobID string) *httptest.ResponseRecorde
 	c.Set(gatewayAPIKeyKey, r.key)
 	c.Set("request_id", "req-video-content")
 	GetVideoContent(r.svc)(c)
+	return w
+}
+
+// cancel drives the cancel route the way the router would, for the rig's
+// caller key or a foreign one.
+func (r *videoRig) cancel(t *testing.T, key *APIKey, jobID string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/"+jobID+"/cancel", nil)
+	c.Params = gin.Params{{Key: "id", Value: jobID}}
+	c.Set(gatewayAPIKeyKey, key)
+	c.Set("request_id", "req-video-cancel")
+	CancelVideoResource(r.svc)(c)
 	return w
 }
 

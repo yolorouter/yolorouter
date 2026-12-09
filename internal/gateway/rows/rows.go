@@ -407,6 +407,62 @@ func NormalizeBillingMode(mode string) string {
 // matched no row (or no row the caller owns).
 var ErrVideoTaskNotFound = errors.New("video task not found")
 
+// ErrVideoTaskTerminal is the sentinel for a cancel aimed at a task the
+// state machine has already finished: a request-shaped refusal, the ask
+// arrived too late to mean anything.
+var ErrVideoTaskTerminal = errors.New("video task is already terminal")
+
+// ErrCancelUnsupported is the sentinel for a cancel aimed at a task
+// whose upstream speaks a dialect that documents no cancel route:
+// refused locally, before any upstream is dialled.
+var ErrCancelUnsupported = errors.New("the upstream for this task does not support cancellation")
+
+// VideoCancelVerdict is what one cancel call did, the kernel-vocabulary
+// twin of the state machine's own verdict: the caller maps it onto its
+// status vocabulary, the adapters map the words across.
+type VideoCancelVerdict int
+
+const (
+	// VideoCancelVerdictNone rides every error return: no verdict was
+	// reached, the error says why.
+	VideoCancelVerdictNone VideoCancelVerdict = iota
+	// VideoCancelVerdictCancelled: the upstream accepted the cancellation
+	// and the row now stands cancelled, unbilled.
+	VideoCancelVerdictCancelled
+	// VideoCancelVerdictUpstreamTerminal: the upstream had already
+	// finished the task; the fresh answer landed on the row (a completion
+	// settled, a failure recorded) and the task can no longer be
+	// cancelled.
+	VideoCancelVerdictUpstreamTerminal
+	// VideoCancelVerdictUpstreamRunning: the upstream is already
+	// rendering; nothing was dialled and nothing changed.
+	VideoCancelVerdictUpstreamRunning
+	// VideoCancelVerdictUpstreamUnknown: the upstream could not be asked
+	// or would not confirm; nothing changed and nothing accelerated.
+	VideoCancelVerdictUpstreamUnknown
+)
+
+// VideoCancelAudit is one cancel action's audit entry: the caller's own
+// request id, the key that asked, the model the task renders, the HTTP
+// answer it got, a stable outcome word for the non-successes, and the
+// one sentence that says what happened to which task. The store turns
+// it into the request-log row the audit views read.
+type VideoCancelAudit struct {
+	RequestID  string
+	APIKeyID   uint
+	ModelName  string
+	StatusCode int
+	// Path is the cancel request's own URL path, the same column every
+	// request-log row carries.
+	Path string
+	// FailReason is the stable outcome word on every answer that is not a
+	// cancellation; empty on a success.
+	FailReason string
+	// Detail is the human-readable sentence: what was decided about which
+	// task, and why.
+	Detail string
+}
+
 // ErrNotFound is the store-wide sentinel for a lookup that matched no
 // row; deployments translate their own not-found errors into it.
 var ErrNotFound = errors.New("not found")

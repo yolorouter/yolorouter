@@ -25,49 +25,59 @@ type (
 	ImagePricingTier     = rows.ImagePricingTier
 	VideoPricingTiers    = rows.VideoPricingTiers
 	VideoPricingTier     = rows.VideoPricingTier
+	VideoCancelVerdict   = rows.VideoCancelVerdict
+	VideoCancelAudit     = rows.VideoCancelAudit
 )
 
 const (
-	ModelStatusEnabled              = rows.ModelStatusEnabled
-	ModelCandidateStatusEnabled     = rows.ModelCandidateStatusEnabled
-	ModelVerificationStatusPassed   = rows.ModelVerificationStatusPassed
-	VerificationStatusPassed        = rows.VerificationStatusPassed
-	ProviderStatusEnabled           = rows.ProviderStatusEnabled
-	ProviderKeyStatusEnabled        = rows.ProviderKeyStatusEnabled
-	APIKeyStatusRevoked             = rows.APIKeyStatusRevoked
-	APIKeyStatusActive              = rows.APIKeyStatusActive
-	VerificationStatusFailed        = rows.VerificationStatusFailed
-	ModelVerificationStatusUntested = rows.ModelVerificationStatusUntested
-	ModelVerificationStatusFailed   = rows.ModelVerificationStatusFailed
-	ProviderStatusDisabled          = rows.ProviderStatusDisabled
-	ProviderKeyStatusDisabled       = rows.ProviderKeyStatusDisabled
-	ModelStatusDisabled             = rows.ModelStatusDisabled
-	ModelCandidateStatusDisabled    = rows.ModelCandidateStatusDisabled
-	BillingModeToken                = rows.BillingModeToken
-	BillingModeImage                = rows.BillingModeImage
-	BillingModeVideo                = rows.BillingModeVideo
-	BillingModeAudio                = rows.BillingModeAudio
-	BillingModeVideoToken           = rows.BillingModeVideoToken
-	MeterRequests                   = rows.MeterRequests
-	MeterTokens                     = rows.MeterTokens
-	VideoTaskPending                = rows.VideoTaskPending
-	VideoTaskCompleted              = rows.VideoTaskCompleted
-	VideoTaskFailed                 = rows.VideoTaskFailed
-	VideoTaskExpired                = rows.VideoTaskExpired
-	VideoTaskCancelled              = rows.VideoTaskCancelled
-	RequestLogSourceVisionFallback  = rows.RequestLogSourceVisionFallback
-	RequestLogSourcePlayground      = rows.RequestLogSourcePlayground
-	OutputModalityText              = rows.OutputModalityText
-	OutputModalityImage             = rows.OutputModalityImage
-	OutputModalityVideo             = rows.OutputModalityVideo
-	OutputModalityAudio             = rows.OutputModalityAudio
-	ModelSchedulingModeFailover     = rows.ModelSchedulingModeFailover
-	ModelSchedulingModeBalanced     = rows.ModelSchedulingModeBalanced
-	perImageMode                    = rows.PerImageMode
+	ModelStatusEnabled                 = rows.ModelStatusEnabled
+	ModelCandidateStatusEnabled        = rows.ModelCandidateStatusEnabled
+	ModelVerificationStatusPassed      = rows.ModelVerificationStatusPassed
+	VerificationStatusPassed           = rows.VerificationStatusPassed
+	ProviderStatusEnabled              = rows.ProviderStatusEnabled
+	ProviderKeyStatusEnabled           = rows.ProviderKeyStatusEnabled
+	APIKeyStatusRevoked                = rows.APIKeyStatusRevoked
+	APIKeyStatusActive                 = rows.APIKeyStatusActive
+	VerificationStatusFailed           = rows.VerificationStatusFailed
+	ModelVerificationStatusUntested    = rows.ModelVerificationStatusUntested
+	ModelVerificationStatusFailed      = rows.ModelVerificationStatusFailed
+	ProviderStatusDisabled             = rows.ProviderStatusDisabled
+	ProviderKeyStatusDisabled          = rows.ProviderKeyStatusDisabled
+	ModelStatusDisabled                = rows.ModelStatusDisabled
+	ModelCandidateStatusDisabled       = rows.ModelCandidateStatusDisabled
+	BillingModeToken                   = rows.BillingModeToken
+	BillingModeImage                   = rows.BillingModeImage
+	BillingModeVideo                   = rows.BillingModeVideo
+	BillingModeAudio                   = rows.BillingModeAudio
+	BillingModeVideoToken              = rows.BillingModeVideoToken
+	MeterRequests                      = rows.MeterRequests
+	MeterTokens                        = rows.MeterTokens
+	VideoTaskPending                   = rows.VideoTaskPending
+	VideoTaskProcessing                = rows.VideoTaskProcessing
+	VideoTaskCompleted                 = rows.VideoTaskCompleted
+	VideoTaskFailed                    = rows.VideoTaskFailed
+	VideoTaskExpired                   = rows.VideoTaskExpired
+	VideoTaskCancelled                 = rows.VideoTaskCancelled
+	RequestLogSourceVisionFallback     = rows.RequestLogSourceVisionFallback
+	RequestLogSourcePlayground         = rows.RequestLogSourcePlayground
+	OutputModalityText                 = rows.OutputModalityText
+	OutputModalityImage                = rows.OutputModalityImage
+	OutputModalityVideo                = rows.OutputModalityVideo
+	OutputModalityAudio                = rows.OutputModalityAudio
+	ModelSchedulingModeFailover        = rows.ModelSchedulingModeFailover
+	ModelSchedulingModeBalanced        = rows.ModelSchedulingModeBalanced
+	perImageMode                       = rows.PerImageMode
+	VideoCancelVerdictNone             = rows.VideoCancelVerdictNone
+	VideoCancelVerdictCancelled        = rows.VideoCancelVerdictCancelled
+	VideoCancelVerdictUpstreamTerminal = rows.VideoCancelVerdictUpstreamTerminal
+	VideoCancelVerdictUpstreamRunning  = rows.VideoCancelVerdictUpstreamRunning
+	VideoCancelVerdictUpstreamUnknown  = rows.VideoCancelVerdictUpstreamUnknown
 )
 
 var (
 	ErrVideoTaskNotFound   = rows.ErrVideoTaskNotFound
+	ErrVideoTaskTerminal   = rows.ErrVideoTaskTerminal
+	ErrCancelUnsupported   = rows.ErrCancelUnsupported
 	ErrNotFound            = rows.ErrNotFound
 	ParseImagePricingTiers = rows.ParseImagePricingTiers
 	ParseVideoPricingTiers = rows.ParseVideoPricingTiers
@@ -90,17 +100,29 @@ type Store interface {
 	MarkProviderKeyVerificationFailedIfCurrent(ctx context.Context, keyID uint, providerDestinationVersion, configVersion, testGeneration int, now time.Time) (applied bool, err error)
 	UpsertObservedRateLimit(ctx context.Context, keyID uint, meter string, limit *int64, windowSecs *int64, remaining *int64, resetAt *time.Time, now time.Time) error
 	IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uint, micros int64) error
+	// RecordVideoCancelAudit writes the audit row one cancel action
+	// leaves — the request-log row that says who cancelled what and what
+	// the answer was. Best-effort on the caller's side: an audit write
+	// that fails is logged by the store's owner and never reshapes the
+	// HTTP answer the caller already earned.
+	RecordVideoCancelAudit(ctx context.Context, entry VideoCancelAudit) error
 }
 
 // VideoTasks is the video job domain behind a kernel port: the store
 // the video modality submits through, the budget door its speech
-// sibling shares, and the getter the job resource routes read. The
-// poller that drives upstream task state is kernel-side (see
-// NewVideoTaskPoller); this port is the persistent domain around it.
+// sibling shares, the getter the job resource routes read, and the
+// cancel the cancel route drives. The poller that drives upstream task
+// state is kernel-side (see NewVideoTaskPoller); this port is the
+// persistent domain around it.
 type VideoTasks interface {
 	Create(ctx context.Context, task *VideoTask, now time.Time) error
 	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error
 	Get(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, error)
+	// Cancel runs the cancel conversation for one owned task: ownership,
+	// state machine, the fresh-upstream race guard, the dialect's cancel
+	// verb. The verdict tells the caller which answer to render; the
+	// errors are the port's own sentinels.
+	Cancel(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, VideoCancelVerdict, error)
 }
 
 // UpstreamVideoTaskPoller is the exported name of the kernel-side task

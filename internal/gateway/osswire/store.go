@@ -116,3 +116,22 @@ func (s *Store) UpsertObservedRateLimit(ctx context.Context, keyID uint, meter s
 func (s *Store) IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uint, micros int64) error {
 	return repository.IncrementAPIKeyBudgetSpent(s.db, apiKeyID, micros)
 }
+
+func (s *Store) RecordVideoCancelAudit(ctx context.Context, entry rows.VideoCancelAudit) error {
+	row := &model.RequestLog{
+		RequestID:   entry.RequestID,
+		APIKeyID:    &entry.APIKeyID,
+		ModelName:   entry.ModelName,
+		StatusCode:  entry.StatusCode,
+		RequestPath: entry.Path,
+		Source:      model.RequestLogSourceVideoCancel,
+		// The cancel action's own sentence: what was decided about which
+		// task, and why — the field the request-log views render as the
+		// row's explanation.
+		AttemptsDetail: &entry.Detail,
+	}
+	if entry.FailReason != "" {
+		row.FailReason = &entry.FailReason
+	}
+	return repository.CreateRequestLog(s.db.WithContext(ctx), row)
+}

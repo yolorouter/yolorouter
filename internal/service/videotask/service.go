@@ -35,6 +35,55 @@ type Querier interface {
 	QueryTask(ctx context.Context, task rows.VideoTask) (QueryResult, error)
 }
 
+// Canceler is the optional second face a querier may carry: the dialects
+// that document a cancel route answer it, and the state machine leans on
+// it only when a caller asks for a cancellation. CancelsTask answers
+// whether the task's own upstream speaks such a dialect at all — a false
+// is a local verdict, reached without dialling anything. CancelTask asks
+// the upstream to cancel the task; a returned error means the upstream
+// did not confirm the cancellation, never that the task failed.
+type Canceler interface {
+	CancelsTask(ctx context.Context, task rows.VideoTask) bool
+	CancelTask(ctx context.Context, task rows.VideoTask) error
+}
+
+// CancelVerdict is what one Cancel call did, the answer the caller maps
+// onto its own status vocabulary.
+type CancelVerdict int
+
+const (
+	// CancelVerdictNone rides every error return: no verdict was reached,
+	// the error says why.
+	CancelVerdictNone CancelVerdict = iota
+	// CancelVerdictCancelled: the upstream accepted the cancellation and
+	// the row now stands cancelled, unbilled.
+	CancelVerdictCancelled
+	// CancelVerdictUpstreamTerminal: the upstream had already finished the
+	// task when it was asked. The fresh answer landed on the row through
+	// the ordinary poll write — a completion settling, a failure recorded
+	// — and the caller is told the task can no longer be cancelled.
+	CancelVerdictUpstreamTerminal
+	// CancelVerdictUpstreamRunning: the upstream is already rendering the
+	// task. Nothing was dialled to it and nothing changed; the task runs
+	// on and settles as any render would.
+	CancelVerdictUpstreamRunning
+	// CancelVerdictUpstreamUnknown: the upstream could not be asked, or
+	// would not confirm the cancellation. Nothing changed, nothing was
+	// accelerated; the next poll round speaks for the row.
+	CancelVerdictUpstreamUnknown
+)
+
+// ErrVideoTaskTerminal says the task the caller asked to cancel already
+// stands in a state the machine never leaves. It is a request-shaped
+// refusal: the caller's ask arrived too late to mean anything.
+var ErrVideoTaskTerminal = errors.New("video task is already terminal")
+
+// ErrCancelUnsupported says the task's own upstream speaks a dialect
+// that documents no cancel route. Refused locally, before any upstream
+// is dialled, so the caller is told the boundary instead of watching a
+// request hang on a route that does not exist.
+var ErrCancelUnsupported = errors.New("the upstream for this task does not support cancellation")
+
 // QueryResult is one upstream observation, normalized. Status is a
 // rows.VideoTask* spelling; the URL and usage fields are only read when
 // it is completed.
@@ -132,6 +181,7 @@ var ErrQuerierUnavailable = errors.New("no video task querier is wired")
 type Service struct {
 	store    Store
 	querier  Querier
+	canceler Canceler
 	interval time.Duration
 
 	mu      sync.Mutex
@@ -142,9 +192,15 @@ type Service struct {
 // is wired: everything that does not ask an upstream (create, read, the
 // settlement reconciliation) still works, and the sweep's query round and
 // the query-confirmed expiry skip — nothing can be confirmed, so nothing
-// is expired — until a querier arrives.
+// is expired — until a querier arrives. A querier that also speaks the
+// Canceler face is discovered here, so a deployment wires one poller and
+// the cancel route rides the same dialer.
 func NewService(store Store, querier Querier) *Service {
-	return &Service{store: store, querier: querier, interval: DefaultPollInterval, flights: map[string]*sync.Mutex{}}
+	s := &Service{store: store, querier: querier, interval: DefaultPollInterval, flights: map[string]*sync.Mutex{}}
+	if canceler, ok := any(querier).(Canceler); ok {
+		s.canceler = canceler
+	}
+	return s
 }
 
 // NewTaskID mints a caller-facing job id: vid_ plus 128 random bits in
@@ -724,34 +780,152 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 	if err != nil {
 		return false
 	}
+	// The one-way guard lives in the store's WHERE clause: if the task
+	// became terminal while the query was in flight, this update matches
+	// zero rows and the terminal state stands.
+	return s.landTask(ctx, task, result, now)
+}
+
+// landTask lands one upstream observation on a task row: the field set
+// the answer writes, under the state machine's one-way guard, with the
+// completion's usage merged in and the charge settled once when the
+// answer is a completion. It is the one writer of an accepted
+// observation, shared by the routed poll, the sweep, and the cancel
+// path's fresh check, so a task row can never learn two spellings of
+// "what an answer changes". The answer reports whether the row was
+// actually updated — a write that lost a terminal race changed nothing.
+func (s *Service) landTask(ctx context.Context, task *rows.VideoTask, result QueryResult, now time.Time) bool {
 	updates, ok := queryUpdates(result, now)
 	if !ok {
 		return false
 	}
-	// The one-way guard lives in the store's WHERE clause: if the task
-	// became terminal while the query was in flight, this update matches
-	// zero rows and the terminal state stands.
 	applied, err := s.store.SaveVideoTaskPollResult(ctx, task.ID, updates, now)
+	if err != nil || !applied {
+		return false
+	}
+	task.Status = result.Status
+	task.ErrorCode = result.ErrorCode
+	task.ErrorMessage = result.ErrorMessage
+	if result.Status == rows.VideoTaskCompleted {
+		task.ResultURL = result.ResultURL
+		task.CoverURL = result.CoverURL
+		task.UsageSeconds = result.UsageSeconds
+		task.UsageMs = result.UsageMs
+		task.UsageTokens = result.UsageTokens
+		task.UsageInputImages = result.InputImageCount
+		task.ServedModel = result.ServedModel
+		task.UpstreamCompletedAt = &now
+		s.settle(ctx, task, now)
+	}
+	return true
+}
+
+// observeFresh asks the upstream about one task regardless of the poll
+// interval — the fresh state a consequential decision (a cancel about to
+// dial, an expiry about to bury) must rest on — and lands the answer
+// through landTask. The stamp claim is deliberately not taken: a cancel
+// is caller-initiated and rare, and reading state a stamp-aged snapshot
+// would be the one thing it must not do. A failed query or a lost
+// terminal race answers false: the caller learns nothing was confirmed.
+func (s *Service) observeFresh(ctx context.Context, task *rows.VideoTask, now time.Time) bool {
+	if s.querier == nil {
+		return false
+	}
+	result, err := s.querier.QueryTask(ctx, *task)
 	if err != nil {
 		return false
 	}
-	if applied {
-		task.Status = result.Status
-		task.ErrorCode = result.ErrorCode
-		task.ErrorMessage = result.ErrorMessage
-		if result.Status == rows.VideoTaskCompleted {
-			task.ResultURL = result.ResultURL
-			task.CoverURL = result.CoverURL
-			task.UsageSeconds = result.UsageSeconds
-			task.UsageMs = result.UsageMs
-			task.UsageTokens = result.UsageTokens
-			task.UsageInputImages = result.InputImageCount
-			task.ServedModel = result.ServedModel
-			task.UpstreamCompletedAt = &now
-			s.settle(ctx, task, now)
-		}
+	return s.landTask(ctx, task, result, now)
+}
+
+// Cancel cancels one owned, non-terminal task at its upstream. The rule
+// the order encodes: ownership first (a foreign or unknown id is the
+// same miss), then the state machine (a terminal task is a 400-shaped
+// refusal), then the dialect (a vendor without a cancel route is
+// refused before anything is dialled), then the race guard — the fresh
+// upstream state decides what a cancellation may still mean here:
+//
+//   - the upstream already finished the task: the fresh answer lands on
+//     the row through the ordinary poll write, a completion settling
+//     exactly once, and the caller is told the task can no longer be
+//     cancelled. Sending the dialect's cancel verb now would DELETE a
+//     finished task's record on the two vendors that read DELETE that
+//     way — losing the result the vendor still bills for — so a cancel
+//     verb is never sent on this arm;
+//   - the upstream is rendering: a cancel verb would be refused anyway,
+//     so it is not sent; the task runs on and settles as any render;
+//   - the upstream is still queued: the cancel verb goes out, and the
+//     row moves to cancelled under the same one-way guard every
+//     transition takes — settled at nothing, because nothing was
+//     delivered;
+//   - the upstream could not be asked or would not confirm: nothing
+//     changed and nothing accelerated; the row keeps its state and the
+//     next poll round speaks for it.
+//
+// Concurrent callers of one task serialize on the same per-task lock the
+// polls take, so two racing cancels cost one query-and-dial, and the
+// loser reads the winner's terminal state.
+func (s *Service) Cancel(ctx context.Context, apiKeyID uint, id string, now time.Time) (*rows.VideoTask, CancelVerdict, error) {
+	now = now.UTC()
+	task, err := s.store.FindVideoTaskForOwner(ctx, apiKeyID, id)
+	if err != nil {
+		return nil, CancelVerdictNone, err
 	}
-	return applied
+	if rows.VideoTaskTerminal(task.Status) {
+		return task, CancelVerdictNone, ErrVideoTaskTerminal
+	}
+	if s.canceler == nil || !s.canceler.CancelsTask(ctx, *task) {
+		return task, CancelVerdictNone, ErrCancelUnsupported
+	}
+
+	s.mu.Lock()
+	flight, ok := s.flights[task.ID]
+	if !ok {
+		flight = &sync.Mutex{}
+		s.flights[task.ID] = flight
+	}
+	s.mu.Unlock()
+	flight.Lock()
+	defer flight.Unlock()
+
+	if !s.observeFresh(ctx, task, now) {
+		return task, CancelVerdictUpstreamUnknown, nil
+	}
+	if rows.VideoTaskTerminal(task.Status) {
+		return task, CancelVerdictUpstreamTerminal, nil
+	}
+	if task.Status == rows.VideoTaskProcessing {
+		return task, CancelVerdictUpstreamRunning, nil
+	}
+	if err := s.canceler.CancelTask(ctx, *task); err != nil {
+		return task, CancelVerdictUpstreamUnknown, nil
+	}
+	// The row's cancelled spelling is the one the vendor-side CANCELED
+	// answers already land through: the same status, the same
+	// task_cancelled code, the same wire rendering.
+	updates := map[string]any{"status": rows.VideoTaskCancelled, "error_code": videos.ErrCodeTaskCancelled,
+		"error_message": "the job was cancelled at the caller's request", "updated_at": now}
+	applied, err := s.store.SaveVideoTaskPollResult(ctx, task.ID, updates, now)
+	if err != nil {
+		return task, CancelVerdictUpstreamUnknown, nil
+	}
+	if !applied {
+		// The row turned terminal while the cancel dial ran — the write's
+		// one-way guard refused it. Re-read so the verdict names the state
+		// that actually stands; the caller's 409 speaks for it either way.
+		fresh, rerr := s.store.FindVideoTaskForOwner(ctx, apiKeyID, id)
+		if rerr == nil {
+			*task = *fresh
+			if rows.VideoTaskTerminal(task.Status) {
+				return task, CancelVerdictUpstreamTerminal, nil
+			}
+		}
+		return task, CancelVerdictUpstreamUnknown, nil
+	}
+	task.Status = rows.VideoTaskCancelled
+	task.ErrorCode = videos.ErrCodeTaskCancelled
+	task.ErrorMessage = "the job was cancelled at the caller's request"
+	return task, CancelVerdictCancelled, nil
 }
 
 // queryUpdates is the field set one accepted upstream observation writes
@@ -1302,25 +1476,8 @@ func (s *Service) queryAndLandTask(ctx context.Context, task *rows.VideoTask, no
 	if err != nil {
 		return "", false
 	}
-	updates, ok := queryUpdates(result, now)
-	if !ok {
+	if !s.landTask(ctx, task, result, now) {
 		return "", false
-	}
-	applied, err := s.store.SaveVideoTaskPollResult(ctx, task.ID, updates, now)
-	if err != nil || !applied {
-		return "", false
-	}
-	if result.Status == rows.VideoTaskCompleted {
-		task.Status = result.Status
-		task.ResultURL = result.ResultURL
-		task.CoverURL = result.CoverURL
-		task.UsageSeconds = result.UsageSeconds
-		task.UsageMs = result.UsageMs
-		task.UsageTokens = result.UsageTokens
-		task.UsageInputImages = result.InputImageCount
-		task.ServedModel = result.ServedModel
-		task.UpstreamCompletedAt = &now
-		s.settle(ctx, task, now)
 	}
 	return result.Status, true
 }

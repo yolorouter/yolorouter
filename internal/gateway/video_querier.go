@@ -218,6 +218,111 @@ func (q *videoTaskQuerier) pollArk(ctx context.Context, provider Provider, task 
 	return obs.result(), nil
 }
 
+// CancelsTask answers whether the task's own upstream speaks a dialect
+// that documents a cancel route. It is the local verdict the cancel
+// conversation reaches BEFORE anything is dialled: Kling documents no
+// cancel endpoint at all, and a task riding it is refused here rather
+// than hung on a route that does not exist. A provider row that cannot
+// be read leans true — the fresh-state check that runs first will answer
+// that stranded task in band, and a false here would shadow that answer
+// with a dialect-shaped refusal that says the wrong thing.
+func (q *videoTaskQuerier) CancelsTask(ctx context.Context, task VideoTask) bool {
+	provider, err := q.store.FindProviderByID(ctx, task.ProviderID)
+	if err != nil {
+		return true
+	}
+	return !isKlingBase(provider.BaseURL)
+}
+
+// CancelTask asks the task's own upstream to cancel it — the dialect's
+// cancel verb, one per vendor: DashScope POSTs the task tree's cancel
+// route (PENDING only), Ark and MiniMax DELETE the task resource (queued
+// only; a terminal id DELETES the record instead, which is why every
+// caller must have confirmed a queued answer moments before). A returned
+// error means the upstream did not confirm the cancellation — a
+// transport failure, a non-200 refusal, or (MiniMax only) an answer
+// naming the deleted action — and the caller must read the task as
+// unchanged.
+func (q *videoTaskQuerier) CancelTask(ctx context.Context, task VideoTask) error {
+	pprovider, err := q.store.FindProviderByID(ctx, task.ProviderID)
+	if err != nil {
+		return fmt.Errorf("load provider %d: %w", task.ProviderID, err)
+	}
+	provider := *pprovider
+	if int(provider.DestinationVersion) != task.DestinationVersion {
+		return fmt.Errorf("the provider address changed after this task was submitted")
+	}
+	plaintext, err := authorizedTaskKey(ctx, q.store, q.secrets, provider)
+	if err != nil {
+		return err
+	}
+	// A cancel is provider-bound traffic like the submit it undoes: the
+	// same proxy stance the task's poll travels under.
+	ctx = WithUpstreamProxyStance(ctx, UpstreamProxyStance{Mode: provider.ProxyMode, URL: provider.ProxyURL})
+	url := videos.Origin(provider.BaseURL)
+	switch {
+	case isArkBase(provider.BaseURL):
+		return sendUpstreamCancel(ctx, q.client, url+videos.ArkCancelRoute(task.ProviderTaskID),
+			plaintext, "ark", http.MethodDelete, videos.ParseArkCancelResponse)
+	case isMiniMaxBase(provider.BaseURL):
+		return sendUpstreamCancel(ctx, q.client, url+videos.MiniMaxCancelRoute(task.ProviderTaskID),
+			plaintext, "minimax", http.MethodDelete, parseMiniMaxCancel)
+	default:
+		return sendUpstreamCancel(ctx, q.client, url+videos.DashScopeCancelRoute(task.ProviderTaskID),
+			plaintext, "dashscope", http.MethodPost, parseDashScopeCancel)
+	}
+}
+
+// parseDashScopeCancel folds the DashScope cancel parse onto the one
+// face the shared dial skeleton reads: a business refusal is an error
+// carrying the vendor's own code and message, a success is nil.
+func parseDashScopeCancel(body []byte) error {
+	if biz := videos.ParseDashScopeCancelResponse(body); biz != nil {
+		return fmt.Errorf("dashscope cancel refused: %s: %s", biz.Code, biz.Message)
+	}
+	return nil
+}
+
+// parseMiniMaxCancel folds the MiniMax cancel parse the same way, with
+// one extra rule the dialect leaves to its caller: the deleted action —
+// the vendor removing a finished task's record — is not a cancellation,
+// and reading it as one would tell the caller a task survived that the
+// upstream no longer keeps.
+func parseMiniMaxCancel(body []byte) error {
+	action, err := videos.ParseMiniMaxCancelResponse(body)
+	if err != nil {
+		return err
+	}
+	if action != videos.MiniMaxCancelActionCancelled {
+		return fmt.Errorf("minimax answered %q, not a cancellation", action)
+	}
+	return nil
+}
+
+// sendUpstreamCancel is the one bounded cancel dial every dialect
+// shares — the cancel verb's transport half: time-boxed like a poll,
+// bearer-authenticated like one, body-capped like one, with the
+// dialect's parser deciding what the 200 means.
+func sendUpstreamCancel(ctx context.Context, client taskDoer, url, plaintext, vendor, method string, parse func(body []byte) error) error {
+	cancelCtx, cancel := context.WithTimeout(ctx, videoPollTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cancelCtx, method, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body := videos.ReadTaskBounded(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return &taskHTTPError{vendor: vendor, status: resp.StatusCode, body: body}
+	}
+	return parse(body)
+}
+
 // taskObservation is one poll's normalized answer before it becomes the
 // querier's result — the shape every dialect's parser reduces to, so the
 // GET skeleton below stays dialect-free.
