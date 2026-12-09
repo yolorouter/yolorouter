@@ -204,6 +204,10 @@ type VideoTask struct {
 	// created before the column — and empty reads as the legacy
 	// "seconds × stored rate" settlement, never as a zero unit price.
 	PricingSnapshot string
+	// RemixedFromVideoID names the completed job this task extends, on
+	// extension rows; empty on every task born from its own submit — the
+	// column's default, and the wire's remixed_from_video_id null.
+	RemixedFromVideoID string
 	// ServedModel is the upstream's own account of the model that
 	// actually rendered the task, when its answer names one (nil = never
 	// stated). The settlement's served-model repricing reads it.
@@ -271,6 +275,12 @@ const (
 
 	RequestLogSourceVisionFallback = "vision_fallback"
 	RequestLogSourcePlayground     = "playground"
+	// RequestLogSourceVideoExtension marks a request_logs row that records
+	// one video extension action — the audit shape the cancel rows keep,
+	// for the submit-shaped action that continues a completed job's film.
+	// The extension task's own row carries the same request id, so its
+	// settlement projects onto this row like any submit's does.
+	RequestLogSourceVideoExtension = "video_extension"
 
 	OutputModalityText  = "text"
 	OutputModalityImage = "image"
@@ -462,6 +472,63 @@ type VideoCancelAudit struct {
 	// task, and why.
 	Detail string
 }
+
+// VideoExtensionAudit is one extension action's audit entry: the same
+// shape the cancel audit carries, for the submit-shaped action that
+// continues a completed job's film. Unlike a cancel row it does carry a
+// bill — the extension task's own row names the same request id, so its
+// settlement projects onto the request-log row this becomes.
+type VideoExtensionAudit struct {
+	RequestID  string
+	APIKeyID   uint
+	ModelName  string
+	StatusCode int
+	// Path is the extension request's own URL path, the same column every
+	// request-log row carries.
+	Path string
+	// FailReason is the stable outcome word on every answer that is not a
+	// new extension job; empty on a success.
+	FailReason string
+	// Detail is the human-readable sentence: what was decided about which
+	// task, and why.
+	Detail string
+}
+
+// ExtensionAsk is one extension call, normalized: the prompt that
+// continues the source film, the segment seconds the caller asked for,
+// and the request id the action's audit row rides under (the extension
+// task's own row carries it too, so its settlement projects onto that
+// row like any submit's does).
+type ExtensionAsk struct {
+	Prompt    string
+	Seconds   int
+	RequestID string
+}
+
+// ExtensionSubmission is what one extension submit earned: the upstream's
+// task id for the new job, and the destination that issued it — the
+// version the new task row records, since the submit dialed the
+// provider's current destination whatever destination issued the source.
+type ExtensionSubmission struct {
+	ProviderTaskID     string
+	DestinationVersion int
+}
+
+// ExtensionRefusal says the source task cannot be extended, and why — the
+// sentence the caller's 400 carries. One type rather than a constellation
+// of sentinels, because each of the source checks refuses with its own
+// reason and there is exactly one HTTP answer for all of them.
+type ExtensionRefusal struct {
+	Message string
+}
+
+func (e *ExtensionRefusal) Error() string { return e.Message }
+
+// ErrExtenderUnavailable says the extension ask cannot be served because
+// no submitter for the pinned dialect is wired: the task domain judged
+// the source and pinned the mapping, and the dial that would follow has
+// no implementation behind it.
+var ErrExtenderUnavailable = errors.New("no video extension submitter is wired")
 
 // ErrNotFound is the store-wide sentinel for a lookup that matched no
 // row; deployments translate their own not-found errors into it.

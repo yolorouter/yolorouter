@@ -118,6 +118,12 @@ type VideoTask struct {
 	// served_model_price_fallback — a normal same-name answer is FALSE
 	// exactly like a no-downgrade row.
 	ServedModelPriceFallback bool `gorm:"column:served_model_price_fallback;not null;default:false" json:"served_model_price_fallback"`
+	// RemixedFromVideoID names the completed job this task extends, on
+	// extension rows — the source the new film continues and the caller
+	// paid for once already. NULL on every task born from its own submit,
+	// which is the column's default and the wire's remixed_from_video_id
+	// null.
+	RemixedFromVideoID *string `gorm:"column:remixed_from_video_id;type:varchar(64)" json:"remixed_from_video_id"`
 	// ProviderKeyID identifies the provider credential a probe submitted
 	// with, as its display suffix — the same last-four derivation
 	// provider_keys.key_suffix carries, because a probe may run before the

@@ -27,6 +27,10 @@ type (
 	VideoPricingTier     = rows.VideoPricingTier
 	VideoCancelVerdict   = rows.VideoCancelVerdict
 	VideoCancelAudit     = rows.VideoCancelAudit
+	ExtensionAsk         = rows.ExtensionAsk
+	ExtensionSubmission  = rows.ExtensionSubmission
+	ExtensionRefusal     = rows.ExtensionRefusal
+	VideoExtensionAudit  = rows.VideoExtensionAudit
 )
 
 const (
@@ -78,6 +82,7 @@ var (
 	ErrVideoTaskNotFound   = rows.ErrVideoTaskNotFound
 	ErrVideoTaskTerminal   = rows.ErrVideoTaskTerminal
 	ErrCancelUnsupported   = rows.ErrCancelUnsupported
+	ErrExtenderUnavailable = rows.ErrExtenderUnavailable
 	ErrNotFound            = rows.ErrNotFound
 	ParseImagePricingTiers = rows.ParseImagePricingTiers
 	ParseVideoPricingTiers = rows.ParseVideoPricingTiers
@@ -106,14 +111,20 @@ type Store interface {
 	// that fails is logged by the store's owner and never reshapes the
 	// HTTP answer the caller already earned.
 	RecordVideoCancelAudit(ctx context.Context, entry VideoCancelAudit) error
+	// RecordVideoExtensionAudit writes the audit row one extension action
+	// leaves — the same request-log shape under its own source word, for
+	// the submit-shaped action that continues a completed job's film.
+	// Best-effort on the caller's side like the cancel row: a write that
+	// fails is logged and never reshapes the HTTP answer.
+	RecordVideoExtensionAudit(ctx context.Context, entry VideoExtensionAudit) error
 }
 
 // VideoTasks is the video job domain behind a kernel port: the store
 // the video modality submits through, the budget door its speech
 // sibling shares, the getter the job resource routes read, and the
-// cancel the cancel route drives. The poller that drives upstream task
-// state is kernel-side (see NewVideoTaskPoller); this port is the
-// persistent domain around it.
+// cancel and extension conversations the task routes drive. The poller
+// that drives upstream task state is kernel-side (see
+// NewVideoTaskPoller); this port is the persistent domain around it.
 type VideoTasks interface {
 	Create(ctx context.Context, task *VideoTask, now time.Time) error
 	PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, size string, seconds int, hasReference bool) error
@@ -123,6 +134,13 @@ type VideoTasks interface {
 	// verb. The verdict tells the caller which answer to render; the
 	// errors are the port's own sentinels.
 	Cancel(ctx context.Context, apiKeyID uint, id string, now time.Time) (*VideoTask, VideoCancelVerdict, error)
+	// Extend runs the extension conversation for one owned task: the
+	// source checks, the pinned submit through the domain's dialer, and
+	// the new row's pricing and budget gate. The returned row is the new
+	// task on success, the source row a refusal was judged against (nil
+	// when even that never loaded); the errors are the port's own
+	// sentinels and refusal type.
+	Extend(ctx context.Context, apiKeyID uint, id string, ask ExtensionAsk, now time.Time) (*VideoTask, error)
 }
 
 // UpstreamVideoTaskPoller is the exported name of the kernel-side task

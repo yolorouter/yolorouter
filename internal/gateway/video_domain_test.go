@@ -50,6 +50,18 @@ func (v testVideoTasks) Cancel(ctx context.Context, apiKeyID uint, id string, no
 	return t, translateCancelVerdict(verdict), nil
 }
 
+func (v testVideoTasks) Extend(ctx context.Context, apiKeyID uint, id string, ask ExtensionAsk, now time.Time) (*VideoTask, error) {
+	t, err := v.svc.Extend(ctx, apiKeyID, id, videotask.ExtensionAsk{
+		Prompt: ask.Prompt, Seconds: ask.Seconds, RequestID: ask.RequestID,
+	}, now)
+	if err != nil {
+		// The row rides the refusal where one was loaded — the caller's
+		// 400 names the source it was judged against.
+		return t, translateVideoErr(err)
+	}
+	return t, nil
+}
+
 // translateCancelVerdict maps the domain's cancel verdict onto the
 // kernel vocabulary's, word for word.
 func translateCancelVerdict(verdict videotask.CancelVerdict) VideoCancelVerdict {
@@ -97,6 +109,17 @@ func (a testVideoQuerierAdapter) CancelTask(ctx context.Context, task rows.Video
 	return a.poller.CancelTask(ctx, task)
 }
 
+// SubmitExtension adapts the kernel poller's submit dial to the domain's
+// Extender face, folding the dial's answer into the domain's submission
+// shape — the production adapter's twin.
+func (a testVideoQuerierAdapter) SubmitExtension(ctx context.Context, task rows.VideoTask, ask videotask.ExtensionAsk, totalSeconds int) (videotask.ExtensionSubmission, error) {
+	taskID, destinationVersion, err := a.poller.SubmitExtension(ctx, task, ask.Prompt, totalSeconds)
+	if err != nil {
+		return videotask.ExtensionSubmission{}, err
+	}
+	return videotask.ExtensionSubmission{ProviderTaskID: taskID, DestinationVersion: destinationVersion}, nil
+}
+
 // newTestVideoTasks builds the real domain over the test database; the
 // poller rides the service's own client so polls use the same
 // loopback-enabled transport the tests swap in.
@@ -118,6 +141,10 @@ func translateVideoErr(err error) error {
 	if errors.As(err, &overflow) {
 		return &rows.PricingOverflowError{UnitPrice: overflow.UnitPrice, Seconds: overflow.Seconds}
 	}
+	var refusal *videotask.ExtensionRefusal
+	if errors.As(err, &refusal) {
+		return &rows.ExtensionRefusal{Message: refusal.Message}
+	}
 	if errors.Is(err, repository.ErrVideoTaskNotFound) {
 		return rows.ErrVideoTaskNotFound
 	}
@@ -126,6 +153,9 @@ func translateVideoErr(err error) error {
 	}
 	if errors.Is(err, videotask.ErrCancelUnsupported) {
 		return rows.ErrCancelUnsupported
+	}
+	if errors.Is(err, videotask.ErrExtenderUnavailable) {
+		return rows.ErrExtenderUnavailable
 	}
 	return err
 }

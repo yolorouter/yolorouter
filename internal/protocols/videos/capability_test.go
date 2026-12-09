@@ -10,6 +10,7 @@ package videos
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -798,5 +799,120 @@ func TestCapabilityParams(t *testing.T) {
 	if reason, ok := t2v.RangeRefusal("wan2.7-t2v", "720P", -1, false); ok ||
 		reason != SmartDurationRefusal("wan2.7-t2v") {
 		t.Errorf("sentinel range verdict = %q,%v", reason, ok)
+	}
+}
+
+// TestCapabilityExtension pins the extension column of the capability
+// tables: which rows document a channel at all, and the source-clip
+// bounds the pages state — wan3.0 at most fifteen seconds (its reference
+// input's own cap), wan2.7-i2v two to ten (its first_clip continuation
+// bound), the Seedance rows unbounded (their pages state no limit), and
+// nobody else — kling, MiniMax, the text-to-video wan row — at all.
+func TestCapabilityExtension(t *testing.T) {
+	cases := []struct {
+		model  string
+		lookup func(string) (ModelCapability, bool)
+		want   *ExtendRange
+	}{
+		{"wan3.0-video", DashScopeModelCapability, &ExtendRange{MaxSourceSeconds: 15}},
+		{"wan3.0-video-prime", DashScopeModelCapability, &ExtendRange{MaxSourceSeconds: 15}},
+		{"wan2.7-t2v", DashScopeModelCapability, nil},
+		{"wan2.7-i2v", DashScopeModelCapability, &ExtendRange{MinSourceSeconds: 2, MaxSourceSeconds: 10}},
+		{"doubao-seedance-2-5-260128", ArkModelCapability, &ExtendRange{}},
+		{"doubao-seedance-2-5-flash-260128", ArkModelCapability, &ExtendRange{}},
+		{"doubao-seedance-2-0-260128", ArkModelCapability, &ExtendRange{}},
+		{"doubao-seedance-2-0-fast-260128", ArkModelCapability, &ExtendRange{}},
+	}
+	for _, tc := range cases {
+		capability, listed := tc.lookup(tc.model)
+		if !listed {
+			t.Fatalf("the table must list %q", tc.model)
+		}
+		if tc.want == nil {
+			if capability.Extend != nil {
+				t.Errorf("%q must document no extension channel", tc.model)
+			}
+			if capability.SupportsExtension() {
+				t.Errorf("%q must read as not extendable", tc.model)
+			}
+			continue
+		}
+		if capability.Extend == nil || *capability.Extend != *tc.want {
+			t.Errorf("%q extension range = %+v, want %+v", tc.model, capability.Extend, *tc.want)
+		}
+		if !capability.SupportsExtension() {
+			t.Errorf("%q must read as extendable", tc.model)
+		}
+	}
+	// The rows whose pages document no extension refuse in their own
+	// voice, and an unlisted name is the same refusal — neither has a
+	// channel to name.
+	for _, model := range []string{"kling-4.0", "kling-4.0-flash", "kling-3.0", "kling-3.0-turbo",
+		"MiniMax-H3", "MiniMax-H3-Max", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "wan2.7-t2v"} {
+		capability, listed := ModelCapabilityByName(model)
+		if !listed {
+			t.Fatalf("the billing-side lookup must list %q", model)
+		}
+		reason, ok := capability.ExtendRefusal(model, 8)
+		if ok || reason != fmt.Sprintf(extendUnsupported, model) {
+			t.Errorf("%s extension verdict = %q,%v; want the no-channel sentence", model, reason, ok)
+		}
+	}
+	if _, ok := ModelCapabilityByName("wan2.6-t2v"); ok {
+		t.Fatal("fixture: wan2.6 must stay unlisted for the unlisted arm below")
+	}
+	reason, ok := (ModelCapability{}).ExtendRefusal("wan2.6-t2v", 8)
+	if ok || reason != fmt.Sprintf(extendUnsupported, "wan2.6-t2v") {
+		t.Errorf("unlisted extension verdict = %q,%v; want the no-channel sentence", reason, ok)
+	}
+
+	// The source bounds, per row: wan3.0's ceiling, wan2.7-i2v's window,
+	// the Seedance rows' open door.
+	wan3, _ := DashScopeModelCapability("wan3.0-video")
+	for _, tc := range []struct {
+		source int
+		ok     bool
+	}{
+		{15, true}, {16, false},
+	} {
+		if _, ok := wan3.ExtendRefusal("wan3.0-video", tc.source); ok != tc.ok {
+			t.Errorf("wan3.0 source %d accepted=%v, want %v", tc.source, ok, tc.ok)
+		}
+	}
+	if reason, ok := wan3.ExtendRefusal("wan3.0-video", 16); ok ||
+		reason != fmt.Sprintf(extendSourceTooLong, "wan3.0-video", 15, 16) {
+		t.Errorf("wan3.0 too-long verdict = %q,%v", reason, ok)
+	}
+	i2v, _ := DashScopeModelCapability("wan2.7-i2v")
+	for _, tc := range []struct {
+		source int
+		ok     bool
+	}{
+		{1, false}, {2, true}, {10, true}, {11, false},
+	} {
+		if _, ok := i2v.ExtendRefusal("wan2.7-i2v", tc.source); ok != tc.ok {
+			t.Errorf("wan2.7-i2v source %d accepted=%v, want %v", tc.source, ok, tc.ok)
+		}
+	}
+	if reason, ok := i2v.ExtendRefusal("wan2.7-i2v", 1); ok ||
+		reason != fmt.Sprintf(extendSourceTooShort, "wan2.7-i2v", 2, 10, 1) {
+		t.Errorf("wan2.7-i2v too-short verdict = %q,%v", reason, ok)
+	}
+	seedance, _ := ArkModelCapability("doubao-seedance-2-5-260128")
+	if _, ok := seedance.ExtendRefusal("doubao-seedance-2-5-260128", 60); !ok {
+		t.Error("a Seedance row states no source bound, so a long source must pass")
+	}
+
+	// The submitted duration: source plus segment, capped at the row's
+	// own longest documented clip — the figure the vendors bill the
+	// extension by.
+	if got := wan3.ExtensionDuration(15, 30); got != 30 {
+		t.Errorf("wan3.0 extension duration = %d, want the row's 30-second cap", got)
+	}
+	if got := i2v.ExtensionDuration(10, 10); got != 15 {
+		t.Errorf("wan2.7-i2v extension duration = %d, want the row's 15-second cap", got)
+	}
+	if got := seedance.ExtensionDuration(8, 4); got != 12 {
+		t.Errorf("an uncapped extension duration = %d, want source+segment verbatim", got)
 	}
 }

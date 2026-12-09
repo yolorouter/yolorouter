@@ -50,11 +50,6 @@ func GetVideoResource(svc *Service) gin.HandlerFunc {
 	}
 }
 
-// resultURLWindow is how long a completed task's upstream result URL
-// lives — the vendors this build polls all document 24 hours. The wire's
-// expires_at reports it so a caller knows how long /content will answer.
-const resultURLWindow = 24 * time.Hour
-
 // renderVideoResource maps a task onto the wire's job shape. The status
 // vocabulary is the four the SDK's strict typing accepts; the internal
 // cancelled and expired states travel as failed plus the error channel,
@@ -67,11 +62,14 @@ func renderVideoResource(task *VideoTask) videos.Resource {
 		CreatedAt: task.CreatedAt.Unix(),
 		Size:      task.Size, Seconds: strconv.Itoa(task.Seconds),
 	}
+	if task.RemixedFromVideoID != "" {
+		res.RemixedFromVideoID = &task.RemixedFromVideoID
+	}
 	if task.UpstreamCompletedAt != nil {
 		unix := task.UpstreamCompletedAt.Unix()
 		res.CompletedAt = &unix
 		if task.Status == VideoTaskCompleted {
-			expires := task.UpstreamCompletedAt.Add(resultURLWindow).Unix()
+			expires := task.UpstreamCompletedAt.Add(videos.ResultURLWindow).Unix()
 			res.ExpiresAt = &expires
 		}
 	}

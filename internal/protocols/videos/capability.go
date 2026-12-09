@@ -83,6 +83,18 @@ type ParamSet struct {
 	SmartDuration  bool
 }
 
+// ExtendRange is the source-clip bounds a model's page documents for its
+// extension channel: how long the finished film an extension continues
+// may be. A zero on either side means the page states no bound there —
+// most pages state none at all, and the type's zero value is exactly the
+// "no documented bound" shape. The output length an extension submits is
+// not bounded here: the rows' own clip range (MinSeconds/MaxSeconds)
+// already carries it, and the duration judgment caps against that.
+type ExtendRange struct {
+	MinSourceSeconds int
+	MaxSourceSeconds int
+}
+
 // The slot words the verdicts name: the API's own field names, quoted
 // verbatim so a refusal names the field the caller sent.
 const (
@@ -116,6 +128,12 @@ type ModelCapability struct {
 	// vocabulary existed.
 	Slots  *SlotRange
 	Params *ParamSet
+	// Extend is the row's documented extension channel, with the page's
+	// own bounds on the source clip an extension continues from. Nil
+	// means the page documents no extension at all: a job on the row
+	// cannot be extended, and the extension door refuses the ask before
+	// any upstream sees it.
+	Extend *ExtendRange
 }
 
 // SupportsSeconds reports whether a seconds ask sits inside the
@@ -192,6 +210,15 @@ const (
 	// family's own voice: the value is legal vocabulary, but this row's
 	// page never offers the upstream-decided length it names.
 	smartDurationUnsupported = "%s does not support the smart duration; seconds -1 is not a length it can make"
+	// extendUnsupported is the extension verdict for a row whose page
+	// documents no extension channel — or that no page covers at all: the
+	// ask is one the vendor's own request shape has no reading of.
+	extendUnsupported = "%s does not document a video extension; a job on it cannot be extended"
+	// extendSourceTooShort and extendSourceTooLong are the source-length
+	// verdicts: the row's page bounds the finished film an extension
+	// starts from, and the source stands outside the bound.
+	extendSourceTooShort = "%s extends source clips of %d to %d seconds; the source runs %d"
+	extendSourceTooLong  = "%s extends source clips of at most %d seconds; the source runs %d"
 )
 
 // RangeRefusal judges a request against one model's documented range —
@@ -262,6 +289,49 @@ func (c ModelCapability) ReserveSeconds(seconds int) int {
 // names its range gates never read.
 func SmartDurationRefusal(providerModel string) string {
 	return fmt.Sprintf(smartDurationUnsupported, providerModel)
+}
+
+// SupportsExtension reports whether the model's page documents an
+// extension channel. A row whose capability has not been declared
+// supports none of the new vocabulary, the extension included.
+func (c ModelCapability) SupportsExtension() bool {
+	return c.Extend != nil
+}
+
+// ExtendRefusal judges one source clip against the row's documented
+// extension channel — the channel's existence, then the page's own
+// source-length bounds — and answers the first mismatch's verdict,
+// worded for the refusal the caller's 400 carries; ok=true means the
+// row takes this source. An unlisted name (a row no capability table
+// covers) is the same refusal as a listed row whose page documents no
+// extension: neither has a channel to name, and neither may ride one as
+// silence.
+func (c ModelCapability) ExtendRefusal(providerModel string, sourceSeconds int) (string, bool) {
+	if c.Extend == nil {
+		return fmt.Sprintf(extendUnsupported, providerModel), false
+	}
+	if c.Extend.MinSourceSeconds > 0 && sourceSeconds < c.Extend.MinSourceSeconds {
+		return fmt.Sprintf(extendSourceTooShort, providerModel, c.Extend.MinSourceSeconds, c.Extend.MaxSourceSeconds, sourceSeconds), false
+	}
+	if c.Extend.MaxSourceSeconds > 0 && sourceSeconds > c.Extend.MaxSourceSeconds {
+		return fmt.Sprintf(extendSourceTooLong, providerModel, c.Extend.MaxSourceSeconds, sourceSeconds), false
+	}
+	return "", true
+}
+
+// ExtensionDuration answers the total output seconds an extension on this
+// row submits: the source's observed length plus the segment the caller
+// asked for, capped at the row's longest documented clip. The vendors
+// bill the extension by the total (the wan2.7 continuation page states it
+// outright; the other families' duration parameter carries the output
+// length the same way), so the total is both the wire's duration and the
+// reservation's seconds — one figure, one judgment.
+func (c ModelCapability) ExtensionDuration(sourceSeconds, segmentSeconds int) int {
+	total := sourceSeconds + segmentSeconds
+	if total > c.MaxSeconds {
+		return c.MaxSeconds
+	}
+	return total
 }
 
 // SlotRefusal judges the request's named slots against one model's

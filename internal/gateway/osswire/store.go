@@ -118,20 +118,35 @@ func (s *Store) IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uint, m
 }
 
 func (s *Store) RecordVideoCancelAudit(ctx context.Context, entry rows.VideoCancelAudit) error {
+	return s.recordVideoActionAudit(ctx, entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail, model.RequestLogSourceVideoCancel)
+}
+
+func (s *Store) RecordVideoExtensionAudit(ctx context.Context, entry rows.VideoExtensionAudit) error {
+	return s.recordVideoActionAudit(ctx, entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail, model.RequestLogSourceVideoExtension)
+}
+
+// recordVideoActionAudit is the one audit write both video action routes
+// keep — the same request-log shape under each action's own source word,
+// the action's sentence as the row's explanation, and the outcome word on
+// every answer that is not a success.
+func (s *Store) recordVideoActionAudit(ctx context.Context, requestID string, apiKeyID uint, modelName string,
+	statusCode int, path, failReason, detail, source string) error {
 	row := &model.RequestLog{
-		RequestID:   entry.RequestID,
-		APIKeyID:    &entry.APIKeyID,
-		ModelName:   entry.ModelName,
-		StatusCode:  entry.StatusCode,
-		RequestPath: entry.Path,
-		Source:      model.RequestLogSourceVideoCancel,
-		// The cancel action's own sentence: what was decided about which
-		// task, and why — the field the request-log views render as the
-		// row's explanation.
-		AttemptsDetail: &entry.Detail,
+		RequestID:   requestID,
+		APIKeyID:    &apiKeyID,
+		ModelName:   modelName,
+		StatusCode:  statusCode,
+		RequestPath: path,
+		Source:      source,
+		// The action's own sentence: what was decided about which task,
+		// and why — the field the request-log views render as the row's
+		// explanation.
+		AttemptsDetail: &detail,
 	}
-	if entry.FailReason != "" {
-		row.FailReason = &entry.FailReason
+	if failReason != "" {
+		row.FailReason = &failReason
 	}
 	return repository.CreateRequestLog(s.db.WithContext(ctx), row)
 }

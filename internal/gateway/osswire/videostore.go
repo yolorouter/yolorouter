@@ -163,6 +163,13 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		suffix := t.ProviderKeyID
 		credentialSuffix = &suffix
 	}
+	// The extension lineage folds the same way: an empty word is "born
+	// from its own submit", and the column says that with NULL.
+	var remixedFrom *string
+	if t.RemixedFromVideoID != "" {
+		source := t.RemixedFromVideoID
+		remixedFrom = &source
+	}
 	return &model.VideoTask{
 		ID: t.ID, APIKeyID: keyID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
@@ -174,6 +181,7 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		PricingSnapshot: t.PricingSnapshot,
 		Source:          t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
 		ServedModelPriceFallback: t.ServedModelPriceFallback,
+		RemixedFromVideoID:       remixedFrom,
 		EstimatedMicros:          t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros,
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
@@ -196,6 +204,9 @@ func rowsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 		ExpiresAt: t.ExpiresAt, LastPolledAt: t.LastPolledAt,
 		UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+	}
+	if t.RemixedFromVideoID != nil {
+		out.RemixedFromVideoID = *t.RemixedFromVideoID
 	}
 	if t.APIKeyID != nil {
 		out.APIKeyID = *t.APIKeyID

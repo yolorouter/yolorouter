@@ -8,6 +8,7 @@ package gateway
 // advanced past the task's, or a provider with no key left that could ask.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -321,6 +322,119 @@ func sendUpstreamCancel(ctx context.Context, client taskDoer, url, plaintext, ve
 		return &taskHTTPError{vendor: vendor, status: resp.StatusCode, body: body}
 	}
 	return parse(body)
+}
+
+// SubmitExtension submits one extension task to the source's own
+// upstream: the pinned candidate's dialect, the source film's result URL
+// riding as that dialect's extension input, the total seconds as the
+// duration. The source task's own snapshots resolve everything — which
+// provider, which destination, which model and size — and the answer is
+// the new task's id beside the destination that issued it, since the
+// submit dialed the provider's current destination whatever destination
+// issued the source. Only the two dialects whose capability rows document
+// an extension reach here (the task domain refuses the others first);
+// this arm is the backstop that names the boundary rather than guessing
+// a wire shape.
+func (q *videoTaskQuerier) SubmitExtension(ctx context.Context, task VideoTask, prompt string, totalSeconds int) (string, int, error) {
+	pprovider, err := q.store.FindProviderByID(ctx, task.ProviderID)
+	if err != nil {
+		return "", 0, fmt.Errorf("load provider %d: %w", task.ProviderID, err)
+	}
+	provider := *pprovider
+	plaintext, err := authorizedTaskKey(ctx, q.store, q.secrets, provider)
+	if err != nil {
+		return "", 0, err
+	}
+	// A submit is provider-bound traffic like the poll that follows it:
+	// the same proxy stance the task's other exchanges travel under.
+	ctx = WithUpstreamProxyStance(ctx, UpstreamProxyStance{Mode: provider.ProxyMode, URL: provider.ProxyURL})
+	origin := videos.Origin(provider.BaseURL)
+	switch {
+	case isArkBase(provider.BaseURL):
+		resolution, _, ok := videos.MapArkSize(task.ProviderModelName, task.Size)
+		if !ok {
+			return "", 0, fmt.Errorf("size %q has no ark mapping for model %q", task.Size, task.ProviderModelName)
+		}
+		body, err := videos.EncodeArkExtension(videos.ArkExtensionRequest{
+			Model: task.ProviderModelName, Prompt: prompt,
+			Resolution: resolution, SourceURL: task.ResultURL, Duration: totalSeconds,
+		})
+		if err != nil {
+			return "", 0, err
+		}
+		respBody, err := submitUpstreamExtension(ctx, q.client, origin+videos.ArkSubmitPath, plaintext, "ark", body, nil)
+		if err != nil {
+			return "", 0, err
+		}
+		id, biz, perr := videos.ParseArkSubmitResponse(respBody)
+		if perr != nil {
+			return "", 0, perr
+		}
+		if biz != nil {
+			return "", 0, fmt.Errorf("ark refused the extension submit: %s: %s", biz.Code, biz.Message)
+		}
+		return id, int(provider.DestinationVersion), nil
+	case isDashScopeBase(provider.BaseURL):
+		resolution, _, ok := videos.MapDashScopeSize(task.ProviderModelName, task.Size)
+		if !ok {
+			return "", 0, fmt.Errorf("size %q has no dashscope mapping for model %q", task.Size, task.ProviderModelName)
+		}
+		body, err := videos.EncodeDashScopeExtension(videos.DashScopeExtensionRequest{
+			Model: task.ProviderModelName, Prompt: prompt,
+			Resolution: resolution, SourceURL: task.ResultURL, Duration: totalSeconds,
+		})
+		if err != nil {
+			return "", 0, err
+		}
+		respBody, err := submitUpstreamExtension(ctx, q.client, origin+videos.DashScopeSubmitPath, plaintext, "dashscope", body,
+			map[string]string{videos.DashScopeAsyncHeader: "enable"})
+		if err != nil {
+			return "", 0, err
+		}
+		id, biz, perr := videos.ParseDashScopeSubmitResponse(respBody)
+		if perr != nil {
+			return "", 0, perr
+		}
+		if biz != nil {
+			return "", 0, fmt.Errorf("dashscope refused the extension submit: %s: %s", biz.Code, biz.Message)
+		}
+		return id, int(provider.DestinationVersion), nil
+	default:
+		return "", 0, fmt.Errorf("the source's upstream does not speak a dialect this build submits extensions through")
+	}
+}
+
+// videoSubmitTimeout bounds one extension submit dial. A submit is a task
+// accept, not a render: a provider that cannot answer it in this window
+// is not worth holding the caller's extension open for.
+const videoSubmitTimeout = 30 * time.Second
+
+// submitUpstreamExtension is the one bounded submit dial the extension's
+// dialects share — the transport half: time-boxed, bearer-authenticated,
+// body-capped, with the status gate the poll reads. Extra headers (the
+// async flag DashScope requires) ride through the map.
+func submitUpstreamExtension(ctx context.Context, client taskDoer, url, plaintext, vendor string, body []byte, headers map[string]string) ([]byte, error) {
+	submitCtx, cancel := context.WithTimeout(ctx, videoSubmitTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(submitCtx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	read := videos.ReadTaskBounded(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, &taskHTTPError{vendor: vendor, status: resp.StatusCode, body: read}
+	}
+	return read, nil
 }
 
 // taskObservation is one poll's normalized answer before it becomes the

@@ -50,7 +50,10 @@ func IsArkBase(baseURL string) bool {
 // smart-duration sentinel; the 2.0 rows take nine images and three clips
 // and three audios under the same exclusivity, carry the same two knobs
 // but no sentinel, and refuse audios alone — their page answers for a
-// reference image or clip riding beside every audio.
+// reference image or clip riding beside every audio. Every Seedance row
+// documents an extension (the 2.5 page through its explicit extend task
+// type, the 2.0 page through its prompt-stated intent), and none of them
+// bounds the source clip's length — the pages state no such limit.
 var arkCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"doubao-seedance-2-5-flash-"},
@@ -65,6 +68,7 @@ var arkCapabilities = []capabilityEntry{
 				FramesExcludeReferences: true,
 			},
 			Params: &ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true},
+			Extend: &ExtendRange{},
 		},
 	},
 	{
@@ -80,6 +84,7 @@ var arkCapabilities = []capabilityEntry{
 				FramesExcludeReferences: true,
 			},
 			Params: &ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true},
+			Extend: &ExtendRange{},
 		},
 	},
 	{
@@ -96,6 +101,7 @@ var arkCapabilities = []capabilityEntry{
 				ReferenceAudiosNeedVisual: true,
 			},
 			Params: &ParamSet{Watermark: true, GenerateAudio: true},
+			Extend: &ExtendRange{},
 		},
 	},
 	{
@@ -112,6 +118,7 @@ var arkCapabilities = []capabilityEntry{
 				ReferenceAudiosNeedVisual: true,
 			},
 			Params: &ParamSet{Watermark: true, GenerateAudio: true},
+			Extend: &ExtendRange{},
 		},
 	},
 }

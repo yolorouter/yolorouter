@@ -179,13 +179,23 @@ func (s *testStore) IncrementAPIKeyBudgetSpent(ctx context.Context, apiKeyID uin
 }
 
 func (s *testStore) RecordVideoCancelAudit(ctx context.Context, entry VideoCancelAudit) error {
+	return s.recordVideoActionAudit(ctx, entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail, model.RequestLogSourceVideoCancel)
+}
+
+func (s *testStore) RecordVideoExtensionAudit(ctx context.Context, entry VideoExtensionAudit) error {
+	return s.recordVideoActionAudit(ctx, entry.RequestID, entry.APIKeyID, entry.ModelName,
+		entry.StatusCode, entry.Path, entry.FailReason, entry.Detail, model.RequestLogSourceVideoExtension)
+}
+
+func (s *testStore) recordVideoActionAudit(ctx context.Context, requestID string, apiKeyID uint, modelName string,
+	statusCode int, path, failReason, detail, source string) error {
 	row := &model.RequestLog{
-		RequestID: entry.RequestID, APIKeyID: &entry.APIKeyID, ModelName: entry.ModelName,
-		StatusCode: entry.StatusCode, RequestPath: entry.Path,
-		Source: model.RequestLogSourceVideoCancel, AttemptsDetail: &entry.Detail,
+		RequestID: requestID, APIKeyID: &apiKeyID, ModelName: modelName,
+		StatusCode: statusCode, RequestPath: path, Source: source, AttemptsDetail: &detail,
 	}
-	if entry.FailReason != "" {
-		row.FailReason = &entry.FailReason
+	if failReason != "" {
+		row.FailReason = &failReason
 	}
 	return repository.CreateRequestLog(s.db.WithContext(ctx), row)
 }
@@ -203,6 +213,9 @@ func (stubVideoTasks) Get(context.Context, uint, string, time.Time) (*VideoTask,
 }
 func (stubVideoTasks) Cancel(context.Context, uint, string, time.Time) (*VideoTask, VideoCancelVerdict, error) {
 	return nil, VideoCancelVerdictNone, ErrVideoTaskNotFound
+}
+func (stubVideoTasks) Extend(context.Context, uint, string, ExtensionAsk, time.Time) (*VideoTask, error) {
+	return nil, ErrVideoTaskNotFound
 }
 
 // Video-domain methods the test video store delegates to.
@@ -321,6 +334,11 @@ func tsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		suffix := t.ProviderKeyID
 		credentialSuffix = &suffix
 	}
+	var remixedFrom *string
+	if t.RemixedFromVideoID != "" {
+		source := t.RemixedFromVideoID
+		remixedFrom = &source
+	}
 	return &model.VideoTask{ID: t.ID, APIKeyID: keyID, ModelID: t.ModelID, ModelName: t.ModelName,
 		CandidateID: t.CandidateID, ProviderID: t.ProviderID, ProviderModelName: t.ProviderModelName,
 		ProviderTaskID: t.ProviderTaskID, DestinationVersion: t.DestinationVersion, RequestID: t.RequestID,
@@ -329,6 +347,7 @@ func tsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 		UsageMS: t.UsageMs, UsageTokens: t.UsageTokens, PricingSnapshot: t.PricingSnapshot,
 		Source: t.Source, ProviderKeyID: credentialSuffix, ServedModel: t.ServedModel,
 		ServedModelPriceFallback: t.ServedModelPriceFallback,
+		RemixedFromVideoID:       remixedFrom,
 		EstimatedMicros:          t.EstimatedMicros, Billed: t.Billed, BilledMicros: t.BilledMicros, ExpiresAt: t.ExpiresAt,
 		LastPolledAt: t.LastPolledAt, UpstreamSubmittedAt: t.UpstreamSubmittedAt, UpstreamCompletedAt: t.UpstreamCompletedAt,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt}
@@ -350,6 +369,9 @@ func tsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 	}
 	if t.ProviderKeyID != nil {
 		out.ProviderKeyID = *t.ProviderKeyID
+	}
+	if t.RemixedFromVideoID != nil {
+		out.RemixedFromVideoID = *t.RemixedFromVideoID
 	}
 	return out
 }

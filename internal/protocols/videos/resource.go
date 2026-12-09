@@ -8,7 +8,10 @@ package videos
 // travel as failed plus a machine-readable error code, which is also how
 // the caller learns which of the two it was.
 
-import "strconv"
+import (
+	"strconv"
+	"time"
+)
 
 // Task status values as the gateway models them internally — the task
 // domain's state machine speaks these. Six states: four that map onto
@@ -60,6 +63,14 @@ func MapWireStatus(taskStatus string) (wire, errCode string) {
 		return WireFailed, ""
 	}
 }
+
+// ResultURLWindow is how long a completed task's upstream result URL
+// lives — the vendors this build polls all document 24 hours. The wire's
+// expires_at reports it so a caller knows how long the content route will
+// answer, and the extension door judges a source film's freshness by it:
+// an extension starts from the result URL itself, and a link past the
+// window is one no upstream serves anymore.
+const ResultURLWindow = 24 * time.Hour
 
 // Refusal is a business refusal any task dialect may surface — a
 // request the upstream rejected on its own merits, carried behind one

@@ -47,6 +47,18 @@ type Canceler interface {
 	CancelTask(ctx context.Context, task rows.VideoTask) error
 }
 
+// Extender is the optional third face a querier may carry: the submit
+// half of an extension, driven by the caller that holds the source task's
+// own dialect and credentials. SubmitExtension sends the extension ask to
+// the source task's own upstream — the pinned candidate's dialect, the
+// source film's result URL riding as that dialect's extension input —
+// and answers what the submit earned: the new upstream task id and the
+// destination that issued it. A returned error means the submit did not
+// happen; the caller answers the transport failure it is.
+type Extender interface {
+	SubmitExtension(ctx context.Context, source rows.VideoTask, ask ExtensionAsk, totalSeconds int) (ExtensionSubmission, error)
+}
+
 // CancelVerdict is what one Cancel call did, the answer the caller maps
 // onto its own status vocabulary.
 type CancelVerdict int
@@ -182,6 +194,7 @@ type Service struct {
 	store    Store
 	querier  Querier
 	canceler Canceler
+	extender Extender
 	interval time.Duration
 
 	mu      sync.Mutex
@@ -194,11 +207,15 @@ type Service struct {
 // the query-confirmed expiry skip — nothing can be confirmed, so nothing
 // is expired — until a querier arrives. A querier that also speaks the
 // Canceler face is discovered here, so a deployment wires one poller and
-// the cancel route rides the same dialer.
+// the cancel route rides the same dialer; one that speaks the Extender
+// face likewise, so the extension route submits through the same dialer.
 func NewService(store Store, querier Querier) *Service {
 	s := &Service{store: store, querier: querier, interval: DefaultPollInterval, flights: map[string]*sync.Mutex{}}
 	if canceler, ok := any(querier).(Canceler); ok {
 		s.canceler = canceler
+	}
+	if extender, ok := any(querier).(Extender); ok {
+		s.extender = extender
 	}
 	return s
 }

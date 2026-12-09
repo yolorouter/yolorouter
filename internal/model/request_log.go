@@ -190,6 +190,13 @@ const RequestLogSourcePlayground = "playground"
 // cancellation settles at nothing.
 const RequestLogSourceVideoCancel = "video_cancel"
 
+// RequestLogSourceVideoExtension marks a request_logs row that records
+// one video extension action: the submit-shaped action that continues a
+// completed job's film. Unlike a cancel row this one does carry a bill —
+// the extension task's own row names the same request id, so its
+// settlement projects onto this row exactly as a relay submit's does.
+const RequestLogSourceVideoExtension = "video_extension"
+
 // RequestLogSourceCallerFilter is the FILTER-ONLY sentinel meaning "normal
 // caller rows" (stored source = ”). It is never stored: the stored value
 // for a caller request is the empty string, but a query param needs a

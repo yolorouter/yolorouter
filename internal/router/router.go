@@ -725,6 +725,13 @@ func newWithDistFS(distFS fs.FS, deps Deps) (*gin.Engine, error) {
 	// upstream conversation — including the fresh-state check that keeps
 	// the cancel verb off a finished task.
 	v1.POST("/videos/:id/cancel", gateway.CancelVideoResource(relaySvc))
+	// The extension route rides the same chain for the same reasons: the
+	// key that owns the source job owns its continuation, the shared
+	// auth and body cap and audit apply, and the task domain drives the
+	// pinned submit — the source checks first, the source task's own
+	// candidate dialled, the new job row priced and named after its
+	// source.
+	v1.POST("/videos/:id/extensions", gateway.ExtendVideoResource(relaySvc))
 	// The speech route rides the same chain for the same reasons the image
 	// and video routes do: the path resolves to the audio protocol, the
 	// modality registry hands the request to the speech modality, and the

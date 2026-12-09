@@ -109,7 +109,10 @@ func dashScopeTakesDuration(providerModel string) bool {
 // the seed, the audio toggle and the smart-duration sentinel; the wan2.7
 // rows take a negative prompt and a watermark, the text-to-video row its
 // one audio input, the image-to-video row its frames and one driving
-// audio.
+// audio. The extension bounds are the pages' own: wan3.0's extension form
+// feeds the finished film back as a reference clip, and its reference
+// input caps the clip at fifteen seconds; wan2.7-i2v's continuation page
+// bounds the first_clip at two to ten.
 var dashScopeCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"wan3.0-video"},
@@ -124,6 +127,7 @@ var dashScopeCapabilities = []capabilityEntry{
 				FramesExcludeReferences: true,
 			},
 			Params: &ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true},
+			Extend: &ExtendRange{MaxSourceSeconds: 15},
 		},
 	},
 	{
@@ -146,6 +150,7 @@ var dashScopeCapabilities = []capabilityEntry{
 			References: ReferenceRequired,
 			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, ReferenceAudios: 1},
 			Params:     &ParamSet{Watermark: true, NegativePrompt: true},
+			Extend:     &ExtendRange{MinSourceSeconds: 2, MaxSourceSeconds: 10},
 		},
 	},
 }
