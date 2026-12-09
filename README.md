@@ -244,7 +244,7 @@ protocol that provider natively speaks.
 | `POST /v1/messages` | Anthropic Messages | `Authorization: Bearer`, `X-Api-Key` |
 | `POST /v1/images/generations` | OpenAI Images (generation) | `Authorization: Bearer`, `X-Api-Key` |
 | `POST /v1/images/edits` | OpenAI Images (edit) | `Authorization: Bearer`, `X-Api-Key` |
-| `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | OpenAI Videos (job dialect) | `Authorization: Bearer`, `X-Api-Key` |
+| `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `POST /v1/videos/{id}/cancel`, `POST /v1/videos/{id}/extensions` | OpenAI Videos (job dialect) | `Authorization: Bearer`, `X-Api-Key` |
 | `POST /v1/audio/speech` | OpenAI Speech | `Authorization: Bearer`, `X-Api-Key` |
 | `POST /v1beta/models/{model}:generateContent`<br>`POST /v1beta/models/{model}:streamGenerateContent` | Gemini | `x-goog-api-key`, `?key=`, `Authorization: Bearer`, `X-Api-Key` |
 | `GET /v1/models`, `GET /v1/models/{model}` | Model discovery | `Authorization: Bearer`, `X-Api-Key` |
@@ -266,14 +266,34 @@ returns a job resource the caller polls at `GET /v1/videos/{id}`, downloading
 the finished clip from `GET /v1/videos/{id}/content`. The official OpenAI SDK
 works unchanged (`create_and_poll` drives the loop). The request vocabulary is
 wide: `seconds` takes any integer from 1 to 30 (an omitted or zero value means
-the 4-second default), and `size` takes any `WIDTHxHEIGHT` — a lower-case `x`
+the 4-second default) — and `-1` asks for a smart duration, the clip length
+left to the model, on the rows whose documentation offers it (wan 3.0 video
+and the Seedance 2.5 rows). `size` takes any `WIDTHxHEIGHT` — a lower-case `x`
 between two integers from 1 to 99999, written without leading zeros (an
 omitted or empty value means the `720x1280` default). A size prices at the
 resolution tier its total pixel area sits nearest to, clamped at both ends:
 under 665,760 pixels lands on 480P, below 1,497,600 on 720P, below 5,184,000
 on 1080P, and from 5,184,000 up on 4K. A non-zero `seconds` outside 1 to 30,
 or a `size` not spelled as above, is refused locally with a 400
-`invalid_request_error`.
+`invalid_request_error`; a `-1` on a model that offers no smart duration is
+refused per candidate, like the other per-model bounds.
+
+Media rides in named slots, each taking a URL in JSON or a file part of the
+same name in multipart: `first_frame` and `last_frame` each take one image,
+`middle_frames` an ordered list of images (the frames play in the order the
+caller lists them), and `reference_images`, `reference_videos` and
+`reference_audios` lists of their own kind; the long-standing
+`input_reference` field is the compatible alias of `first_frame`, and a body
+naming both is refused. The generation knobs are explicit: `watermark` turns
+the vendor's watermark on, `generate_audio` turns generated audio off,
+`seed` carries -1 (the upstream's pick) or a whole number from 0 to
+2147483647, `negative_prompt` carries a negative prompt, and `hdr` asks for
+HDR output. A knob left out — or set to its default — rides exactly as an
+omitted field always has; only a non-default value asks for anything.
+`callback_url`, an http or https URL of at most 2048 characters, asks for a
+signed notification when the job lands in a terminal state (described
+below). What each model accepts is its own documented range, and the table
+below names it.
 
 Billing runs in one of two modes, whichever the routed mapping declares. Both
 price by resolution tier from a price table keyed by the four tiers, plus a
@@ -295,19 +315,26 @@ for a token-billed job an upper bound: the tier's largest frame in pixels,
 times the requested seconds and 24 frames a second, divided by 1024 as
 Volcengine estimates tokens, priced at the tier's rate and raised by a
 tenth — and a job that would push the key past its ceiling is refused with
-a 429. A reservation is a bound, not the bill: the actual charge is usually
+a 429. A smart-duration job (`seconds` of `-1`) reserves at its model row's
+largest documented seconds, and an extension reserves its source's observed
+length plus the new segment — both settle on the duration actually observed.
+A reservation is a bound, not the bill: the actual charge is usually
 lower, and a spend past the reservation is billed as observed rather than
 clipped, so a key can end one job slightly over its budget.
 
 Each candidate is judged before anything is submitted — whether the upstream
 speaks a video task dialect the gateway knows and the model is one the
 gateway serves, whether its billing mode can settle a video at all, whether
-the request's reference image matches what the model generates from, and
-whether the requested tier and clip length sit inside the model's documented
-range — and a candidate that fails a gate is skipped for the next. Beyond
-that dialect and model check, a model the gateway holds no documented range
-for is not judged on reference image, tier or clip length: they pass
-through for the upstream to decide. When every candidate the router reaches
+the request's reference image matches what the model generates from, whether
+the named slots and explicit knobs it carries are ones the model documents,
+and whether the requested tier and clip length sit inside the model's
+documented range — and a candidate that fails a gate is skipped for the
+next. Beyond that dialect and model check, a model the gateway holds no
+documented range for is not judged on reference image, tier or clip length:
+they pass through for the upstream to decide — the new slots and knobs
+excepted, which such a model refuses outright rather than forwards blind,
+while a request carrying none of the new vocabulary behaves exactly as
+before. When every candidate the router reaches
 is refused at these gates and nothing is sent upstream, the answer is 400
 with the error code `no_route_supports_request` and the last refusal as its
 reason — not the 502 that a chain which did submit and then failed
@@ -324,15 +351,20 @@ The `kling-3.0` and `kling-3.0-turbo` pair runs 3–15 second clips in 16:9,
 the billable duration the answer itself states (`usage.output_duration`),
 falling back to the delivered clip's own duration and then to the seconds
 the request asked for; 3.0-family answers carry no such field, so their
-settlement is unchanged. HDR output, intermediate frames and tail frames
-are not provided by this gateway. MiniMax notes: `MiniMax-H3` covers the
+settlement is unchanged. MiniMax notes: `MiniMax-H3` covers the
 720P and 1080P tiers — rendering them as 768P and 2K output — and takes
 4–15 second clips; locally refused are the 480P tier (the official lineup
 gives H3 no 480P tier) and the 4K tier, with the reason in the response
 when no other route can serve it. `MiniMax-H3-Max`, `MiniMax-H3-Highspeed`
 and `MiniMax-H3-Lite` cover the 480P and 720P tiers (720P renders as 768P)
 — 5–15 second clips on H3-Max, 4–15 on Highspeed and Lite — and their
-1080P and 4K tiers are refused locally. Task queries are answerable for
+1080P and 4K tiers are refused locally. Tasks that carry reference videos
+settle by the total MiniMax itself reports — input plus output seconds
+(`usage.total_seconds`) — and every input image past the free quota (five
+per task on `MiniMax-H3`, `MiniMax-H3-Highspeed` and `MiniMax-H3-Lite`,
+two on `MiniMax-H3-Max`) adds the pricing page's per-image charge (¥0.20,
+¥0.20, ¥0.13 and ¥0.50 respectively); tasks without reference media settle
+the output seconds alone, exactly as before. Task queries are answerable for
 7 days — a job past that window is queried once more before it expires:
 if the query lands its completion, it bills as usual; only a job the
 query confirms still unfinished expires unbilled — and finished-clip
@@ -340,6 +372,86 @@ links are time-limited (the vendor states no duration), so download or
 re-host promptly. Video generation on MiniMax bills the pay-as-you-go
 balance (Token Plan subscriptions, credit packs, and the Hailuo video
 resource packs do not cover the H3 models).
+
+What each served model takes beyond the two axes above is its own documented
+range. Every listed model takes a first frame — the `input_reference` alias
+included — except `wan2.7-t2v`, which generates from text alone, and a
+watermark toggle is documented on every row. The rest, per model (a number
+is the documented per-submit cap; a source bound in the extension column is
+the finished clip's length the row extends):
+
+| Model | Last frame | Middle frames | Reference images | Reference videos | Reference audios | Extension | Smart duration | Seed | Negative prompt | HDR | Audio off |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `wan3.0-video` (and `-prime`) | ✓ | — | 10 | 5 | 5 | ✓ (source ≤ 15 s) | ✓ | ✓ | — | — | ✓ |
+| `wan2.7-t2v` | — | — | — | — | 1 | — | — | — | ✓ | — | — |
+| `wan2.7-i2v` | ✓ | — | — | — | 1 (driving audio) | ✓ (source 2–10 s) | — | — | ✓ | — | — |
+| `doubao-seedance-2-5` | ✓ | — | 30 | 10 | 10 | ✓ | ✓ | — | — | — | ✓ |
+| `doubao-seedance-2-5-flash` | ✓ | — | 10 | 5 | 5 | ✓ | ✓ | — | — | — | ✓ |
+| `doubao-seedance-2-0` family (incl. `-fast`, `-mini`) | ✓ | — | 9 | 3 | 3 | ✓ | — | — | — | — | ✓ |
+| `kling-4.0` | ✓ | ✓ | — | — | — | — | — | — | — | ✓ (1080P / 4K) | — |
+| `kling-4.0-flash` | — | — | — | — | — | — | — | — | — | — | — |
+| `kling-3.0` | ✓ | — | — | — | — | — | — | — | — | — | — |
+| `kling-3.0-turbo` | — | — | — | — | — | — | — | — | — | — | — |
+| `MiniMax-H3` (all four siblings) | ✓ | — | 9 | 3 | 3 | — | — | — | — | — | ✓ |
+
+Three family rules sit on top of the table. On wan 3.0, the Seedance rows
+and the MiniMax rows, frames and reference media refuse to share a submit —
+a first or last frame on one side, reference media on the other, never
+both. `kling-4.0` counts its keyframes as one budget of ten images, first,
+middle and last frames together. The Seedance 2.0 rows take reference
+audios only beside a reference image or video. And a request that carries
+any visual media slot — the first frame included — states no aspect
+setting: the media decide the framing, as a first-frame request always has.
+
+**Cancelling a job.** `POST /v1/videos/{id}/cancel` asks the upstream to
+stop a queued job — DashScope cancels a PENDING task, Ark and MiniMax a
+queued one, and Kling documents no cancel route, so a Kling job answers
+400 saying so. Before any cancel verb goes out the gateway reads the
+upstream's fresh state: on Ark and MiniMax the vendor's own verb deletes a
+finished task's record rather than cancelling it, so a job the upstream has
+already finished is never deleted — the fresh answer lands on the row, its
+completion settles as usual, and the caller gets 409 naming the state that
+beat the cancellation there. A job already rendering answers 409 as well
+and runs on to its ordinary settlement. A queued job is cancelled at the
+upstream and answered 200 with the cancelled job resource — it bills
+nothing. A job already terminal here answers 400; a foreign or unknown id
+answers 404, the same miss every job route answers with, and every answered
+cancel leaves one audit row. This endpoint is not the console Playground's
+stop-waiting control: that control only stops the page's own polling
+bridge and leaves the job running to its full charge, while the cancel
+endpoint goes to the upstream.
+
+**Extending a finished film.** `POST /v1/videos/{id}/extensions` submits a
+new job that continues a completed one, carrying `{prompt, seconds}` — the
+prompt required, the segment an integer from 1 to 30; there is no `size`
+here, the extension keeping the source's. The source passes five checks
+before anything is submitted: it is yours, it is completed, its result
+link is still inside the 24-hour window `expires_at` reports, its model
+row documents an extension channel, and its observed length sits inside
+that channel's source bounds (wan 3.0 extends sources of up to 15 seconds,
+wan 2.7 i2v of 2–10 seconds; the Seedance rows document no source bound) —
+and its mapping must still exist, because the extension submits through
+the source's own candidate. The new job's duration is the source's
+observed length plus the segment, its `remixed_from_video_id` names the
+source, and it bills as a job of its own. Rows that document no extension
+channel — Kling, MiniMax, wan 2.7 t2v — answer 400.
+
+**Callback notifications.** A submit that names `callback_url` is notified
+once, when the job first lands in a terminal state — completed, failed,
+cancelled and expired all notify. The payload is the same JSON
+`GET /v1/videos/{id}` answers with. The POST carries three headers,
+`webhook-id`, `webhook-timestamp` and `webhook-signature: v1,<base64 of
+HMAC-SHA256>` computed over `{id}.{timestamp}.{raw body}` — and the
+signature secret is the submitting API key itself: no platform-minted
+webhook secret exists to mint or rotate, the key you called with verifies
+the callback. The delivery is one best-effort attempt (ten seconds,
+redirects not followed) and is never retried; the GET endpoint remains the
+way to read a job whatever the POST's fate. The gateway does not screen
+the target against private or loopback addresses — what a callback URL may
+point at is the deployer's own boundary to keep. And the delivery rides
+the process's standard HTTP transport, so it inherits the `HTTP_PROXY` /
+`HTTPS_PROXY` / `NO_PROXY` environment semantics; the console's
+outbound-proxy wiring for provider traffic does not apply to it.
 
 The speech ingress serves models declared with the **audio** output modality:
 one JSON request in the OpenAI shape — `model`, `input`, and `voice` required,
@@ -375,8 +487,7 @@ name in the response.
 > **Media notes**: image `stream` is a `gpt-image-*` family capability — other
 > families answer a streaming ask with 400. Returned image and video URLs come
 > from the upstream and follow the upstream's expiry (Yolorouter proxies, never
-> rehosts); video jobs have no cancellation surface — this gateway exposes no
-> cancel endpoint.
+> rehosts).
 
 ### Point existing SDKs and tools at it
 

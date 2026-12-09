@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 from this build on when no other route can serve the model — the tier is
 refused at the gateway. The way out is the first entry under Changed.
 
+Two more things to know before upgrading. A `seconds` of `-1` — refused
+locally with a 400 until now — is legal vocabulary from this build on: the
+rows whose documentation offers it (wan 3.0 video, Seedance 2.5) accept it
+as a smart duration, reserving at the row's largest seconds and settling on
+the observed length; every other model refuses it per candidate. And
+MiniMax tasks that carry reference videos settle by the vendor's own
+input-plus-output total rather than the output seconds alone, with an added
+per-image charge for input images past the free quota — the Changed entry
+below carries the numbers. The release also adds three database columns
+(migration 00063: the input-image count a task settled with; 00064: the
+task's callback URL; 00065: the id of the source an extension extends);
+they apply automatically on first start, SQLite and PostgreSQL alike.
+
 ### Added
 
 - The Kling 4.0 video models are served: `kling-4.0` takes 3–30 second
@@ -41,6 +54,83 @@ refused at the gateway. The way out is the first entry under Changed.
   legal ask per model: the Ark probe asks 480p (was 720p), and DashScope's
   wan families ask 480P for 2 seconds (`wan3.0`) and 720P for 2 seconds
   (`wan2.7`) instead of one flat 720P, 4-second ask.
+
+- Video requests carry media in named slots: `first_frame` and `last_frame`
+  each take one image, `middle_frames` an ordered list of images, and
+  `reference_images`, `reference_videos` and `reference_audios` lists of
+  their own kind — each slot takes a URL in JSON or a same-named file part
+  in multipart, and the long-standing `input_reference` stays as the
+  compatible alias of `first_frame`. Each model accepts only what its own
+  documentation lists, judged per candidate like the existing range gates:
+  a slot a model does not document, or a count past its documented cap,
+  skips that candidate; a model with no documented range refuses the new
+  slots outright instead of forwarding them blind, while a request carrying
+  none of the new vocabulary behaves exactly as before. First and last
+  frames refuse to share a submit with reference media on wan 3.0, Seedance
+  and MiniMax; `kling-4.0` counts first, middle and last frames together
+  against one budget of ten images; the Seedance 2.0 rows take reference
+  audios only beside a reference image or video; and a request carrying any
+  visual media slot states no aspect setting, the media deciding the
+  framing as a first-frame request always has.
+
+- Video requests carry explicit generation parameters: `watermark` turns
+  the vendor watermark on (Ark and DashScope get `watermark: true`, Kling
+  `options.watermark_info.enabled`, MiniMax `aigc_watermark`);
+  `generate_audio` turns generated audio off on the rows that document the
+  toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` (-1 or 0 to
+  2147483647) rides on wan 3.0 only; `negative_prompt` on the wan 2.7 pair
+  only; `hdr` asks for HDR output on `kling-4.0`, at its 1080P and 4K tiers
+  only. A knob left out — or set to its default — produces the request the
+  gateway always sent; only a non-default value is judged, and a value a
+  model does not document skips the candidate.
+
+- `seconds` accepts `-1` as the smart-duration ask — the clip length left
+  to the model — on the rows whose documentation offers it: wan 3.0 video
+  and the Seedance 2.5 rows. The in-flight reservation prices the row's
+  largest seconds, and settlement lands on the duration actually observed.
+  Every other model refuses the sentinel per candidate with a refusal that
+  says so.
+
+- Video jobs can be cancelled: `POST /v1/videos/{id}/cancel` stops a queued
+  job at its upstream — DashScope cancels a PENDING task, Ark and MiniMax a
+  queued one; Kling documents no cancel route and answers 400. The gateway
+  always reads the upstream's fresh state before sending the vendor's verb:
+  on Ark and MiniMax that verb deletes a finished task's record rather than
+  cancelling it, so a job the upstream already finished is never deleted —
+  its completion settles as usual and the caller gets 409 naming the state
+  that got there first; a job already rendering answers 409 and runs on to
+  its ordinary settlement; a queued job is cancelled at the upstream and
+  bills nothing. A job terminal at the gateway answers 400, a foreign or
+  unknown id 404, and every answered cancel leaves an audit row.
+
+- A completed video can be extended: `POST /v1/videos/{id}/extensions` takes
+  `{prompt, seconds}` — the segment an integer from 1 to 30, and no `size`:
+  the extension keeps the source's — and submits a new job through the
+  source task's own candidate. Five checks guard the source: owned by the
+  caller, completed, its result link still inside the 24-hour window
+  `expires_at` reports, its model row documents an extension channel, and
+  its observed length sits inside that channel's source bounds (wan 3.0
+  extends sources of up to 15 seconds, wan 2.7 i2v of 2–10 seconds; the
+  Seedance rows document no source bound). The new job's duration is the
+  source's observed length plus the segment, `remixed_from_video_id` —
+  null on every row until now — names the source, and it bills as a job of
+  its own.
+
+- Video jobs can notify a caller's endpoint: a submit naming `callback_url`
+  gets one POST when the job first lands in a terminal state — completed,
+  failed, cancelled and expired all notify — its payload the same JSON
+  `GET /v1/videos/{id}` answers with. The POST carries three Standard
+  Webhooks headers (`webhook-id`, `webhook-timestamp`, and
+  `webhook-signature: v1,<base64 HMAC-SHA256>` over
+  `{id}.{timestamp}.{raw body}`) signed under the submitting API key
+  itself as the secret — nothing platform-minted to store or rotate. The
+  delivery is one best-effort attempt, ten seconds, redirects not followed,
+  never retried: the GET endpoint stays the way to read a job whatever the
+  POST's fate. The target is not screened against private or loopback
+  addresses — that boundary is the deployer's to keep — and the delivery
+  rides the process's standard HTTP transport, inheriting the
+  `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment semantics rather
+  than the console's outbound-proxy wiring.
 
 ### Changed
 
@@ -99,6 +189,14 @@ refused at the gateway. The way out is the first entry under Changed.
 - Error code 12114 now says one thing: a video model's mapping bills in a
   mode that cannot settle video. A mapping with no price table answers the
   new code 12115. Both carry their console dictionary entries.
+
+- A MiniMax task that carries reference videos settles by the count MiniMax
+  itself reports — input plus output seconds (`usage.total_seconds`) —
+  instead of the output seconds alone, and every input image past the free
+  quota (five per task on `MiniMax-H3`, `MiniMax-H3-Highspeed` and
+  `MiniMax-H3-Lite`, two on `MiniMax-H3-Max`) adds the pricing page's
+  per-image charge (¥0.20, ¥0.20, ¥0.13 and ¥0.50). Tasks without reference
+  media settle exactly as before.
 
 ## [0.3.0] - 2026-12-06
 
