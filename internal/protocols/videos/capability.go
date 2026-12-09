@@ -3,14 +3,16 @@ package videos
 // The capability tables: what each documented model can generate, as the
 // vendors' own pages state it — the resolution tiers it produces (with
 // the wire word each tier submits under), the clip seconds it accepts,
-// the aspect vocabulary its text-to-video form spells, and whether a
-// submit must, must not, or may carry a reference image. Each dialect
-// file owns its vendors' rows; the matcher they share walks a table in
-// order and answers the first row whose prefix the model name carries.
-// A name no row lists — an inference endpoint id, an older family — is
-// answered as unlisted: no capability is invented for a model whose page
-// was never read, and such a name passes through for the upstream to
-// judge.
+// the aspect vocabulary its text-to-video form spells, whether a submit
+// must, must not, or may carry a reference image, and — for the rows
+// whose dialect vertical has carried the slot-and-parameter vocabulary —
+// how much of each named slot one submit may take and which named knobs
+// it accepts. Each dialect file owns its vendors' rows; the matcher they
+// share walks a table in order and answers the first row whose prefix
+// the model name carries. A name no row lists — an inference endpoint
+// id, an older family — is answered as unlisted: no capability is
+// invented for a model whose page was never read, and such a name passes
+// through for the upstream to judge.
 
 import (
 	"fmt"
@@ -31,6 +33,51 @@ const (
 	ReferenceForbidden
 )
 
+// SlotRange is one model's documented slot range: the most items of each
+// named slot one submit may carry, exactly as the vendor's page states
+// them. Every count is a hard cap — zero names a slot the model's request
+// shape has no row for.
+type SlotRange struct {
+	FirstFrame      int
+	LastFrame       int
+	MiddleFrames    int
+	ReferenceImages int
+	ReferenceVideos int
+	ReferenceAudios int
+	// FramesExcludeReferences is the exclusivity some families document:
+	// a submit naming a first or last frame may not also name reference
+	// media, and the reverse — the two input kinds cannot mix in one
+	// request. False covers families whose pages document frame and
+	// reference inputs composing (a driving audio beside an
+	// image-to-video model's frames, for one).
+	FramesExcludeReferences bool
+}
+
+// ParamSet is the set of submit parameters a model's page documents — one
+// flag per named knob, so an undeclared knob is a refusal the row's page
+// never had to spell out. The flags say the knob exists for the row, not
+// what it defaults to: the dialects' own encoders keep their standing
+// defaults.
+type ParamSet struct {
+	Watermark      bool
+	GenerateAudio  bool
+	Seed           bool
+	NegativePrompt bool
+	HDR            bool
+	SmartDuration  bool
+}
+
+// The slot words the verdicts name: the API's own field names, quoted
+// verbatim so a refusal names the field the caller sent.
+const (
+	slotFirstFrame      = "first_frame"
+	slotLastFrame       = "last_frame"
+	slotMiddleFrames    = "middle_frames"
+	slotReferenceImages = "reference_images"
+	slotReferenceVideos = "reference_videos"
+	slotReferenceAudios = "reference_audios"
+)
+
 // ModelCapability is one model's documented generation range. The
 // resolution words key on the gateway's tier spelling and value at the
 // wire word; a tier the map lacks is a tier the model does not produce.
@@ -43,6 +90,16 @@ type ModelCapability struct {
 	Aspects aspectSet
 	// References is when a submit must carry a reference image.
 	References ReferencePolicy
+	// Slots and Params carry the two dimensions the slot-and-parameter
+	// vocabulary judges: how much of each named slot one submit may
+	// carry, and which named knobs the row accepts. A nil (the zero for
+	// rows whose dialect vertical has not carried the vocabulary yet)
+	// leaves the row to the older range gates alone — its slots and
+	// parameters are not judged, and the dialect construction layer
+	// assembles none of the new shapes for it, exactly as before this
+	// vocabulary existed.
+	Slots  *SlotRange
+	Params *ParamSet
 }
 
 // SupportsSeconds reports whether a seconds ask sits inside the
@@ -79,6 +136,37 @@ const (
 	// sits outside the documented range, and clamping it would bill the
 	// caller for a clip they did not ask for.
 	secondsUnsupported = "%s generates %d to %d second clips; %d seconds is not one it can make"
+	// slotUnsupported is the slot verdict for a row whose request shape
+	// has no row for the named slot at all.
+	slotUnsupported = "%s takes no %s slot"
+	// slotCountExceeded is the slot verdict for a documented cap the
+	// request passes: the vendor refuses the overflow upstream, and the
+	// caller should learn the cap instead of the error.
+	slotCountExceeded = "%s takes at most %d %s; the request carries %d"
+	// slotUndeclared is an undeclared row's verdict for the slots this
+	// vocabulary added: no row data exists to judge or carry them, and a
+	// submit naming one would be dropped silently on the way upstream.
+	// slotUndeclared is an undeclared row's verdict for the slots this
+	// vocabulary added: no row data exists to judge or carry them, and a
+	// submit naming one would be dropped silently on the way upstream.
+	slotUndeclared = "%s has no documented %s slot this gateway can carry"
+	// paramUndeclared is the same verdict's parameter face — the one
+	// sentence family for every new input a row without a registered
+	// capability range cannot carry, so no new input rides as silence.
+	paramUndeclared = "%s has no documented %s parameter this gateway can carry"
+	// slotMutexFramesReferences is the exclusivity verdict: the family's
+	// page documents the frame inputs and the reference inputs as
+	// mutually exclusive, so a submit naming both kinds is one the
+	// upstream refuses outright.
+	slotMutexFramesReferences = "%s takes first or last frames or reference media, not both in one submit"
+	// paramUnsupported is the parameter verdict: the knob is not one the
+	// row's page documents, and sending it would ask the upstream for a
+	// behavior the model does not have.
+	paramUnsupported = "%s takes no %s parameter"
+	// smartDurationUnsupported is the sentinel's verdict, in the seconds
+	// family's own voice: the value is legal vocabulary, but this row's
+	// page never offers the upstream-decided length it names.
+	smartDurationUnsupported = "%s does not support the smart duration; seconds -1 is not a length it can make"
 )
 
 // RangeRefusal judges a request against one model's documented range —
@@ -86,9 +174,14 @@ const (
 // in that order — and answers the first mismatch's verdict, worded for an
 // attempt record; ok=true means every gate passed. tier is the size's
 // folded resolution tier, an empty one (a size that folds to none)
-// skipping the tier gate. Whether a model is judged at all is the
-// caller's call: a name no capability table lists has no range to read,
-// and this method only ever speaks for the range it was handed.
+// skipping the tier gate. The clip-length arm carries the
+// smart-duration sentinel: the value is legal vocabulary the door let
+// through, so a row that documents it skips the length check the
+// sentinel has no place in, and one that does not is refused with the
+// sentinel's own verdict rather than the length's. Whether a model is
+// judged at all is the caller's call: a name no capability table lists
+// has no range to read, and this method only ever speaks for the range
+// it was handed.
 func (c ModelCapability) RangeRefusal(providerModel, tier string, seconds int, hasReference bool) (string, bool) {
 	switch c.References {
 	case ReferenceRequired:
@@ -105,10 +198,219 @@ func (c ModelCapability) RangeRefusal(providerModel, tier string, seconds int, h
 			return fmt.Sprintf(tierUnsupported, providerModel, tier), false
 		}
 	}
-	if !c.SupportsSeconds(seconds) {
+	switch {
+	case seconds == SmartSeconds:
+		if !c.SupportsSmartDuration() {
+			return SmartDurationRefusal(providerModel), false
+		}
+	case !c.SupportsSeconds(seconds):
 		return fmt.Sprintf(secondsUnsupported, providerModel, c.MinSeconds, c.MaxSeconds, seconds), false
 	}
 	return "", true
+}
+
+// SupportsSmartDuration reports whether the model's page documents the
+// smart-duration sentinel. A row whose parameter vocabulary has not been
+// declared supports none of the knobs, the sentinel included.
+func (c ModelCapability) SupportsSmartDuration() bool {
+	return c.Params != nil && c.Params.SmartDuration
+}
+
+// ReserveSeconds answers the seconds a reservation for this ask prices
+// at: the ask verbatim, except the smart-duration sentinel — a length
+// the upstream decides, which no bill can price — where the reservation
+// runs at the row's longest documented clip, the upper bound a smart
+// clip cannot pass. A sentinel ask on a row that does not document the
+// sentinel prices at the sentinel itself, the zero hold an unpriceable
+// ask always carried; the routing walk refuses such a submit before any
+// task exists, so that arm is the defensive one, never the billed path.
+func (c ModelCapability) ReserveSeconds(seconds int) int {
+	if seconds == SmartSeconds && c.SupportsSmartDuration() {
+		return c.MaxSeconds
+	}
+	return seconds
+}
+
+// SmartDurationRefusal is the sentinel's verdict, worded once for the
+// layers that judge it: this package's range gate and the gateway's
+// per-candidate walk, which must refuse the sentinel on the unlisted
+// names its range gates never read.
+func SmartDurationRefusal(providerModel string) string {
+	return fmt.Sprintf(smartDurationUnsupported, providerModel)
+}
+
+// SlotRefusal judges the request's named slots against one model's
+// documented slot range — each slot's carried count, then the row's
+// frame-versus-reference exclusivity — and answers the first mismatch's
+// verdict, worded for an attempt record; ok=true means every gate
+// passed. The census counts content, not keys: a slot that arrived
+// present-but-empty is no slot, the same reading the reference gate has
+// always made. A row whose slot range has not been declared judges no
+// counts (there is no range to read) but still refuses the slots this
+// vocabulary added, which no construction layer assembles for an
+// undeclared row — carrying one would drop it silently on the way
+// upstream. first_frame is not one of them: it is the input_reference
+// channel's canonical spelling, carried by every dialect before this
+// vocabulary existed, and its judgment is the reference gate's own.
+func (c ModelCapability) SlotRefusal(providerModel string, req *CreateRequest) (string, bool) {
+	census := censusSlots(req)
+	if c.Slots == nil {
+		switch {
+		case census.lastFrame > 0:
+			return fmt.Sprintf(slotUndeclared, providerModel, slotLastFrame), false
+		case census.middleFrames > 0:
+			return fmt.Sprintf(slotUndeclared, providerModel, slotMiddleFrames), false
+		case census.referenceImages > 0:
+			return fmt.Sprintf(slotUndeclared, providerModel, slotReferenceImages), false
+		case census.referenceVideos > 0:
+			return fmt.Sprintf(slotUndeclared, providerModel, slotReferenceVideos), false
+		case census.referenceAudios > 0:
+			return fmt.Sprintf(slotUndeclared, providerModel, slotReferenceAudios), false
+		}
+		return "", true
+	}
+	for _, slot := range []struct {
+		word    string
+		count   int
+		carried int
+	}{
+		{slotFirstFrame, c.Slots.FirstFrame, census.firstFrame},
+		{slotLastFrame, c.Slots.LastFrame, census.lastFrame},
+		{slotMiddleFrames, c.Slots.MiddleFrames, census.middleFrames},
+		{slotReferenceImages, c.Slots.ReferenceImages, census.referenceImages},
+		{slotReferenceVideos, c.Slots.ReferenceVideos, census.referenceVideos},
+		{slotReferenceAudios, c.Slots.ReferenceAudios, census.referenceAudios},
+	} {
+		if slot.carried == 0 {
+			continue
+		}
+		if slot.count == 0 {
+			return fmt.Sprintf(slotUnsupported, providerModel, slot.word), false
+		}
+		if slot.carried > slot.count {
+			return fmt.Sprintf(slotCountExceeded, providerModel, slot.count, slot.word, slot.carried), false
+		}
+	}
+	if c.Slots.FramesExcludeReferences &&
+		(census.firstFrame > 0 || census.lastFrame > 0) &&
+		(census.referenceImages > 0 || census.referenceVideos > 0 || census.referenceAudios > 0) {
+		return fmt.Sprintf(slotMutexFramesReferences, providerModel), false
+	}
+	return "", true
+}
+
+// paramVerdict words one knob's refusal for the row's declaredness: a
+// declared row's page does not document the knob, and an undeclared one
+// has no registered capability range at all — both are the same refusal,
+// a new input the row cannot carry, in the slot verdict's own sentence
+// family.
+func paramVerdict(providerModel string, declared bool, knob string) string {
+	if declared {
+		return fmt.Sprintf(paramUnsupported, providerModel, knob)
+	}
+	return fmt.Sprintf(paramUndeclared, providerModel, knob)
+}
+
+// ParamRefusal judges the request's explicit parameters against one
+// model's declared set and answers the first mismatch's verdict, worded
+// for an attempt record; ok=true means every gate passed. A knob the
+// caller never sent judges nothing, and an explicit value equal to the
+// knob's own default is no choice — it rides exactly as the default
+// does — so only a non-default value on a knob the row lacks is
+// refused. That refusal covers the undeclared rows too: a name no table
+// lists has no capability range registered to carry any of the new
+// inputs, and the construction layer assembles none of them for it, so
+// a non-default knob on such a row is refused in the slot verdict's own
+// family rather than riding as the unknown-field silence — while a
+// default-equal value, and a request carrying none of the new
+// vocabulary, behave exactly as they always have.
+func (c ModelCapability) ParamRefusal(providerModel string, req *CreateRequest) (string, bool) {
+	params := c.Params
+	declared := params != nil
+	if req.Watermark != nil && *req.Watermark && (params == nil || !params.Watermark) {
+		return paramVerdict(providerModel, declared, "watermark"), false
+	}
+	// generate_audio defaults to on: an explicit true is the default's
+	// own restatement and rides silent, an explicit false is the one
+	// choice the row must have documented to serve.
+	if req.GenerateAudio != nil && !*req.GenerateAudio && (params == nil || !params.GenerateAudio) {
+		return paramVerdict(providerModel, declared, "generate_audio"), false
+	}
+	if req.Seed != nil && (params == nil || !params.Seed) {
+		return paramVerdict(providerModel, declared, "seed"), false
+	}
+	if req.NegativePrompt != nil && (params == nil || !params.NegativePrompt) {
+		return paramVerdict(providerModel, declared, "negative_prompt"), false
+	}
+	if req.HDR != nil && *req.HDR && (params == nil || !params.HDR) {
+		return paramVerdict(providerModel, declared, "hdr"), false
+	}
+	return "", true
+}
+
+// slotCensus is the request's named-slot content, counted the way the
+// wire reads it: a slot carries content when its URL is set or its
+// attached bytes are non-empty — the slot normalizer's own answer, so
+// what the gates count is exactly what a submit would carry.
+type slotCensus struct {
+	firstFrame      int
+	lastFrame       int
+	middleFrames    int
+	referenceImages int
+	referenceVideos int
+	referenceAudios int
+}
+
+// censusSlots counts the request's carried slots. The content reading is
+// the first-frame slot's own: a present-but-empty slot object names no
+// media and counts as none, on every dialect's wire.
+func censusSlots(req *CreateRequest) slotCensus {
+	var c slotCensus
+	if req.FirstFrame.slotURL() != "" {
+		c.firstFrame = 1
+	}
+	if req.LastFrame.slotURL() != "" {
+		c.lastFrame = 1
+	}
+	for i := range req.MiddleFrames {
+		if req.MiddleFrames[i].slotURL() != "" {
+			c.middleFrames++
+		}
+	}
+	for i := range req.ReferenceImages {
+		if req.ReferenceImages[i].slotURL() != "" {
+			c.referenceImages++
+		}
+	}
+	for i := range req.ReferenceVideos {
+		if req.ReferenceVideos[i].slotURL() != "" {
+			c.referenceVideos++
+		}
+	}
+	for i := range req.ReferenceAudios {
+		if req.ReferenceAudios[i].slotURL() != "" {
+			c.referenceAudios++
+		}
+	}
+	return c
+}
+
+// ModelCapabilityByName answers the documented generation range of a
+// provider model name across every dialect's table — the billing-side
+// lookup, for a caller that holds a routed task's committed name rather
+// than a candidate being routed. The routing walk matches a table by the
+// provider's base URL first; the vendor name prefixes never overlap
+// between the tables, so the committed name alone resolves the same row
+// the walk judged. ok=false for a name no table lists.
+func ModelCapabilityByName(providerModel string) (ModelCapability, bool) {
+	for _, entries := range [][]capabilityEntry{
+		dashScopeCapabilities, arkCapabilities, klingCapabilities, miniMaxCapabilities,
+	} {
+		if capability, ok := matchCapability(entries, providerModel); ok {
+			return capability, true
+		}
+	}
+	return ModelCapability{}, false
 }
 
 // capabilityEntry is one row of a dialect's table: the model-name

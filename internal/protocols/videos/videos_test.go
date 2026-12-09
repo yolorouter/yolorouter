@@ -580,3 +580,38 @@ func TestRedactRequestBodyCoversUpstreamSpellings(t *testing.T) {
 		t.Fatalf("plain URLs must survive: %s", out)
 	}
 }
+
+// TestRedactRequestBodyCoversReferenceMediaKeys: the reference-media
+// slots' payloads — a data URI inside reference_videos[].video_url or
+// reference_audios[].audio_url — are media by construction and redact at
+// any length, a bare long base64 run past the same floor the image slots
+// have always had, and a plain URL under the new keys survives for the
+// operator's debug row. The image spellings the redactor already covered
+// keep their own test above; this one holds the 01 hand-over's new keys.
+func TestRedactRequestBodyCoversReferenceMediaKeys(t *testing.T) {
+	pixels := "QUJDREVG" + strings.Repeat("h6tF", 260) // >1000 base64 chars
+	bodies := []string{
+		`{"reference_videos":[{"video_url":"data:video/mp4;base64,` + pixels + `"}]}`,
+		`{"reference_audios":[{"audio_url":"data:audio/wav;base64,` + pixels + `"}]}`,
+		`{"reference_videos":[{"video_url":"` + pixels + `"}]}`, // bare base64 past the floor
+	}
+	for _, body := range bodies {
+		out := RedactRequestBody([]byte(body))
+		if strings.Contains(out, pixels) {
+			t.Fatalf("reference media pixels survived redaction: %.120s", out)
+		}
+		if !strings.Contains(out, "[base64 image omitted:") {
+			t.Fatalf("omission note missing: %.120s", out)
+		}
+	}
+	// A short bare run under the floor is no base64 this package encodes:
+	// it stays, exactly as the image keys' floor reads.
+	out := RedactRequestBody([]byte(`{"reference_audios":[{"audio_url":"QUJD"}]}`))
+	if !strings.Contains(out, `"audio_url":"QUJD"`) {
+		t.Fatalf("a short bare run under the floor must survive: %s", out)
+	}
+	out = RedactRequestBody([]byte(`{"reference_videos":[{"video_url":"https://example.test/clip.mp4"}]}`))
+	if !strings.Contains(out, "https://example.test/clip.mp4") {
+		t.Fatalf("a plain URL under the new keys must survive: %s", out)
+	}
+}

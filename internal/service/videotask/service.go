@@ -233,6 +233,27 @@ func reserveMicros(snap pricingSnapshot, seconds int) (int64, bool) {
 	return rows.ReserveMicros(snap.BillingMode, snap.Resolution, snap.UnitPrice, seconds)
 }
 
+// reserveBasisSeconds answers the seconds a task's reservation prices at:
+// the ask verbatim, except the smart-duration sentinel — a length the
+// upstream decides, which no bill can price — where the reservation runs
+// at the routed row's longest documented clip, the upper bound a smart
+// clip cannot pass. The routed task's committed provider model name is
+// the identity here: routing already picked the dialect the walk judged,
+// and the vendor name prefixes never overlap between the tables. A
+// sentinel ask on a name no table lists prices at the sentinel itself —
+// the zero hold an unpriceable ask always carried; the routing walk
+// refuses such a submit before any task exists, so this arm is the
+// defensive one, never the billed path.
+func reserveBasisSeconds(task *rows.VideoTask) int {
+	if task.Seconds != videos.SmartSeconds {
+		return task.Seconds
+	}
+	if capability, listed := videos.ModelCapabilityByName(task.ProviderModelName); listed {
+		return capability.ReserveSeconds(task.Seconds)
+	}
+	return task.Seconds
+}
+
 // marshalPricingSnapshot writes the snapshot's stored spelling; the field
 // order it emits is the one the raw JSON column keeps.
 func marshalPricingSnapshot(snap pricingSnapshot) (string, error) {
@@ -292,12 +313,13 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 			return err
 		}
 		task.PricingSnapshot = raw
-		ask, fits := reserveMicros(snap, task.Seconds)
+		basis := reserveBasisSeconds(task)
+		ask, fits := reserveMicros(snap, basis)
 		if !fits {
 			// The reservation cannot be held by the money column: the
 			// submit is refused instead of reserving nothing for a render
 			// whose bill can never be represented.
-			return &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: task.Seconds}
+			return &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: basis}
 		}
 		task.EstimatedMicros = ask
 		if err := s.checkBudget(ctx, task.APIKeyID, ask); err != nil {
@@ -517,17 +539,22 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 		if cand.Provider != nil {
 			base = cand.Provider.BaseURL
 		}
+		// The reservation prices the ask — or, on the smart-duration
+		// sentinel, the row's longest documented clip, the bound a smart
+		// clip cannot pass — the same basis the routed create prices at.
+		askSeconds := seconds
 		if capability, listed := rangeCapability(base, cand.ProviderModelName); listed {
 			if _, ok := capability.RangeRefusal(cand.ProviderModelName, tier, seconds, hasReference); !ok {
 				continue
 			}
+			askSeconds = capability.ReserveSeconds(seconds)
 		}
 		snap, priced := pricingFor(cand, size)
 		if !priced {
 			unpricedEnabled = true
 			continue
 		}
-		ask, fits := reserveMicros(snap, seconds)
+		ask, fits := reserveMicros(snap, askSeconds)
 		if !fits {
 			// This candidate's reservation cannot be held: a submit routed
 			// to it would be refused outright, so its ask is beyond any
@@ -536,6 +563,7 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 			overflowEnabled = true
 			if overflowUnitPrice == 0 {
 				overflowUnitPrice = snap.UnitPrice
+				overflowSeconds = askSeconds
 			}
 			continue
 		}

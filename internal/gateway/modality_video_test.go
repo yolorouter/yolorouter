@@ -191,7 +191,7 @@ func TestVideoSecondsVocabulary(t *testing.T) {
 	if got := payload.(*videoPayload).effectiveSeconds(); got != videos.DefaultSeconds {
 		t.Fatalf("explicit zero must mean the default, got %d", got)
 	}
-	for _, seconds := range []int{-1, 31} {
+	for _, seconds := range []int{31} {
 		_, rej := admitVideo(t, "application/json", videoJSON(t, map[string]any{
 			"model": "m", "prompt": "p", "seconds": seconds,
 		}))
@@ -201,6 +201,19 @@ func TestVideoSecondsVocabulary(t *testing.T) {
 		if rej.FailReason != "invalid_seconds" || rej.Message != "seconds must be an integer from 1 to 30" {
 			t.Fatalf("seconds %d: fail reason %q message %q", seconds, rej.FailReason, rej.Message)
 		}
+	}
+	// The smart-duration sentinel is vocabulary the door carries now: it
+	// rides past this gate with the value the caller wrote, and which
+	// model may be asked for it is the per-model judgment the candidate
+	// walk makes.
+	payload, rej = admitVideo(t, "application/json", videoJSON(t, map[string]any{
+		"model": "m", "prompt": "p", "seconds": -1,
+	}))
+	if rej != nil {
+		t.Fatalf("the smart-duration sentinel refused at the door: %+v", rej)
+	}
+	if got := payload.(*videoPayload).effectiveSeconds(); got != videos.SmartSeconds {
+		t.Fatalf("the sentinel must ride verbatim, got %d", got)
 	}
 	_, rej = admitVideo(t, "application/json", []byte(`{"model":"m","prompt":"p","seconds":4.5}`))
 	if rej == nil || rej.Status != http.StatusBadRequest || !strings.HasPrefix(rej.FailReason, "parse:") {
@@ -690,4 +703,287 @@ func TestVideoGateOrder(t *testing.T) {
 			t.Fatalf("a present-but-empty reference must count as none, got %+v", v)
 		}
 	})
+}
+
+// dashScopeCandidateForTest builds a dashscope candidate the walk's
+// dialect gate accepts: the base detector override lives in each test.
+func dashScopeCandidateForTest(name string) Candidate {
+	return Candidate{
+		ProviderModelName: name, BillingMode: BillingModeVideo,
+		BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+	}
+}
+
+// TestVideoGateSlots walks the slot gates through the payload: a slot the
+// row declares passes, an unsupported one and a passed cap refuse the
+// candidate with the capability's own sentence, and the slots this
+// vocabulary added refuse the candidates of rows that never declared a
+// slot range — nothing rides silently into a construction layer that
+// cannot spell it.
+func TestVideoGateSlots(t *testing.T) {
+	prev := isDashScopeBase
+	isDashScopeBase = func(string) bool { return true }
+	t.Cleanup(func() { isDashScopeBase = prev })
+
+	admit := func(t *testing.T, fields map[string]any) Payload {
+		t.Helper()
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, fields))
+		if rej != nil {
+			t.Fatalf("admit refused: %+v", rej)
+		}
+		return payload
+	}
+
+	t.Run("a declared slot inside its cap passes", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"last_frame": map[string]any{"image_url": "https://example.test/last.png"},
+		})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); !v.OK {
+			t.Fatalf("wan3.0 takes a last frame, got %+v", v)
+		}
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p",
+			"reference_audios": []map[string]any{{"audio_url": "https://example.test/a.wav"}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); !v.OK {
+			t.Fatalf("wan3.0 takes reference audios, got %+v", v)
+		}
+	})
+
+	t.Run("an unsupported slot refuses the candidate", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
+		v := payload.Supports(dashScopeCandidateForTest("wan2.7-t2v"))
+		if v.OK || !v.LocalRefusal || v.Reason != "wan2.7-t2v takes no last_frame slot" {
+			t.Fatalf("got %+v, want the slot refusal", v)
+		}
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p",
+			"middle_frames": []map[string]any{{"image_url": "https://example.test/m.png"}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); v.OK ||
+			v.Reason != "wan3.0-video takes no middle_frames slot" {
+			t.Fatalf("got %+v, want the middle-frame refusal", v)
+		}
+	})
+
+	t.Run("a passed cap refuses the candidate", func(t *testing.T) {
+		refs := make([]map[string]any, 11)
+		for i := range refs {
+			refs[i] = map[string]any{"image_url": "https://example.test/r.png"}
+		}
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p", "reference_images": refs})
+		v := payload.Supports(dashScopeCandidateForTest("wan3.0-video"))
+		if v.OK || !v.LocalRefusal ||
+			v.Reason != "wan3.0-video takes at most 10 reference_images; the request carries 11" {
+			t.Fatalf("got %+v, want the cap refusal", v)
+		}
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p",
+			"reference_audios": []map[string]any{{"audio_url": "https://example.test/1.wav"}, {"audio_url": "https://example.test/2.wav"}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan2.7-t2v")); v.OK ||
+			v.Reason != "wan2.7-t2v takes at most 1 reference_audios; the request carries 2" {
+			t.Fatalf("got %+v, want the one-audio cap refusal", v)
+		}
+	})
+
+	t.Run("a row without a declared slot range refuses the new slots", func(t *testing.T) {
+		for _, name := range []string{"wan2.6-t2v", "kling-4.0", "doubao-seedance-2-5-251028"} {
+			payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+				"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
+			cand := dashScopeCandidateForTest(name)
+			if name == "kling-4.0" || name == "doubao-seedance-2-5-251028" {
+				// The dialect gate needs each candidate's own base; the
+				// slot refusal is what the test reads, so point every
+				// detector at the same shapeless base in turn.
+				prevArk, prevKling, prevMiniMax := isArkBase, isKlingBase, isMiniMaxBase
+				isArkBase = func(string) bool { return name == "doubao-seedance-2-5-251028" }
+				isKlingBase = func(string) bool { return name == "kling-4.0" }
+				isMiniMaxBase = func(string) bool { return false }
+				isDashScopeBase = func(string) bool { return name == "wan2.6-t2v" }
+				cand = Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://vendor.example.test"}
+				t.Cleanup(func() { isArkBase, isKlingBase, isMiniMaxBase, isDashScopeBase = prevArk, prevKling, prevMiniMax, prev })
+			}
+			v := payload.Supports(cand)
+			if v.OK || !v.LocalRefusal ||
+				v.Reason != name+" has no documented last_frame slot this gateway can carry" {
+				t.Fatalf("%s: got %+v, want the undeclared-slot refusal", name, v)
+			}
+		}
+	})
+
+	t.Run("a present-but-empty slot is no slot", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"last_frame": map[string]any{}, "reference_images": []map[string]any{{}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); !v.OK {
+			t.Fatalf("empty slot objects must ride as none, got %+v", v)
+		}
+	})
+}
+
+// TestVideoGateMutex walks the frame-versus-reference exclusivity through
+// the payload: the wan3.0 row refuses a submit naming both kinds, its own
+// frame pair composes, and the wan2.7 image-to-video row — whose page
+// documents the driving audio beside its frames — composes audio and
+// frames freely.
+func TestVideoGateMutex(t *testing.T) {
+	prev := isDashScopeBase
+	isDashScopeBase = func(string) bool { return true }
+	t.Cleanup(func() { isDashScopeBase = prev })
+
+	admit := func(t *testing.T, fields map[string]any) Payload {
+		t.Helper()
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, fields))
+		if rej != nil {
+			t.Fatalf("admit refused: %+v", rej)
+		}
+		return payload
+	}
+
+	t.Run("frames and references refuse together", func(t *testing.T) {
+		for _, fields := range []map[string]any{
+			{"model": "m", "prompt": "p",
+				"input_reference":  map[string]any{"image_url": "https://example.test/first.png"},
+				"reference_images": []map[string]any{{"image_url": "https://example.test/ref.png"}}},
+			{"model": "m", "prompt": "p",
+				"last_frame":       map[string]any{"image_url": "https://example.test/last.png"},
+				"reference_audios": []map[string]any{{"audio_url": "https://example.test/a.wav"}}},
+			{"model": "m", "prompt": "p",
+				"last_frame":       map[string]any{"image_url": "https://example.test/last.png"},
+				"reference_videos": []map[string]any{{"video_url": "https://example.test/v.mp4"}}},
+		} {
+			payload := admit(t, fields)
+			v := payload.Supports(dashScopeCandidateForTest("wan3.0-video"))
+			if v.OK || !v.LocalRefusal ||
+				v.Reason != "wan3.0-video takes first or last frames or reference media, not both in one submit" {
+				t.Fatalf("got %+v, want the exclusivity refusal", v)
+			}
+		}
+	})
+
+	t.Run("the frame pair composes, references compose with references", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"first_frame": map[string]any{"image_url": "https://example.test/first.png"},
+			"last_frame":  map[string]any{"image_url": "https://example.test/last.png"}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); !v.OK {
+			t.Fatalf("wan3.0 takes first and last together, got %+v", v)
+		}
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p",
+			"reference_videos": []map[string]any{{"video_url": "https://example.test/v.mp4"}},
+			"reference_audios": []map[string]any{{"audio_url": "https://example.test/a.wav"}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan3.0-video")); !v.OK {
+			t.Fatalf("references compose freely with references, got %+v", v)
+		}
+	})
+
+	t.Run("the driving shape composes audio with frames", func(t *testing.T) {
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"first_frame":      map[string]any{"image_url": "https://example.test/first.png"},
+			"reference_audios": []map[string]any{{"audio_url": "https://example.test/a.wav"}}})
+		if v := payload.Supports(dashScopeCandidateForTest("wan2.7-i2v")); !v.OK {
+			t.Fatalf("wan2.7-i2v composes frames with its driving audio, got %+v", v)
+		}
+	})
+}
+
+// TestVideoGateParamRefusal walks the parameter gates through the payload:
+// a non-default value on a knob the row lacks refuses the candidate with
+// the capability's own sentence — on a declared row because its page does
+// not document the knob, on an undeclared one because no capability range
+// is registered to carry it at all — while an explicit default and a
+// request carrying none of the new vocabulary ride exactly as they always
+// have.
+func TestVideoGateParamRefusal(t *testing.T) {
+	prev := isDashScopeBase
+	isDashScopeBase = func(string) bool { return true }
+	t.Cleanup(func() { isDashScopeBase = prev })
+
+	admit := func(t *testing.T, fields map[string]any) Payload {
+		t.Helper()
+		payload, rej := admitVideo(t, "application/json", videoJSON(t, fields))
+		if rej != nil {
+			t.Fatalf("admit refused: %+v", rej)
+		}
+		return payload
+	}
+
+	cases := []struct {
+		name    string
+		fields  map[string]any
+		cand    string
+		wantOK  bool
+		wantVer string
+	}{
+		{
+			name:   "generate_audio false on wan2.7 refuses",
+			fields: map[string]any{"model": "m", "prompt": "p", "generate_audio": false},
+			cand:   "wan2.7-t2v", wantVer: "wan2.7-t2v takes no generate_audio parameter",
+		},
+		{
+			name:   "generate_audio true on wan2.7 rides as the default",
+			fields: map[string]any{"model": "m", "prompt": "p", "generate_audio": true},
+			cand:   "wan2.7-t2v", wantOK: true,
+		},
+		{
+			name:   "generate_audio false on wan3.0 is its knob",
+			fields: map[string]any{"model": "m", "prompt": "p", "generate_audio": false},
+			cand:   "wan3.0-video", wantOK: true,
+		},
+		{
+			name:   "seed on wan2.7 refuses",
+			fields: map[string]any{"model": "m", "prompt": "p", "seed": 42},
+			cand:   "wan2.7-t2v", wantVer: "wan2.7-t2v takes no seed parameter",
+		},
+		{
+			name:   "the seed sentinel on wan3.0 is its knob",
+			fields: map[string]any{"model": "m", "prompt": "p", "seed": -1},
+			cand:   "wan3.0-video", wantOK: true,
+		},
+		{
+			name:   "negative_prompt on wan3.0 refuses",
+			fields: map[string]any{"model": "m", "prompt": "p", "negative_prompt": "blurry"},
+			cand:   "wan3.0-video", wantVer: "wan3.0-video takes no negative_prompt parameter",
+		},
+		{
+			name:   "negative_prompt on wan2.7 is its knob",
+			fields: map[string]any{"model": "m", "prompt": "p", "negative_prompt": "blurry"},
+			cand:   "wan2.7-t2v", wantOK: true,
+		},
+		{
+			name:   "hdr refuses on every wan row",
+			fields: map[string]any{"model": "m", "prompt": "p", "hdr": true},
+			cand:   "wan3.0-video", wantVer: "wan3.0-video takes no hdr parameter",
+		},
+		{
+			name:   "a non-default knob on an undeclared row refuses",
+			fields: map[string]any{"model": "m", "prompt": "p", "generate_audio": false},
+			cand:   "wan2.6-t2v", wantVer: "wan2.6-t2v has no documented generate_audio parameter this gateway can carry",
+		},
+		{
+			name:   "watermark true on wan2.2 refuses",
+			fields: map[string]any{"model": "m", "prompt": "p", "watermark": true},
+			cand:   "wan2.2-t2v-plus", wantVer: "wan2.2-t2v-plus has no documented watermark parameter this gateway can carry",
+		},
+		{
+			name:   "default-equal values ride silent on an undeclared row",
+			fields: map[string]any{"model": "m", "prompt": "p", "watermark": false, "generate_audio": true, "hdr": false},
+			cand:   "wan2.2-t2v-plus", wantOK: true,
+		},
+		{
+			name: "the old five fields ride as they always have",
+			fields: map[string]any{"model": "m", "prompt": "p", "seconds": 8, "size": "1280x720",
+				"input_reference": map[string]any{"image_url": "https://example.test/first.png"}},
+			cand: "wan2.2-t2v-plus", wantOK: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := admit(t, tc.fields)
+			v := payload.Supports(dashScopeCandidateForTest(tc.cand))
+			if tc.wantOK {
+				if !v.OK {
+					t.Fatalf("got %+v, want the candidate approved", v)
+				}
+				return
+			}
+			if v.OK || !v.LocalRefusal || v.Reason != tc.wantVer {
+				t.Fatalf("got %+v, want %q", v, tc.wantVer)
+			}
+		})
+	}
 }

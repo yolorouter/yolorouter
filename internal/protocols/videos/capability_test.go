@@ -508,3 +508,260 @@ func TestReferencedSubmitOmitsRatio(t *testing.T) {
 		t.Fatalf("a referenced minimax submit must not state a ratio: %s", mmBody)
 	}
 }
+
+// TestCapabilitySlots pins the slot-support dimension row by row: the wan
+// rows carry the pages' own caps (wan3.0 one frame of each kind plus
+// ten/five/five references, frames and references mutually exclusive; the
+// wan2.7 text-to-video row its one audio input; the image-to-video row
+// its frames and one driving audio), every other dialect's rows predate
+// the vocabulary with undeclared sets, and the shared judge refuses an
+// unsupported slot, a passed cap, and — on an undeclared row — any of the
+// slots this vocabulary added, which no construction layer assembles for
+// it. first_frame is exempt from that last arm: it is the
+// input_reference channel's canonical spelling, the reference gate's own
+// judgment.
+func TestCapabilitySlots(t *testing.T) {
+	cases := []struct {
+		model  string
+		lookup func(string) (ModelCapability, bool)
+		want   SlotRange
+	}{
+		{"wan3.0-video", DashScopeModelCapability, SlotRange{
+			FirstFrame: 1, LastFrame: 1,
+			ReferenceImages: 10, ReferenceVideos: 5, ReferenceAudios: 5,
+			FramesExcludeReferences: true,
+		}},
+		{"wan3.0-video-prime", DashScopeModelCapability, SlotRange{
+			FirstFrame: 1, LastFrame: 1,
+			ReferenceImages: 10, ReferenceVideos: 5, ReferenceAudios: 5,
+			FramesExcludeReferences: true,
+		}},
+		{"wan2.7-t2v", DashScopeModelCapability, SlotRange{ReferenceAudios: 1}},
+		{"wan2.7-i2v", DashScopeModelCapability, SlotRange{FirstFrame: 1, LastFrame: 1, ReferenceAudios: 1}},
+	}
+	for _, tc := range cases {
+		capability, listed := tc.lookup(tc.model)
+		if !listed {
+			t.Fatalf("the table must list %q", tc.model)
+		}
+		if capability.Slots == nil {
+			t.Fatalf("%q must declare its slot range", tc.model)
+		}
+		if *capability.Slots != tc.want {
+			t.Errorf("%q slot range = %+v, want %+v", tc.model, *capability.Slots, tc.want)
+		}
+	}
+	// The other dialects' rows have not carried the vocabulary yet: no
+	// slot set, no parameter set, and the shared billing-side lookup
+	// answers the same rows by the committed name alone.
+	for _, model := range []string{
+		"doubao-seedance-2-5-251028", "kling-4.0", "kling-3.0-turbo", "MiniMax-H3-Max",
+	} {
+		capability, listed := ModelCapabilityByName(model)
+		if !listed {
+			t.Fatalf("the billing-side lookup must list %q", model)
+		}
+		if capability.Slots != nil || capability.Params != nil {
+			t.Errorf("%q predates the slot vocabulary; its sets must be undeclared", model)
+		}
+	}
+	if _, listed := ModelCapabilityByName("wan2.6-t2v"); listed {
+		t.Error("an unlisted name must stay unlisted on the billing-side lookup")
+	}
+	prime, listed := ModelCapabilityByName("wan3.0-video-prime")
+	if !listed || prime.Slots == nil || prime.Slots.ReferenceImages != 10 {
+		t.Fatalf("the billing-side lookup must resolve the prime spelling to its row")
+	}
+
+	// The wire-shape classifier and the table are hand-maintained beside
+	// each other: every row's prefix classifies to a shape, and a prefix
+	// with a shape but no row is data nobody reaches.
+	shapes := map[string]dashScopeRowShape{
+		"wan3.0-video": dashScopeShapeReference,
+		"wan2.7-t2v":   dashScopeShapeAudioField,
+		"wan2.7-i2v":   dashScopeShapeDriving,
+	}
+	for _, entry := range dashScopeCapabilities {
+		for _, prefix := range entry.prefixes {
+			if dashScopeRowShapeOf(prefix) == dashScopeShapeNone {
+				t.Errorf("capability row %q classifies to no slot shape", prefix)
+			}
+			if _, ok := shapes[prefix]; !ok {
+				t.Errorf("capability row %q carries no pinned slot shape", prefix)
+			}
+		}
+	}
+	for prefix, shape := range shapes {
+		if dashScopeRowShapeOf(prefix) != shape {
+			t.Errorf("slot shape of %q drifted from its pin", prefix)
+		}
+	}
+	if dashScopeRowShapeOf("wan3.0-omni") != dashScopeShapeNone || dashScopeRowShapeOf("wan2.6-t2v") != dashScopeShapeNone {
+		t.Error("an unlisted name must classify to no slot shape")
+	}
+
+	// The shared judge, per row: an unsupported slot names the field, a
+	// passed cap names the number, and a carried slot inside its cap
+	// passes.
+	wan3, _ := DashScopeModelCapability("wan3.0-video")
+	lastOnly := &CreateRequest{LastFrame: &FrameRef{ImageURL: "https://example.test/last.png"}}
+	if reason, ok := wan3.SlotRefusal("wan3.0-video", lastOnly); !ok {
+		t.Errorf("a last frame inside its cap must pass, got %q", reason)
+	}
+	twoImages := &CreateRequest{ReferenceImages: []ImageRef{
+		{ImageURL: "https://example.test/1.png"}, {ImageURL: "https://example.test/2.png"},
+	}}
+	if reason, ok := wan3.SlotRefusal("wan3.0-video", twoImages); !ok {
+		t.Errorf("reference images inside the cap must pass, got %q", reason)
+	}
+	eleven := twoImages
+	for i := 0; i < 9; i++ {
+		eleven.ReferenceImages = append(eleven.ReferenceImages, ImageRef{ImageURL: "https://example.test/x.png"})
+	}
+	if reason, ok := wan3.SlotRefusal("wan3.0-video", eleven); ok ||
+		reason != "wan3.0-video takes at most 10 reference_images; the request carries 11" {
+		t.Errorf("cap verdict = %q,%v", reason, ok)
+	}
+	t2v, _ := DashScopeModelCapability("wan2.7-t2v")
+	if reason, ok := t2v.SlotRefusal("wan2.7-t2v", lastOnly); ok ||
+		reason != "wan2.7-t2v takes no last_frame slot" {
+		t.Errorf("unsupported slot verdict = %q,%v", reason, ok)
+	}
+	audio := &CreateRequest{ReferenceAudios: []AudioRef{{AudioURL: "https://example.test/a.wav"}}}
+	if _, ok := t2v.SlotRefusal("wan2.7-t2v", audio); !ok {
+		t.Error("the text-to-video row's one audio input must pass")
+	}
+	middles := &CreateRequest{MiddleFrames: []FrameRef{{ImageURL: "https://example.test/m.png"}}}
+	if reason, ok := wan3.SlotRefusal("wan3.0-video", middles); ok ||
+		reason != "wan3.0-video takes no middle_frames slot" {
+		t.Errorf("middle frame verdict = %q,%v", reason, ok)
+	}
+	// An uploaded file rides the same content reading as a URL: the
+	// census counts bytes, not keys.
+	upload := &CreateRequest{LastFrame: &FrameRef{File: &File{Data: []byte("png-bytes")}}}
+	if _, ok := wan3.SlotRefusal("wan3.0-video", upload); !ok {
+		t.Error("an uploaded last frame must count as carried")
+	}
+	empty := &CreateRequest{LastFrame: &FrameRef{}, ReferenceImages: []ImageRef{{}}}
+	if reason, ok := wan3.SlotRefusal("wan3.0-video", empty); !ok {
+		t.Errorf("present-but-empty slots are no slots, got %q", reason)
+	}
+
+	// An undeclared row refuses exactly the slots this vocabulary added,
+	// with the gateway's own verdict — first_frame exempt.
+	kling, _ := KlingModelCapability("kling-4.0")
+	if reason, ok := kling.SlotRefusal("kling-4.0", lastOnly); ok ||
+		reason != "kling-4.0 has no documented last_frame slot this gateway can carry" {
+		t.Errorf("undeclared slot verdict = %q,%v", reason, ok)
+	}
+	if _, ok := kling.SlotRefusal("kling-4.0", &CreateRequest{FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"}}); !ok {
+		t.Error("first_frame is the alias channel's canonical spelling; an undeclared row must not refuse it")
+	}
+}
+
+// TestCapabilityParams pins the parameter-support dimension row by row
+// and the shared judge's default reading: an explicit value equal to the
+// knob's own default is no choice and rides silent, a non-default value
+// on a knob the row lacks is refused, and the smart-duration sentinel's
+// reservation prices at the row's longest documented clip.
+func TestCapabilityParams(t *testing.T) {
+	cases := []struct {
+		model string
+		want  ParamSet
+	}{
+		{"wan3.0-video", ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true}},
+		{"wan3.0-video-prime", ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true}},
+		{"wan2.7-t2v", ParamSet{Watermark: true, NegativePrompt: true}},
+		{"wan2.7-i2v", ParamSet{Watermark: true, NegativePrompt: true}},
+	}
+	for _, tc := range cases {
+		capability, listed := DashScopeModelCapability(tc.model)
+		if !listed {
+			t.Fatalf("the table must list %q", tc.model)
+		}
+		if capability.Params == nil {
+			t.Fatalf("%q must declare its parameter set", tc.model)
+		}
+		if *capability.Params != tc.want {
+			t.Errorf("%q parameter set = %+v, want %+v", tc.model, *capability.Params, tc.want)
+		}
+	}
+
+	wan3, _ := DashScopeModelCapability("wan3.0-video")
+	t2v, _ := DashScopeModelCapability("wan2.7-t2v")
+	seed := func(v int64) *int64 { return &v }
+	flag := func(v bool) *bool { return &v }
+	text := func(v string) *string { return &v }
+
+	// The rows accept their own knobs and refuse the others, naming the
+	// field.
+	if reason, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{Seed: seed(42)}); ok ||
+		reason != "wan2.7-t2v takes no seed parameter" {
+		t.Errorf("seed verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := wan3.ParamRefusal("wan3.0-video", &CreateRequest{NegativePrompt: text("blurry")}); ok ||
+		reason != "wan3.0-video takes no negative_prompt parameter" {
+		t.Errorf("negative prompt verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := wan3.ParamRefusal("wan3.0-video", &CreateRequest{HDR: flag(true)}); ok ||
+		reason != "wan3.0-video takes no hdr parameter" {
+		t.Errorf("hdr verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{GenerateAudio: flag(false)}); ok ||
+		reason != "wan2.7-t2v takes no generate_audio parameter" {
+		t.Errorf("generate_audio verdict = %q,%v", reason, ok)
+	}
+	// The default reading: an explicit true on generate_audio is the
+	// default's own restatement — allowed on a row without the knob —
+	// and an explicit watermark true on wan rows passes its own gate.
+	if _, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{GenerateAudio: flag(true)}); !ok {
+		t.Error("an explicit generate_audio true is the default's restatement and must pass")
+	}
+	if _, ok := wan3.ParamRefusal("wan3.0-video", &CreateRequest{Watermark: flag(true), Seed: seed(-1)}); !ok {
+		t.Error("wan3.0 takes the watermark knob and the seed sentinel")
+	}
+	// An undeclared row has no capability range registered to carry the
+	// new inputs: a non-default knob refuses in the slot verdict's own
+	// sentence family, while a default-equal value rides exactly as the
+	// default does.
+	kling, _ := KlingModelCapability("kling-4.0")
+	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Seed: seed(42), GenerateAudio: flag(false)}); ok ||
+		reason != "kling-4.0 has no documented generate_audio parameter this gateway can carry" {
+		t.Errorf("undeclared knob verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(true)}); ok ||
+		reason != "kling-4.0 has no documented watermark parameter this gateway can carry" {
+		t.Errorf("undeclared watermark verdict = %q,%v", reason, ok)
+	}
+	if _, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
+		t.Error("default-equal values on an undeclared row must ride as the default does")
+	}
+
+	// The reservation basis: the ask verbatim, except the sentinel on a
+	// row that documents it — wan3.0's longest documented clip.
+	if got := wan3.ReserveSeconds(-1); got != 30 {
+		t.Errorf("wan3.0 smart-duration reserve basis = %d, want 30", got)
+	}
+	if got := wan3.ReserveSeconds(8); got != 8 {
+		t.Errorf("a plain ask must price verbatim, got %d", got)
+	}
+	if got := t2v.ReserveSeconds(-1); got != -1 {
+		t.Errorf("a row without the sentinel prices at the sentinel itself, got %d", got)
+	}
+	if got := (ModelCapability{}).ReserveSeconds(-1); got != -1 {
+		t.Errorf("an undeclared capability prices at the sentinel itself, got %d", got)
+	}
+	if !wan3.SupportsSmartDuration() || t2v.SupportsSmartDuration() {
+		t.Error("the smart-duration stance must read the declared parameter set")
+	}
+	// The range gate carries the sentinel arm: a row that documents it
+	// skips the length check the sentinel has no place in, one that does
+	// not is refused with the sentinel's own verdict.
+	if _, ok := wan3.RangeRefusal("wan3.0-video", "720P", -1, false); !ok {
+		t.Error("wan3.0's range must admit the sentinel")
+	}
+	if reason, ok := t2v.RangeRefusal("wan2.7-t2v", "720P", -1, false); ok ||
+		reason != SmartDurationRefusal("wan2.7-t2v") {
+		t.Errorf("sentinel range verdict = %q,%v", reason, ok)
+	}
+}

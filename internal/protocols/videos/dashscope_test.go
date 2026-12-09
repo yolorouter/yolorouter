@@ -6,6 +6,8 @@ package videos
 // these are the vocabulary tables underneath them.
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -525,4 +527,243 @@ func TestDashScopeTaskResponseServedModel(t *testing.T) {
 			t.Fatalf("the failed answer must carry its status and its served model, got %+v", obs)
 		}
 	})
+}
+
+// decodeSubmit reads an encoded submit into a generic document for the
+// shape assertions below.
+func decodeSubmit(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("submit body is not JSON: %v (%s)", err, body)
+	}
+	return doc
+}
+
+// mediaTypes flattens an input.media[] array into its type words, in
+// array order — the order the wan3.0 reference prompts count on.
+func mediaTypes(t *testing.T, doc map[string]any) []string {
+	t.Helper()
+	input, _ := doc["input"].(map[string]any)
+	media, _ := input["media"].([]any)
+	words := make([]string, 0, len(media))
+	for _, entry := range media {
+		m, _ := entry.(map[string]any)
+		word, _ := m["type"].(string)
+		words = append(words, word)
+	}
+	return words
+}
+
+// The wan3.0 slot vocabulary on the wire: every named slot rides the
+// media array as the official type-and-url pair, in the order the page
+// lists its types, a URL verbatim and an upload as a data URI — the
+// first-frame slot's own encoding precedent, now for every slot.
+func TestDashScopeSubmitSlotMedia(t *testing.T) {
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 8,
+		LastFrame: &FrameRef{ImageURL: "https://example.test/last.png"},
+		ReferenceImages: []ImageRef{
+			{ImageURL: "https://example.test/ref1.png"},
+			{File: &File{ContentType: "image/png", Data: []byte("abc")}},
+		},
+		ReferenceVideos: []VideoRef{{VideoURL: "https://example.test/ref.mp4"}},
+		ReferenceAudios: []AudioRef{{AudioURL: "https://example.test/ref.wav"}},
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	doc := decodeSubmit(t, body)
+	want := []string{"last_frame", "reference_image", "reference_image", "reference_video", "reference_audio"}
+	if got := mediaTypes(t, doc); !slices.Equal(got, want) {
+		t.Fatalf("media types = %v, want %v", got, want)
+	}
+	input := doc["input"].(map[string]any)
+	media := input["media"].([]any)
+	named := media[1].(map[string]any)
+	if named["url"] != "https://example.test/ref1.png" {
+		t.Fatalf("a named URL must ride verbatim, got %v", named["url"])
+	}
+	uploaded := media[2].(map[string]any)
+	if uploaded["url"] != "data:image/png;base64,YWJj" {
+		t.Fatalf("an upload must normalize to a data URI, got %v", uploaded["url"])
+	}
+	// Empty elements carry nothing and ride nowhere: the same
+	// present-but-empty reading the gates count with.
+	body, err = EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 8,
+		LastFrame:       &FrameRef{},
+		ReferenceImages: []ImageRef{{}, {ImageURL: "https://example.test/ref.png"}},
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got := mediaTypes(t, decodeSubmit(t, body)); !slices.Equal(got, []string{"reference_image"}) {
+		t.Fatalf("empty slot elements must be left out, got %v", got)
+	}
+}
+
+// The wan2.7 image-to-video shape: the frames ride first_frame and
+// last_frame, the audio rides the driving_audio type, and the reference
+// kinds that belong to other rows are not invented for this one.
+func TestDashScopeSubmitDrivingShape(t *testing.T) {
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan2.7-i2v", Prompt: "p", Resolution: "720P", Duration: 8,
+		LastFrame:       &FrameRef{ImageURL: "https://example.test/last.png"},
+		ReferenceImages: []ImageRef{{ImageURL: "https://example.test/noise.png"}},
+		ReferenceAudios: []AudioRef{{AudioURL: "https://example.test/voice.wav"}},
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got := mediaTypes(t, decodeSubmit(t, body)); !slices.Equal(got, []string{"last_frame", "driving_audio"}) {
+		t.Fatalf("driving shape media = %v, want last_frame then driving_audio", got)
+	}
+}
+
+// The wan2.7 text-to-video shape: the audio rides the input.audio_url
+// field — no media array, no frame slots — and the negative prompt rides
+// the input field its page documents.
+func TestDashScopeSubmitAudioFieldShape(t *testing.T) {
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan2.7-t2v", Prompt: "p", Resolution: "720P", Ratio: "16:9", Duration: 8,
+		ReferenceAudios: []AudioRef{{File: &File{ContentType: "audio/wav", Data: []byte("au")}}},
+		NegativePrompt:  func() *string { v := "blurry"; return &v }(),
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	doc := decodeSubmit(t, body)
+	input := doc["input"].(map[string]any)
+	if _, ok := input["media"]; ok {
+		t.Fatalf("the audio-field shape builds no media array, got %v", input["media"])
+	}
+	if input["audio_url"] != "data:audio/wav;base64,YXU=" {
+		t.Fatalf("the audio must ride input.audio_url as a data URI, got %v", input["audio_url"])
+	}
+	if input["negative_prompt"] != "blurry" {
+		t.Fatalf("the negative prompt must ride the input field, got %v", input["negative_prompt"])
+	}
+	// An audio-only submit still states the aspect: the audio guides the
+	// clip's sound, not its shape.
+	params := doc["parameters"].(map[string]any)
+	if params["ratio"] != "16:9" {
+		t.Fatalf("an audio-only submit must state the ratio, got %v", params["ratio"])
+	}
+	// And a visual media submit states none — the first-frame rule's own
+	// reading, now covering the reference slots.
+	body, err = EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Ratio: "16:9", Duration: 8,
+		ReferenceImages: []ImageRef{{ImageURL: "https://example.test/ref.png"}},
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, ok := decodeSubmit(t, body)["parameters"].(map[string]any)["ratio"]; ok {
+		t.Fatal("a submit whose reference media decides the aspect must not state a ratio")
+	}
+}
+
+// The parameter three-states: a seed rides as the caller wrote it (the
+// sentinel included), a negative prompt rides the input field of the rows
+// that document it, the watermark keeps the standing false unless the
+// caller chose true, and generate_audio forwards exactly the one value
+// the upstream default does not already say.
+func TestDashScopeSubmitParameters(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	seed := func(v int64) *int64 { return &v }
+	text := func(v string) *string { return &v }
+
+	params := func(t *testing.T, body []byte) map[string]any {
+		t.Helper()
+		p, _ := decodeSubmit(t, body)["parameters"].(map[string]any)
+		return p
+	}
+
+	// The seed: nil absent, any documented value verbatim.
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, ok := params(t, body)["seed"]; ok {
+		t.Fatal("an omitted seed must stay absent")
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(42)})
+	if got := params(t, body)["seed"]; got != float64(42) {
+		t.Fatalf("seed = %v, want 42", got)
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(-1)})
+	if got := params(t, body)["seed"]; got != float64(-1) {
+		t.Fatalf("the seed sentinel must ride verbatim, got %v", got)
+	}
+
+	// The watermark: the standing false, true only when the caller chose
+	// it on a row that documents the knob.
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, Watermark: flag(true)})
+	if got := params(t, body)["watermark"]; got != true {
+		t.Fatalf("an explicit watermark true must ride true, got %v", got)
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, Watermark: flag(false)})
+	if got := params(t, body)["watermark"]; got != false {
+		t.Fatalf("an explicit watermark false rides the standing false, got %v", got)
+	}
+
+	// generate_audio: false forwards as parameters.audio=false; omitted
+	// and explicit true ride silent.
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, GenerateAudio: flag(false)})
+	if got, ok := params(t, body)["audio"]; !ok || got != false {
+		t.Fatalf("generate_audio false must forward as audio=false, got %v ok=%v", got, ok)
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, GenerateAudio: flag(true)})
+	if _, ok := params(t, body)["audio"]; ok {
+		t.Fatal("an explicit generate_audio true rides silent exactly as an omitted one")
+	}
+
+	// The negative prompt assembles on the rows that document it and
+	// nowhere else — wan3.0's page has no such field, and the legacy
+	// family's shape must not grow one.
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-i2v", Prompt: "p", Resolution: "720P", Duration: 4, NegativePrompt: text("blurry")})
+	if got := decodeSubmit(t, body)["input"].(map[string]any)["negative_prompt"]; got != "blurry" {
+		t.Fatalf("the driving shape must carry the negative prompt, got %v", got)
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan3.0-video", Prompt: "p", Resolution: "720P", Duration: 4, NegativePrompt: text("blurry")})
+	if _, ok := decodeSubmit(t, body)["input"].(map[string]any)["negative_prompt"]; ok {
+		t.Fatal("wan3.0's page documents no negative prompt; the dialect must not invent one")
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.6-t2v", Prompt: "p", Resolution: "720P", Duration: 4, NegativePrompt: text("blurry")})
+	if _, ok := decodeSubmit(t, body)["input"].(map[string]any)["negative_prompt"]; ok {
+		t.Fatal("the legacy family must not grow a negative prompt field")
+	}
+}
+
+// A name the table does not list carries none of the new vocabulary: its
+// slots ride nowhere, its knobs keep the standing defaults, and its first
+// frame submits exactly as it always has.
+func TestDashScopeSubmitUnlistedRowKeepsBaseline(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	seed := func(v int64) *int64 { return &v }
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan3.0-omni", Prompt: "p", Resolution: "720P", Duration: 4,
+		RefURL:          "https://example.test/first.png",
+		LastFrame:       &FrameRef{ImageURL: "https://example.test/last.png"},
+		ReferenceImages: []ImageRef{{ImageURL: "https://example.test/ref.png"}},
+		Watermark:       flag(true), Seed: seed(7), GenerateAudio: flag(false),
+		NegativePrompt: func() *string { v := "blurry"; return &v }(),
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	doc := decodeSubmit(t, body)
+	if got := mediaTypes(t, doc); !slices.Equal(got, []string{"first_frame"}) {
+		t.Fatalf("an unlisted row assembles the first frame and nothing else, got %v", got)
+	}
+	params := doc["parameters"].(map[string]any)
+	for _, knob := range []string{"seed", "audio", "negative_prompt"} {
+		if _, ok := params[knob]; ok {
+			t.Fatalf("an unlisted row must not grow a %s knob", knob)
+		}
+	}
+	if params["watermark"] != false {
+		t.Fatalf("an unlisted row keeps the standing watermark false, got %v", params["watermark"])
+	}
 }

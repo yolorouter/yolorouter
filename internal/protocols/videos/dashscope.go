@@ -102,7 +102,14 @@ func dashScopeTakesDuration(providerModel string) bool {
 // and takes no reference image (its request shape has no slot for one),
 // while the image-to-video model is the reverse — no aspect knob at all,
 // and a first frame is what it exists to render from. Resolution words
-// are DashScope's own uppercase.
+// are DashScope's own uppercase. The slot and parameter sets are the
+// pages' own counts and knobs: wan3.0 takes one frame of each kind plus
+// ten reference images, five reference clips and five reference audios —
+// frames and references mutually exclusive, its page says — and carries
+// the seed, the audio toggle and the smart-duration sentinel; the wan2.7
+// rows take a negative prompt and a watermark, the text-to-video row its
+// one audio input, the image-to-video row its frames and one driving
+// audio.
 var dashScopeCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"wan3.0-video"},
@@ -111,6 +118,12 @@ var dashScopeCapabilities = []capabilityEntry{
 			MinSeconds:      2, MaxSeconds: 30,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 10, ReferenceVideos: 5, ReferenceAudios: 5,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true},
 		},
 	},
 	{
@@ -120,6 +133,8 @@ var dashScopeCapabilities = []capabilityEntry{
 			MinSeconds:      2, MaxSeconds: 15,
 			Aspects:    aspectSetWanText,
 			References: ReferenceForbidden,
+			Slots:      &SlotRange{ReferenceAudios: 1},
+			Params:     &ParamSet{Watermark: true, NegativePrompt: true},
 		},
 	},
 	{
@@ -129,6 +144,8 @@ var dashScopeCapabilities = []capabilityEntry{
 			MinSeconds:      2, MaxSeconds: 15,
 			Aspects:    nil,
 			References: ReferenceRequired,
+			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, ReferenceAudios: 1},
+			Params:     &ParamSet{Watermark: true, NegativePrompt: true},
 		},
 	},
 }
@@ -157,7 +174,7 @@ func MapDashScopeSize(providerModel, dialectSize string) (resolution, ratio stri
 
 // DashScopeSubmitRequest is one video submit, already mapped: the
 // resolution and ratio came from MapDashScopeSize, the duration is the
-// dialect's seconds verbatim. Reference is the caller's input_reference
+// dialect's seconds verbatim. Reference is the caller's first frame
 // already resolved to bytes or a URL — at most one of the two is set; a
 // submit without one is a text generation.
 type DashScopeSubmitRequest struct {
@@ -174,15 +191,139 @@ type DashScopeSubmitRequest struct {
 	RefURL         string
 	RefData        []byte
 	RefContentType string
+
+	// The named slots the walk approved, in the caller's own spellings.
+	// The dialect maps each onto the wire shape its row documents and
+	// leaves an empty element out: a slot that arrived carrying nothing
+	// is no slot, the same content reading the gates judge with.
+	LastFrame       *FrameRef
+	ReferenceImages []ImageRef
+	ReferenceVideos []VideoRef
+	ReferenceAudios []AudioRef
+
+	// The parameters, pointers exactly as the parse carries them: nil
+	// means not sent, and a dialect forwards an explicit value and keeps
+	// silent about an omitted one. The assembly still consults the row's
+	// own declared set, so a knob a listed row does not document stays
+	// off the wire even before a gate refuses it.
+	Watermark      *bool
+	GenerateAudio  *bool
+	Seed           *int64
+	NegativePrompt *string
+}
+
+// dashScopeRowShape is which slot wire shape a listed media-family row
+// takes its named slots in: wan3.0's reference vocabulary (the frames
+// plus the three reference kinds, every one a media[] entry), wan2.7-i2v's
+// driving vocabulary (the frames plus the driving audio), or
+// wan2.7-t2v's audio field (the audio rides input.audio_url, and the row
+// takes no frame slot at all). dashScopeShapeNone covers the names the
+// table does not list: they carry none of the new vocabulary, and their
+// submits keep the first frame and nothing else, exactly as before this
+// vocabulary existed.
+type dashScopeRowShape int
+
+const (
+	dashScopeShapeNone dashScopeRowShape = iota
+	dashScopeShapeReference
+	dashScopeShapeDriving
+	dashScopeShapeAudioField
+)
+
+// dashScopeRowShapeOf classifies by the same prefixes the capability
+// table's rows carry — a row added there without a shape here, or the
+// reverse, fails the pin this package's tests hold between the two.
+func dashScopeRowShapeOf(providerModel string) dashScopeRowShape {
+	name := strings.ToLower(providerModel)
+	switch {
+	case strings.HasPrefix(name, "wan3.0-video"):
+		return dashScopeShapeReference
+	case strings.HasPrefix(name, "wan2.7-i2v"):
+		return dashScopeShapeDriving
+	case strings.HasPrefix(name, "wan2.7-t2v"):
+		return dashScopeShapeAudioField
+	}
+	return dashScopeShapeNone
+}
+
+// dashScopeRowSlots renders the named slots into the row's own wire
+// shape, in the order the row's page lists its types: the last frame,
+// then the reference kinds, each entry the official type-and-url pair.
+// The audio-field shape renders no media at all — its row's audio rides
+// the input field, handed back as audioURL, and the first carried audio
+// is the one it takes. An unlisted name renders nothing.
+func dashScopeRowSlots(req DashScopeSubmitRequest) (media []any, audioURL string) {
+	switch dashScopeRowShapeOf(req.Model) {
+	case dashScopeShapeReference:
+		if u := req.LastFrame.slotURL(); u != "" {
+			media = append(media, map[string]any{"type": "last_frame", "url": u})
+		}
+		for i := range req.ReferenceImages {
+			if u := req.ReferenceImages[i].slotURL(); u != "" {
+				media = append(media, map[string]any{"type": "reference_image", "url": u})
+			}
+		}
+		for i := range req.ReferenceVideos {
+			if u := req.ReferenceVideos[i].slotURL(); u != "" {
+				media = append(media, map[string]any{"type": "reference_video", "url": u})
+			}
+		}
+		for i := range req.ReferenceAudios {
+			if u := req.ReferenceAudios[i].slotURL(); u != "" {
+				media = append(media, map[string]any{"type": "reference_audio", "url": u})
+			}
+		}
+	case dashScopeShapeDriving:
+		if u := req.LastFrame.slotURL(); u != "" {
+			media = append(media, map[string]any{"type": "last_frame", "url": u})
+		}
+		for i := range req.ReferenceAudios {
+			if u := req.ReferenceAudios[i].slotURL(); u != "" {
+				media = append(media, map[string]any{"type": "driving_audio", "url": u})
+			}
+		}
+	case dashScopeShapeAudioField:
+		for i := range req.ReferenceAudios {
+			if u := req.ReferenceAudios[i].slotURL(); u != "" {
+				audioURL = u
+				break
+			}
+		}
+	}
+	return media, audioURL
+}
+
+// dashScopeHasVisualMedia answers whether the submit carries media that
+// decides the aspect: a last frame, a reference image, or a reference
+// clip. Reference audio is not visual media — it guides the clip's
+// sound, not its shape — and the first frame is judged by the caller
+// through the normalized reference it already holds.
+func dashScopeHasVisualMedia(req DashScopeSubmitRequest) bool {
+	if req.LastFrame.slotURL() != "" {
+		return true
+	}
+	for i := range req.ReferenceImages {
+		if req.ReferenceImages[i].slotURL() != "" {
+			return true
+		}
+	}
+	for i := range req.ReferenceVideos {
+		if req.ReferenceVideos[i].slotURL() != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // EncodeDashScopeSubmit builds the native submit body for the model's
 // family.
 //
 // The ratio rule both families share: a text-to-video submit states the
-// aspect ratio it wants; an image-referenced one does not, because the
-// reference image decides the aspect and the upstream's ratio knob is
-// documented as ignored (or invalid) there.
+// aspect ratio it wants; a media-referenced one does not, because the
+// media decide the aspect and the upstream's ratio knob is documented as
+// ignored (or invalid) there. The media family's rule covers the whole
+// slot vocabulary — any visual slot decides the aspect, audio does not —
+// exactly as the first-frame rule always has.
 func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	family := DashScopeModelFamily(req.Model)
 	if family == DashScopeFamilyNone {
@@ -192,32 +333,64 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	if ref == "" && len(req.RefData) > 0 {
 		ref = dataURI(req.RefContentType, req.RefData)
 	}
+	row, listed := DashScopeModelCapability(req.Model)
 
 	// prompt_extend on is this gateway's standing choice (a short prompt
 	// paints a better picture expanded), and watermark off is the neutral
-	// delivery default. Both are the gateway's own knobs, not the
-	// caller's: the dialect exposes no field for them.
+	// delivery default — on only when the caller chose it and the row
+	// documents the knob, so an unlisted row keeps the standing false a
+	// caller's knob must not override.
+	watermark := false
+	if req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark {
+		watermark = true
+	}
 	params := map[string]any{
 		"resolution":    req.Resolution,
 		"prompt_extend": true,
-		"watermark":     false,
+		"watermark":     watermark,
 	}
 	if dashScopeTakesDuration(req.Model) {
 		params["duration"] = req.Duration
 	}
-	if ref == "" && req.Ratio != "" {
+	// generate_audio false is the one value the caller can choose that
+	// the upstream default does not already say; an explicit true rides
+	// silent exactly as an omitted one does.
+	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params.GenerateAudio {
+		params["audio"] = false
+	}
+	// The seed rides as the caller wrote it, the sentinel value included:
+	// the upstream reads -1 as "pick one yourself".
+	if req.Seed != nil && listed && row.Params.Seed {
+		params["seed"] = *req.Seed
+	}
+	referenced := ref != "" || (family == DashScopeFamilyMedia && dashScopeHasVisualMedia(req))
+	if !referenced && req.Ratio != "" {
 		params["ratio"] = req.Ratio
 	}
 
 	var input map[string]any
 	switch family {
 	case DashScopeFamilyMedia:
-		// wan2.7 and newer: input.prompt with the reference, when there is
-		// one, as a typed input.media[] entry — the flat form the
-		// image-to-video and wan3.0 references both document.
+		// wan2.7 and newer: input.prompt with the caller's media, when
+		// there is any, as typed input.media[] entries — the flat form the
+		// image-to-video and wan3.0 references both document — plus the
+		// row's own input fields (the text-to-video audio, the wan2.7
+		// negative prompt).
 		input = map[string]any{"prompt": req.Prompt}
+		var media []any
 		if ref != "" {
-			input["media"] = []any{map[string]any{"type": "first_frame", "url": ref}}
+			media = append(media, map[string]any{"type": "first_frame", "url": ref})
+		}
+		rowMedia, audioURL := dashScopeRowSlots(req)
+		media = append(media, rowMedia...)
+		if len(media) > 0 {
+			input["media"] = media
+		}
+		if audioURL != "" {
+			input["audio_url"] = audioURL
+		}
+		if req.NegativePrompt != nil && listed && row.Params.NegativePrompt {
+			input["negative_prompt"] = *req.NegativePrompt
 		}
 	case DashScopeFamilyLegacy:
 		input = map[string]any{"prompt": req.Prompt}

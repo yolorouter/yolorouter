@@ -164,12 +164,14 @@ type KlingSubmitRequest struct {
 	RefData []byte
 }
 
-// KlingReferenced reports whether an input reference carries an image the
-// first_frame slot can hold — the one judgment the endpoint choice and the
-// encoder's own body shape both answer from, so a reference that arrived
+// KlingReferenced reports whether the first-frame slot carries an image
+// the slot can hold — the one judgment the endpoint choice and the
+// encoder's own body shape both answer from, so a frame that arrived
 // present-but-empty routes and encodes as the text generation it is (the
-// wan and ark halves treat an empty reference the same way, silently).
-func KlingReferenced(ref *InputRef) bool {
+// wan and ark halves treat an empty frame the same way, silently). The
+// slot is the canonical first-frame spelling the parser rewrites the
+// input_reference alias into.
+func KlingReferenced(ref *FrameRef) bool {
 	if ref == nil {
 		return false
 	}

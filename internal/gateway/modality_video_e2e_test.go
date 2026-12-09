@@ -2625,3 +2625,206 @@ func TestVideoReferenceGate(t *testing.T) {
 		assertLocalRefusal(t, rig, w, "wan2.7-i2v generates video from a first frame image; the request carries none")
 	})
 }
+
+// TestDashScopeSlotsE2E drives the wan3.0 slot vocabulary end to end: the
+// orders the row's exclusivity allows reach the fake upstream in the
+// official shapes, a completed order settles by observation, and the
+// smart-duration order rides its sentinel verbatim.
+func TestDashScopeSlotsE2E(t *testing.T) {
+	rig := newVideoRig(t, "wan3.0-video")
+	rig.priceVideo(t, 0.5, nil)
+	rig.upstream.tasks["up-task-1"] = []string{
+		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":5}}`,
+	}
+	rig.upstream.tasks["up-task-3"] = []string{
+		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":9}}`,
+	}
+
+	// Order one: the tail frame and the seed ride the official shapes —
+	// a one-entry media array, the seed verbatim, the standing watermark
+	// false, and no ratio (the frame decides the aspect).
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"a cat","last_frame":{"image_url":"https://example.test/last.png"},"seed":42}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body is not JSON: %v", err)
+	}
+	input := sent["input"].(map[string]any)
+	media := input["media"].([]any)
+	if len(media) != 1 {
+		t.Fatalf("the tail frame must ride a one-entry media array, got %v", media)
+	}
+	entry := media[0].(map[string]any)
+	if entry["type"] != "last_frame" || entry["url"] != "https://example.test/last.png" {
+		t.Fatalf("the media entry shape is wrong: %v", entry)
+	}
+	params := sent["parameters"].(map[string]any)
+	if params["seed"] != float64(42) || params["watermark"] != false || params["duration"] != float64(4) {
+		t.Fatalf("the parameters are wrong: %v", params)
+	}
+	if _, ok := params["ratio"]; ok {
+		t.Fatal("a submit whose frame decides the aspect must not state a ratio")
+	}
+
+	// Order two: the three reference kinds compose freely, in the order
+	// the page lists its types.
+	_, w = rig.submit(t, `{"model":"video-model","prompt":"a cat",
+		"reference_images":[{"image_url":"https://example.test/1.png"},{"image_url":"https://example.test/2.png"}],
+		"reference_videos":[{"video_url":"https://example.test/v.mp4"}],
+		"reference_audios":[{"audio_url":"https://example.test/a.wav"}]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reference submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body is not JSON: %v", err)
+	}
+	input = sent["input"].(map[string]any)
+	media = input["media"].([]any)
+	wantTypes := []any{"reference_image", "reference_image", "reference_video", "reference_audio"}
+	for i, entry := range media {
+		if entry.(map[string]any)["type"] != wantTypes[i] {
+			t.Fatalf("media entry %d = %v, want %v", i, entry, wantTypes[i])
+		}
+	}
+	params = sent["parameters"].(map[string]any)
+	if _, ok := params["seed"]; ok {
+		t.Fatal("an omitted seed must stay absent")
+	}
+
+	// Order three, the smart-duration one: the sentinel rides verbatim
+	// and the text submit states the aspect no media decides.
+	_, w = rig.submit(t, `{"model":"video-model","prompt":"a cat","seconds":-1}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("smart submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body is not JSON: %v", err)
+	}
+	if got := sent["parameters"].(map[string]any)["duration"]; got != float64(-1) {
+		t.Fatalf("the sentinel must ride verbatim, got %v", got)
+	}
+	if _, ok := sent["input"].(map[string]any)["media"]; ok {
+		t.Fatal("a text submit carries no media array")
+	}
+	var created struct {
+		ID      string `json:"id"`
+		Seconds string `json:"seconds"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Seconds != "-1" {
+		t.Fatalf("the job resource must echo the ask, got %v err=%v", created.Seconds, err)
+	}
+	smartID := created.ID
+
+	// Order one completes and settles by observation: five observed
+	// seconds at the 0.5 rate, billed once.
+	w = rig.poll(t, rig.key, mustJobID(t, rig, 1))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the first order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 2_500_000 {
+		t.Fatalf("observed seconds must settle once, spent=%d", spent)
+	}
+	// The smart order settles the same way, on its own observation.
+	w = rig.poll(t, rig.key, smartID)
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the smart order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 2_500_000+4_500_000 {
+		t.Fatalf("the smart order must settle at its observed length, spent=%d", spent)
+	}
+}
+
+// mustJobID reads the job id of the Nth submit order out of the log: the
+// orders share one request-log table and the rig mints ids in submit
+// order.
+func mustJobID(t *testing.T, rig *videoRig, n int) string {
+	t.Helper()
+	var rows []VideoTask
+	if err := rig.db.Model(&VideoTask{}).Order("created_at ASC, id ASC").Limit(n).Find(&rows).Error; err != nil {
+		t.Fatalf("read tasks: %v", err)
+	}
+	if len(rows) < n {
+		t.Fatalf("task row %d missing, have %d", n, len(rows))
+	}
+	return rows[n-1].ID
+}
+
+// TestSmartDurationReserve pins the sentinel's billing floor end to end:
+// the reservation prices the routed row's longest documented clip —
+// wan3.0's thirty seconds — while the wire ask rides as -1 and the bill
+// itself is decided by the observed length.
+func TestSmartDurationReserve(t *testing.T) {
+	rig := newVideoRig(t, "wan3.0-video")
+	rig.priceVideo(t, 0.5, nil)
+	rig.upstream.tasks["up-task-1"] = []string{
+		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":12}}`,
+	}
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var task VideoTask
+	if err := rig.db.Where("provider_task_id = ?", "up-task-1").First(&task).Error; err != nil {
+		t.Fatalf("task row missing: %v", err)
+	}
+	if task.Seconds != -1 {
+		t.Fatalf("the row must keep the ask verbatim, got %d", task.Seconds)
+	}
+	if task.EstimatedMicros != 15_000_000 {
+		t.Fatalf("the reservation must price the row's longest clip (30 × 0.5), got %d", task.EstimatedMicros)
+	}
+	rig.poll(t, rig.key, task.ID) // SUCCEEDED → settle
+	if spent := rig.keySpent(t); spent != 6_000_000 {
+		t.Fatalf("the bill must read the observed length (12 × 0.5), spent=%d", spent)
+	}
+}
+
+// TestSmartDurationRefusal pins the sentinel's per-model judgment: a row
+// that does not document the smart duration — and a name no table lists —
+// refuses the candidate locally with the sentinel's own sentence, before
+// anything is dialled.
+func TestSmartDurationRefusal(t *testing.T) {
+	for _, tc := range []struct{ model, wantWords string }{
+		{"wan2.7-t2v", "wan2.7-t2v does not support the smart duration; seconds -1 is not a length it can make"},
+		{"wan2.6-t2v", "wan2.6-t2v does not support the smart duration; seconds -1 is not a length it can make"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			rig := newVideoRig(t, tc.model)
+			_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
+			assertLocalRefusal(t, rig, w, tc.wantWords)
+			log := videoRequestLog(t, rig)
+			if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, tc.wantWords) {
+				t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+			}
+		})
+	}
+}
+
+// TestVideoGateMediaLimitsLeftToUpstream pins the judgment's edge: the
+// official per-media limits that are not counts or exclusivity — a
+// reference clip's duration, a file's size — are the upstream's to cut.
+// The gate assembles and submits the oversized ask, and the refusal the
+// caller sees is the upstream's own failure, never a gateway-local one.
+func TestVideoGateMediaLimitsLeftToUpstream(t *testing.T) {
+	rig := newVideoRig(t, "wan3.0-video")
+	rig.upstream.submits = []string{`{"code":"InvalidParameter","message":"reference video duration exceeds the limit"}`}
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+		"reference_videos":[{"video_url":"https://example.test/twenty-seconds.mp4"}]}`)
+	if rig.upstream.submitHits != 1 {
+		t.Fatalf("the oversized reference must reach the upstream, hits=%d", rig.upstream.submitHits)
+	}
+	if !strings.Contains(string(rig.upstream.lastSubmitBody), "https://example.test/twenty-seconds.mp4") {
+		t.Fatalf("the reference clip must ride the submit whole: %s", rig.upstream.lastSubmitBody)
+	}
+	// The upstream's refusal is the existing upstream-failure semantics —
+	// the kernel's own wording of the upstream status, never a
+	// gateway-local slot refusal.
+	if !strings.Contains(w.Body.String(), "upstream returned status 400") {
+		t.Fatalf("the caller face must be the upstream failure, got %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "no_route_supports_request") {
+		t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
+	}
+}

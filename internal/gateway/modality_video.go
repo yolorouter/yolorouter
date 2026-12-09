@@ -3,15 +3,17 @@ package gateway
 // The video modality: the caller-facing half of the OpenAI Videos job
 // dialect over the wan task dialect. The door parses and judges the
 // caller's ask against the API's own vocabulary; here the payload picks
-// candidates through five per-candidate gates — the dialect and model a
-// base speaks, how the mapping bills, whether the request's reference
-// image matches what the model generates from, and whether the requested
-// resolution tier and clip length sit inside the model's documented range
-// — submits on the kernel's wire, and turns an accepted task into a
-// durable row plus the queued job resource the caller polls. Settlement is
-// permanently absent from the submit request: a video bill is decided when
-// a completed job is observed, not when the job is accepted, so
-// FinalizeUsage is nil on this path by design rather than by omission.
+// candidates through per-candidate gates — the dialect and model a base
+// speaks, how the mapping bills, whether the request's reference image
+// matches what the model generates from, whether the requested
+// resolution tier and clip length sit inside the model's documented
+// range, and which of the named slots and submit parameters the model's
+// own page documents — submits on the kernel's wire, and turns an
+// accepted task into a durable row plus the queued job resource the
+// caller polls. Settlement is permanently absent from the submit request:
+// a video bill is decided when a completed job is observed, not when the
+// job is accepted, so FinalizeUsage is nil on this path by design rather
+// than by omission.
 
 import (
 	"context"
@@ -71,12 +73,11 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	// The dialect's vocabulary is judged here rather than parsed away: a
 	// caller who asks for 40 seconds or a size that parses as nothing
 	// must learn the vocabulary's edges, not receive a silently
-	// different clip. The parse vocabulary now carries the smart-duration
-	// sentinel, but which models may be asked for it is a per-model
-	// judgment the candidate walk does not carry yet — until that wiring
-	// lands, the sentinel keeps refusing here exactly as before, so no
-	// request the old vocabulary refused gets newly through.
-	if req.Seconds != 0 && (!videos.ValidSeconds(req.Seconds) || req.Seconds == videos.SmartSeconds) {
+	// different clip. The smart-duration sentinel rides past this gate
+	// on purpose — the vocabulary defines the value, and whether a model
+	// may be asked for it is the per-model judgment the candidate walk
+	// makes.
+	if req.Seconds != 0 && !videos.ValidSeconds(req.Seconds) {
 		return nil, &Rejection{
 			Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
 			Message:    "seconds must be an integer from 1 to 30",
@@ -113,7 +114,7 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	// the exact gate in Create still runs.
 	if videoTasks != nil {
 		if err := videoTasks.PrecheckBudget(ctx, in.APIKeyID, req.Model, payload.effectiveSize(),
-			payload.effectiveSeconds(), carriesReference(req.InputReference)); err != nil {
+			payload.effectiveSeconds(), carriesReference(req.FirstFrame)); err != nil {
 			var budget *BudgetExceededError
 			if errors.As(err, &budget) {
 				return nil, &Rejection{
@@ -275,9 +276,14 @@ func videoRefusal(reason string) CandidateVerdict {
 // carriesReference answers whether the parsed request actually carries a
 // reference image a submit would hold: a reference that arrived
 // present-but-empty is the text generation it is on every dialect's wire,
-// so the reference gate judges content, not the key's presence. (A file_id
-// reference never reaches here — the door refuses it first.)
-func carriesReference(ref *videos.InputRef) bool {
+// so the reference gate judges content, not the key's presence. The read
+// is the canonical first-frame slot — the parser rewrites the
+// input_reference alias into it, so both spellings answer alike — and
+// the same content predicate the slot census counts with, so the range
+// gate and the slot gates can never disagree about whether a frame rode
+// in. (A file_id reference never reaches here — the door refuses it
+// first.)
+func carriesReference(ref *videos.FrameRef) bool {
 	if ref == nil {
 		return false
 	}
@@ -290,10 +296,14 @@ func carriesReference(ref *videos.InputRef) bool {
 // with. The gates order from "is this even a candidate of ours" to the
 // finest capability facts, so a refusal names the outermost problem first.
 //
-// The capability gates (reference, tier, seconds) judge only a model the
-// capability tables list: a name no row covers — an inference endpoint id,
-// an older family — passes through unjudged for the upstream to answer,
-// exactly as it always has.
+// The range gates (reference, tier, seconds) judge only a model the
+// capability tables list: a name no row covers — an inference endpoint
+// id, an older family — passes the range unjudged for the upstream to
+// answer, exactly as it always has. The slot and parameter gates run for
+// every candidate regardless: the rows that declare the vocabulary judge
+// it, and the rows that do not declare it refuse the shapes this
+// vocabulary added, because no construction layer assembles them for an
+// undeclared row.
 func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	// Gate 1 — dialect and model: the request must be submittable in a task
 	// dialect this build speaks, to a model that dialect can encode.
@@ -334,7 +344,16 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	default:
 		return videoRefusal(fmt.Sprintf(billingModeUnsupported, mode))
 	}
-	// Gates 3 to 5 — reference image, resolution tier, clip length — read
+	// Gate 3 — the smart-duration sentinel, judged for every candidate,
+	// listed or not: a name no table lists has no document to lean on,
+	// and a listed row that does not document the sentinel refuses the
+	// ask with the sentinel's own verdict. The door let the value through
+	// because the vocabulary defines it; the walk is where the per-model
+	// judgment lives.
+	if p.effectiveSeconds() == videos.SmartSeconds && !capability.SupportsSmartDuration() {
+		return videoRefusal(videos.SmartDurationRefusal(cand.ProviderModelName))
+	}
+	// Gates 4 to 6 — reference image, resolution tier, clip length — read
 	// the model's documented range through the one judge the task domain's
 	// budget precheck reads too: the range-gate span of the two answers is
 	// a single judgment, so a candidate this walk refuses for its range is
@@ -345,21 +364,40 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	if listed {
 		tier, _ := videos.TierForSize(p.effectiveSize())
 		if reason, ok := capability.RangeRefusal(cand.ProviderModelName, tier,
-			p.effectiveSeconds(), carriesReference(p.req.InputReference)); !ok {
+			p.effectiveSeconds(), carriesReference(p.req.FirstFrame)); !ok {
 			return videoRefusal(reason)
 		}
 	}
-	// Gate 6 — representable reservation: the candidate's own price at the
-	// resolution tier this request folds to, over the effective seconds,
-	// must fit the money column. A candidate it cannot hold is skipped
-	// before the upstream sees the submit — the walk moves on to whatever
-	// healthy alternative the mapping has, and the chain's terminal answer
-	// (the door's certain precheck, or this walk's own exhausted 400) is
-	// where the caller hears the overflow. An unpriced candidate prices
-	// nothing here and stays counted, the same lean the budget precheck
-	// takes.
+	// Gate 7 — the named slots, judged for every candidate: a declared row
+	// judges its counts and its frame-versus-reference exclusivity; an
+	// undeclared row refuses the slots this vocabulary added, which no
+	// construction layer assembles for it — carrying one would drop it
+	// silently on the way upstream.
+	if reason, ok := capability.SlotRefusal(cand.ProviderModelName, p.req); !ok {
+		return videoRefusal(reason)
+	}
+	// Gate 8 — the submit parameters: a declared row judges its set, and
+	// an undeclared row refuses a non-default knob of the new vocabulary
+	// with the slot refusal's own sentence — no capability range is
+	// registered to carry it, and no construction layer assembles it. A
+	// default-equal value, and a request carrying none of the new
+	// vocabulary, ride exactly as they always have.
+	if reason, ok := capability.ParamRefusal(cand.ProviderModelName, p.req); !ok {
+		return videoRefusal(reason)
+	}
+	// Gate 9 — representable reservation: the candidate's own price at the
+	// resolution tier this request folds to, over the seconds the
+	// reservation prices — the ask, or the routed row's longest documented
+	// clip when the ask is the smart-duration sentinel — must fit the
+	// money column. A candidate it cannot hold is skipped before the
+	// upstream sees the submit — the walk moves on to whatever healthy
+	// alternative the mapping has, and the chain's terminal answer (the
+	// door's certain precheck, or this walk's own exhausted 400) is where
+	// the caller hears the overflow. An unpriced candidate prices nothing
+	// here and stays counted, the same lean the budget precheck takes.
 	if tier, price, priced := videoTierPrice(cand, p.effectiveSize()); priced {
-		if _, fits := rows.ReserveMicros(NormalizeBillingMode(cand.BillingMode), tier, price, p.effectiveSeconds()); !fits {
+		if _, fits := rows.ReserveMicros(NormalizeBillingMode(cand.BillingMode), tier, price,
+			capability.ReserveSeconds(p.effectiveSeconds())); !fits {
 			return videoRefusal(pricingOverflowUnsupported)
 		}
 	}
@@ -369,10 +407,12 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	return CandidateVerdict{OK: true}
 }
 
-// attachReference carries the caller's input_reference onto a submit
+// attachReference carries the caller's first frame onto a submit
 // request's reference slots, whichever vendor's struct they live in —
-// the one block both dialect branches spelled verbatim.
-func attachReference(refURL *string, refData *[]byte, refContentType *string, ref *videos.InputRef) {
+// the one block both dialect branches spelled verbatim. The read is the
+// canonical first-frame slot the parser rewrites the input_reference
+// alias into.
+func attachReference(refURL *string, refData *[]byte, refContentType *string, ref *videos.FrameRef) {
 	if ref == nil {
 		return
 	}
@@ -427,7 +467,7 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 			Model: cand.ProviderModelName, Prompt: p.req.Prompt,
 			Resolution: resolution, Ratio: ratio, Duration: p.effectiveSeconds(),
 		}
-		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.InputReference)
+		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.FirstFrame)
 		encoded, err := videos.EncodeArkSubmit(submit)
 		if err != nil {
 			p.submitErr = err
@@ -450,7 +490,7 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		}
 		// Two slots, not attachReference's three: the kling dialect has no
 		// content-type slot — its bare-base64 payload carries none.
-		if ref := p.req.InputReference; ref != nil {
+		if ref := p.req.FirstFrame; ref != nil {
 			submit.RefURL = ref.ImageURL
 			if ref.File != nil {
 				submit.RefData = ref.File.Data
@@ -466,7 +506,7 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		// the same helper the encoder's body shape answers from — a
 		// present-but-empty reference is the text generation it is, on
 		// both sides of the wire.
-		call.Path = videos.KlingSubmitPath(cand.ProviderModelName, videos.KlingReferenced(p.req.InputReference))
+		call.Path = videos.KlingSubmitPath(cand.ProviderModelName, videos.KlingReferenced(p.req.FirstFrame))
 	case isMiniMaxBase(cand.BaseURL):
 		// The model rides in the body, so the size map needs it too: the
 		// vendor's resolution words are its own spellings, and a tier the
@@ -485,7 +525,7 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 		}
 		// All three slots: the dialect's data-URI spelling carries the
 		// content type inline, uploads keep theirs.
-		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.InputReference)
+		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.FirstFrame)
 		encoded, err := videos.EncodeMiniMaxSubmit(submit)
 		if err != nil {
 			p.submitErr = err
@@ -506,7 +546,19 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 			Model: cand.ProviderModelName, Prompt: p.req.Prompt,
 			Resolution: resolution, Ratio: ratio, Duration: p.effectiveSeconds(),
 		}
-		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.InputReference)
+		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.FirstFrame)
+		// The named slots and parameters ride whole; the dialect assembles
+		// the row's own wire shapes and leaves what the row does not carry
+		// out — the gates refused unsupported asks before this candidate
+		// could be picked.
+		submit.LastFrame = p.req.LastFrame
+		submit.ReferenceImages = p.req.ReferenceImages
+		submit.ReferenceVideos = p.req.ReferenceVideos
+		submit.ReferenceAudios = p.req.ReferenceAudios
+		submit.Watermark = p.req.Watermark
+		submit.GenerateAudio = p.req.GenerateAudio
+		submit.Seed = p.req.Seed
+		submit.NegativePrompt = p.req.NegativePrompt
 		encoded, err := videos.EncodeDashScopeSubmit(submit)
 		if err != nil {
 			p.submitErr = err

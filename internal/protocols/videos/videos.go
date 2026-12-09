@@ -301,6 +301,37 @@ func reconcileCreate(req *CreateRequest) error {
 	return nil
 }
 
+// The slot normalizers. A slot carries media under one of two spellings —
+// the URL the caller named, or the attached bytes as a data URI, the
+// content type sniffed when the part carried none — the first-frame
+// slot's own upload precedent, now one judgment for every slot. Empty
+// means the slot carried nothing, which is also how the gates' content
+// census reads presence: what the gates count is exactly what a submit
+// would carry.
+func (r *FrameRef) slotURL() string {
+	if r == nil {
+		return ""
+	}
+	return slotMedia(r.ImageURL, r.File)
+}
+
+func (r ImageRef) slotURL() string { return slotMedia(r.ImageURL, r.File) }
+func (r VideoRef) slotURL() string { return slotMedia(r.VideoURL, r.File) }
+func (r AudioRef) slotURL() string { return slotMedia(r.AudioURL, r.File) }
+
+// slotMedia is the shared body of the slot normalizers: a named URL
+// rides verbatim (a data URI the caller sent is a URL spelling too);
+// attached bytes become a data URI under the file's own content type.
+func slotMedia(url string, file *File) string {
+	if url != "" {
+		return url
+	}
+	if file != nil && len(file.Data) > 0 {
+		return dataURI(file.ContentType, file.Data)
+	}
+	return ""
+}
+
 // ParseCreateRequest decodes the routing-relevant fields of a create call
 // from either body shape: multipart/form-data (what the official SDK
 // always sends) or JSON (what thin clients send). Unknown fields are

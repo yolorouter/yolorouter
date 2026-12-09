@@ -499,16 +499,16 @@ func TestKlingReferenced(t *testing.T) {
 	if KlingReferenced(nil) {
 		t.Fatal("no reference is not referenced")
 	}
-	if KlingReferenced(&InputRef{}) {
+	if KlingReferenced(&FrameRef{}) {
 		t.Fatal("a present-but-empty reference is the text generation it is")
 	}
-	if !KlingReferenced(&InputRef{ImageURL: "https://x/1.png"}) {
+	if !KlingReferenced(&FrameRef{ImageURL: "https://x/1.png"}) {
 		t.Fatal("a URL reference is referenced")
 	}
-	if !KlingReferenced(&InputRef{File: &File{Data: []byte{1}}}) {
+	if !KlingReferenced(&FrameRef{File: &File{Data: []byte{1}}}) {
 		t.Fatal("an uploaded-bytes reference is referenced")
 	}
-	if KlingReferenced(&InputRef{File: &File{}}) {
+	if KlingReferenced(&FrameRef{File: &File{}}) {
 		t.Fatal("a file part with no bytes is not a reference")
 	}
 }
