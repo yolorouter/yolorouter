@@ -3138,3 +3138,317 @@ func TestVideoSlotAndParamRefusalsReachTheAttemptRecord(t *testing.T) {
 		})
 	}
 }
+
+// TestKlingHDR drives the HDR knob end to end: the 4.0 row's page bounds
+// the dynamic range to its two large tiers, so a 720p ask carrying HDR
+// refuses the candidate locally in the official bound's own words, the
+// 1080p ask rides settings.dynamic_range=hdr, false and omitted keep the
+// standing body, and the rows whose pages spell no dynamic_range field
+// refuse the ask at the parameter gate.
+func TestKlingHDR(t *testing.T) {
+	t.Run("720p with HDR refuses the candidate", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","hdr":true}`)
+		want := "kling-4.0 supports HDR only on the 1080P and 4K tiers; 720P video is a tier its page leaves out of HDR"
+		assertLocalRefusal(t, rig, w, want)
+		if spent := rig.keySpent(t); spent != 0 {
+			t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+		}
+		log := videoRequestLog(t, rig)
+		if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, want) {
+			t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+		}
+	})
+	t.Run("an explicit 720p size with HDR refuses too", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","size":"1280x720","hdr":true}`)
+		assertLocalRefusal(t, rig, w, "720P video is a tier its page leaves out of HDR")
+	})
+	t.Run("1080p carries HDR onto the wire", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		rig.priceVideo(t, 0.5, nil)
+		rig.upstream.klingTasks["kling-task-1"] = []string{
+			`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"4"}]}]}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","size":"1920x1080","hdr":true}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if rig.upstream.lastSubmitPath != "/text-to-video/kling-4.0" {
+			t.Fatalf("submit path = %q, want the version-in-path route", rig.upstream.lastSubmitPath)
+		}
+		var sent struct {
+			Settings struct {
+				Resolution   string `json:"resolution"`
+				AspectRatio  string `json:"aspect_ratio"`
+				Duration     int    `json:"duration"`
+				DynamicRange string `json:"dynamic_range"`
+			} `json:"settings"`
+			Options any `json:"options"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+		}
+		if sent.Settings.Resolution != "1080p" || sent.Settings.DynamicRange != "hdr" || sent.Settings.Duration != 4 || sent.Settings.AspectRatio != "16:9" {
+			t.Fatalf("settings wrong: %s", rig.upstream.lastSubmitBody)
+		}
+		if sent.Options != nil {
+			t.Fatalf("a submit without the watermark knob must keep the options block out: %s", rig.upstream.lastSubmitBody)
+		}
+		w = rig.poll(t, rig.key, jobIDOf(t, w))
+		if !strings.Contains(w.Body.String(), `"completed"`) {
+			t.Fatalf("the task must complete: %s", w.Body.String())
+		}
+		if spent := rig.keySpent(t); spent != 2_000_000 {
+			t.Fatalf("4s at 0.5 must settle 2,000,000, spent=%d", spent)
+		}
+	})
+	t.Run("false and omitted keep the knob off the wire", func(t *testing.T) {
+		for _, tc := range []struct{ name, body string }{
+			{"omitted", `{"model":"video-model","prompt":"p","size":"1920x1080"}`},
+			{"explicit false", `{"model":"video-model","prompt":"p","size":"1920x1080","hdr":false}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newVideoKlingRig(t, "kling-4.0")
+				_, w := rig.submit(t, tc.body)
+				if w.Code != http.StatusOK {
+					t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+				}
+				var sent struct {
+					Settings struct {
+						DynamicRange string `json:"dynamic_range"`
+					} `json:"settings"`
+				}
+				if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+					t.Fatalf("submit body: %v", err)
+				}
+				if sent.Settings.DynamicRange != "" {
+					t.Fatalf("a default HDR ask must keep dynamic_range out: %s", rig.upstream.lastSubmitBody)
+				}
+			})
+		}
+	})
+	t.Run("rows without the knob refuse the ask", func(t *testing.T) {
+		for _, tc := range []struct{ model, wantWords string }{
+			{"kling-4.0-flash", "kling-4.0-flash takes no hdr parameter"},
+			{"kling-3.0", "kling-3.0 takes no hdr parameter"},
+		} {
+			t.Run(tc.model, func(t *testing.T) {
+				rig := newVideoKlingRig(t, tc.model)
+				_, w := rig.submit(t, `{"model":"video-model","prompt":"p","hdr":true}`)
+				assertLocalRefusal(t, rig, w, tc.wantWords)
+			})
+		}
+	})
+}
+
+// TestKlingWatermark drives the watermark knob end to end: an explicit
+// true rides the options block the pages spell — watermark_info.enabled —
+// on every kling row, and false and omitted keep the options block out
+// exactly as the start always rode, callback and external-id knobs
+// staying out with it.
+func TestKlingWatermark(t *testing.T) {
+	type submitShape struct {
+		Settings map[string]any `json:"settings"`
+		Options  *struct {
+			CallbackURL    any `json:"callback_url"`
+			ExternalTaskID any `json:"external_task_id"`
+			WatermarkInfo  *struct {
+				Enabled *bool `json:"enabled"`
+			} `json:"watermark_info"`
+		} `json:"options"`
+	}
+	decode := func(t *testing.T, rig *videoRig) submitShape {
+		t.Helper()
+		var sent submitShape
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+		}
+		return sent
+	}
+
+	t.Run("true rides the options block", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","watermark":true}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		sent := decode(t, rig)
+		if sent.Options == nil || sent.Options.WatermarkInfo == nil || sent.Options.WatermarkInfo.Enabled == nil || !*sent.Options.WatermarkInfo.Enabled {
+			t.Fatalf("watermark true must ride options.watermark_info.enabled: %s", rig.upstream.lastSubmitBody)
+		}
+		if sent.Options.CallbackURL != nil || sent.Options.ExternalTaskID != nil {
+			t.Fatalf("the other options knobs must stay out: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+	t.Run("false keeps the options block out", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","watermark":false}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if sent := decode(t, rig); sent.Options != nil {
+			t.Fatalf("watermark false must keep the options block out: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+	t.Run("omitted keeps the options block out", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-3.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		if sent := decode(t, rig); sent.Options != nil {
+			t.Fatalf("an omitted watermark must keep the options block out: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+	t.Run("the 3.0 row rides it too", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-3.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","watermark":true}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		sent := decode(t, rig)
+		if sent.Options == nil || sent.Options.WatermarkInfo == nil || sent.Options.WatermarkInfo.Enabled == nil || !*sent.Options.WatermarkInfo.Enabled {
+			t.Fatalf("the 3.0 row's watermark true must ride the options block: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+}
+
+// TestKlingParamRefusal drives the kling rows' parameter judgment end to
+// end: no kling page spells an audio switch, a seed, a negative prompt,
+// or the smart duration, so each non-default ask refuses the candidate
+// locally with the row's own sentence — while the audio default's own
+// restatement rides exactly as silence always has.
+func TestKlingParamRefusal(t *testing.T) {
+	for _, tc := range []struct{ name, body, wantWords string }{
+		{
+			name:      "generate_audio false",
+			body:      `{"model":"video-model","prompt":"p","generate_audio":false}`,
+			wantWords: "kling-4.0 takes no generate_audio parameter",
+		},
+		{
+			name:      "seed",
+			body:      `{"model":"video-model","prompt":"p","seed":42}`,
+			wantWords: "kling-4.0 takes no seed parameter",
+		},
+		{
+			name:      "negative_prompt",
+			body:      `{"model":"video-model","prompt":"p","negative_prompt":"blurry"}`,
+			wantWords: "kling-4.0 takes no negative_prompt parameter",
+		},
+		{
+			name:      "the smart duration",
+			body:      `{"model":"video-model","prompt":"p","seconds":-1}`,
+			wantWords: "kling-4.0 does not support the smart duration; seconds -1 is not a length it can make",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newVideoKlingRig(t, "kling-4.0")
+			_, w := rig.submit(t, tc.body)
+			assertLocalRefusal(t, rig, w, tc.wantWords)
+			if spent := rig.keySpent(t); spent != 0 {
+				t.Fatalf("a refused submit must bill nothing, spent=%d", spent)
+			}
+			log := videoRequestLog(t, rig)
+			if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, tc.wantWords) {
+				t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+			}
+		})
+	}
+	t.Run("an explicit generate_audio true is the default's restatement and rides", func(t *testing.T) {
+		rig := newVideoKlingRig(t, "kling-4.0")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","generate_audio":true}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent map[string]any
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if _, ok := sent["generate_audio"]; ok {
+			t.Fatalf("an explicit true must ride silent exactly as an omitted one: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+}
+
+// TestKlingSlotsE2E drives the 4.0 row's multi-keyframe vocabulary end to
+// end: one order carrying the first frame, two ordered middle frames, the
+// tail frame, HDR and the watermark rides the image route with its
+// contents[] in the order the vendor's page pins — prompt, first frame,
+// the middle run in play order, the tail — the settings block stating the
+// 1080p tier's dynamic range and no aspect for the frames to decide, and
+// the order settles by observation once.
+func TestKlingSlotsE2E(t *testing.T) {
+	rig := newVideoKlingRig(t, "kling-4.0")
+	rig.priceVideo(t, 0.5, nil)
+	rig.upstream.klingTasks["kling-task-1"] = []string{
+		`{"code":0,"data":[{"id":"kling-task-1","status":"succeeded","outputs":[{"type":"video","url":"` + rig.server.URL + `/media/v.mp4","duration":"6"}]}]}`,
+	}
+	rig.upstream.media["/media/v.mp4"] = "kling-mp4-bytes"
+
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"a cat walks, turns, and leaves",
+		"size":"1920x1080","seconds":6,
+		"first_frame":{"image_url":"https://example.test/first.png"},
+		"middle_frames":[{"image_url":"https://example.test/m1.png"},{"image_url":"https://example.test/m2.png"}],
+		"last_frame":{"image_url":"https://example.test/last.png"},
+		"hdr":true,"watermark":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	if rig.upstream.lastSubmitPath != "/image-to-video/kling-4.0" {
+		t.Fatalf("a frame-carrying submit must ride the image-to-video route, got %q", rig.upstream.lastSubmitPath)
+	}
+	var sent struct {
+		Contents []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"contents"`
+		Settings struct {
+			Resolution   string `json:"resolution"`
+			AspectRatio  string `json:"aspect_ratio"`
+			Duration     int    `json:"duration"`
+			DynamicRange string `json:"dynamic_range"`
+		} `json:"settings"`
+		Options *struct {
+			WatermarkInfo *struct {
+				Enabled *bool `json:"enabled"`
+			} `json:"watermark_info"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+	}
+	wantTypes := []string{"prompt", "first_frame", "middle_frame", "middle_frame", "last_frame"}
+	wantURLs := []string{"", "https://example.test/first.png", "https://example.test/m1.png", "https://example.test/m2.png", "https://example.test/last.png"}
+	if len(sent.Contents) != len(wantTypes) {
+		t.Fatalf("contents length = %d, want %d: %s", len(sent.Contents), len(wantTypes), rig.upstream.lastSubmitBody)
+	}
+	for i := range sent.Contents {
+		if sent.Contents[i].Type != wantTypes[i] || sent.Contents[i].URL != wantURLs[i] {
+			t.Fatalf("contents[%d] = %s/%s, want %s/%s: %s", i, sent.Contents[i].Type, sent.Contents[i].URL, wantTypes[i], wantURLs[i], rig.upstream.lastSubmitBody)
+		}
+	}
+	if sent.Contents[0].Text != "a cat walks, turns, and leaves" {
+		t.Fatalf("the prompt must ride the first contents entry: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Settings.Resolution != "1080p" || sent.Settings.DynamicRange != "hdr" || sent.Settings.Duration != 6 || sent.Settings.AspectRatio != "" {
+		t.Fatalf("settings wrong: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Options == nil || sent.Options.WatermarkInfo == nil || sent.Options.WatermarkInfo.Enabled == nil || !*sent.Options.WatermarkInfo.Enabled {
+		t.Fatalf("watermark true must ride options.watermark_info.enabled: %s", rig.upstream.lastSubmitBody)
+	}
+
+	// The delivered clip settles the order: six observed seconds at the
+	// 0.5 rate, billed once, and the content proxy serves the clip.
+	w = rig.poll(t, rig.key, jobIDOf(t, w))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the order must complete: %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 3_000_000 {
+		t.Fatalf("6s at 0.5 must settle 3,000,000, spent=%d", spent)
+	}
+	if w := rig.content(t, mustJobID(t, rig, 1)); w.Code != http.StatusOK || w.Body.String() != "kling-mp4-bytes" {
+		t.Fatalf("content proxy wrong: %d %q", w.Code, w.Body.String())
+	}
+}

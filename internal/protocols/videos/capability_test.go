@@ -514,13 +514,13 @@ func TestReferencedSubmitOmitsRatio(t *testing.T) {
 // caps (wan3.0 one frame of each kind plus ten/five/five references,
 // frames and references mutually exclusive; the wan2.7 text-to-video row
 // its one audio input; the image-to-video row its frames and one driving
-// audio), the kling and minimax rows predate the vocabulary with
-// undeclared sets — the ark rows' own caps are their dialect file's pin
-// — and the shared judge refuses an unsupported slot, a passed cap, and
-// — on an undeclared row — any of the slots this vocabulary added, which
-// no construction layer assembles for it. first_frame is exempt from
-// that last arm: it is the input_reference channel's canonical spelling,
-// the reference gate's own judgment.
+// audio), the minimax rows predate the vocabulary with undeclared sets
+// — the ark and kling rows' own caps are their dialect files' pins — and
+// the shared judge refuses an unsupported slot, a passed cap, and — on
+// an undeclared row — any of the slots this vocabulary added, which no
+// construction layer assembles for it. first_frame is exempt from that
+// last arm: it is the input_reference channel's canonical spelling, the
+// reference gate's own judgment.
 func TestCapabilitySlots(t *testing.T) {
 	cases := []struct {
 		model  string
@@ -552,12 +552,11 @@ func TestCapabilitySlots(t *testing.T) {
 			t.Errorf("%q slot range = %+v, want %+v", tc.model, *capability.Slots, tc.want)
 		}
 	}
-	// The kling and minimax rows have not carried the vocabulary yet: no
-	// slot set, no parameter set, and the shared billing-side lookup
-	// answers the same rows by the committed name alone.
-	for _, model := range []string{
-		"kling-4.0", "kling-3.0-turbo", "MiniMax-H3-Max",
-	} {
+	// The kling rows carry their own sets now — their dialect file pins
+	// them — and the minimax rows still predate the vocabulary: no slot
+	// set, no parameter set, and the shared billing-side lookup answers
+	// the same rows by the committed name alone.
+	for _, model := range []string{"MiniMax-H3-Max"} {
 		capability, listed := ModelCapabilityByName(model)
 		if !listed {
 			t.Fatalf("the billing-side lookup must list %q", model)
@@ -648,14 +647,21 @@ func TestCapabilitySlots(t *testing.T) {
 		t.Errorf("present-but-empty slots are no slots, got %q", reason)
 	}
 
+	// A declared row takes the slots its own page documents: the kling
+	// 4.0 row's tail frame passes where its undeclared past refused it.
+	kling40, _ := KlingModelCapability("kling-4.0")
+	if _, ok := kling40.SlotRefusal("kling-4.0", lastOnly); !ok {
+		t.Error("the kling 4.0 row takes a last frame")
+	}
+
 	// An undeclared row refuses exactly the slots this vocabulary added,
 	// with the gateway's own verdict — first_frame exempt.
-	kling, _ := KlingModelCapability("kling-4.0")
-	if reason, ok := kling.SlotRefusal("kling-4.0", lastOnly); ok ||
-		reason != "kling-4.0 has no documented last_frame slot this gateway can carry" {
+	minimax, _ := MiniMaxModelCapability("MiniMax-H3")
+	if reason, ok := minimax.SlotRefusal("MiniMax-H3", lastOnly); ok ||
+		reason != "MiniMax-H3 has no documented last_frame slot this gateway can carry" {
 		t.Errorf("undeclared slot verdict = %q,%v", reason, ok)
 	}
-	if _, ok := kling.SlotRefusal("kling-4.0", &CreateRequest{FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"}}); !ok {
+	if _, ok := minimax.SlotRefusal("MiniMax-H3", &CreateRequest{FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"}}); !ok {
 		t.Error("first_frame is the alias channel's canonical spelling; an undeclared row must not refuse it")
 	}
 }
@@ -721,20 +727,44 @@ func TestCapabilityParams(t *testing.T) {
 	if _, ok := wan3.ParamRefusal("wan3.0-video", &CreateRequest{Watermark: flag(true), Seed: seed(-1)}); !ok {
 		t.Error("wan3.0 takes the watermark knob and the seed sentinel")
 	}
+	// A declared row refuses the knobs its own page never had, naming the
+	// field, and takes the ones it does: the kling 4.0 row documents the
+	// watermark and the HDR knobs, and no seed, negative prompt, or audio
+	// switch anywhere.
+	kling, _ := KlingModelCapability("kling-4.0")
+	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Seed: seed(42)}); ok ||
+		reason != "kling-4.0 takes no seed parameter" {
+		t.Errorf("kling seed verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{GenerateAudio: flag(false)}); ok ||
+		reason != "kling-4.0 takes no generate_audio parameter" {
+		t.Errorf("kling generate_audio verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{NegativePrompt: text("blurry")}); ok ||
+		reason != "kling-4.0 takes no negative_prompt parameter" {
+		t.Errorf("kling negative prompt verdict = %q,%v", reason, ok)
+	}
+	if _, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(true), HDR: flag(true)}); !ok {
+		t.Error("the kling 4.0 row takes its watermark and HDR knobs")
+	}
+	if _, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
+		t.Error("default-equal values must ride as the default does on a declared row too")
+	}
+
 	// An undeclared row has no capability range registered to carry the
 	// new inputs: a non-default knob refuses in the slot verdict's own
 	// sentence family, while a default-equal value rides exactly as the
 	// default does.
-	kling, _ := KlingModelCapability("kling-4.0")
-	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Seed: seed(42), GenerateAudio: flag(false)}); ok ||
-		reason != "kling-4.0 has no documented generate_audio parameter this gateway can carry" {
+	minimax, _ := MiniMaxModelCapability("MiniMax-H3")
+	if reason, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Seed: seed(42), GenerateAudio: flag(false)}); ok ||
+		reason != "MiniMax-H3 has no documented generate_audio parameter this gateway can carry" {
 		t.Errorf("undeclared knob verdict = %q,%v", reason, ok)
 	}
-	if reason, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(true)}); ok ||
-		reason != "kling-4.0 has no documented watermark parameter this gateway can carry" {
+	if reason, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Watermark: flag(true)}); ok ||
+		reason != "MiniMax-H3 has no documented watermark parameter this gateway can carry" {
 		t.Errorf("undeclared watermark verdict = %q,%v", reason, ok)
 	}
-	if _, ok := kling.ParamRefusal("kling-4.0", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
+	if _, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
 		t.Error("default-equal values on an undeclared row must ride as the default does")
 	}
 

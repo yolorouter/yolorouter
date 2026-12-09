@@ -85,7 +85,16 @@ func KlingModelSupported(providerModel string) bool {
 // 9:16 portrait spelling too) and runs three to fifteen seconds by the
 // whole second; the 4.0 pair spells the four-word full aspect set, 4.0
 // running three to thirty seconds and flash three to twenty.
-// Resolution words are Kling's own lowercase.
+// Resolution words are Kling's own lowercase. The slot and parameter
+// sets are the pages' own: every row carries its first frame (flash and
+// turbo first-frame-only by their own words — turbo's page says so in
+// terms), the 4.0 and 3.0 rows carry the tail frame, only the 4.0 row
+// takes the ordered middle frames its multi-keyframe page documents,
+// and the watermark knob rides every row while the dynamic-range knob
+// rides the 4.0 row alone — its page is the only one that spells a
+// dynamic_range field. Kling names no reference slots, no seed, no
+// negative prompt, and no smart duration anywhere, so no row declares
+// them and the walks refuse the asks.
 var klingCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"kling-4.0-flash"},
@@ -94,6 +103,8 @@ var klingCapabilities = []capabilityEntry{
 			MinSeconds:      3, MaxSeconds: 20,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots:      &SlotRange{FirstFrame: 1},
+			Params:     &ParamSet{Watermark: true},
 		},
 	},
 	{
@@ -103,6 +114,8 @@ var klingCapabilities = []capabilityEntry{
 			MinSeconds:      3, MaxSeconds: 30,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, MiddleFrames: 10},
+			Params:     &ParamSet{Watermark: true, HDR: true},
 		},
 	},
 	{
@@ -112,6 +125,8 @@ var klingCapabilities = []capabilityEntry{
 			MinSeconds:      3, MaxSeconds: 15,
 			Aspects:    aspectSetKling,
 			References: ReferenceOptional,
+			Slots:      &SlotRange{FirstFrame: 1},
+			Params:     &ParamSet{Watermark: true},
 		},
 	},
 	{
@@ -121,6 +136,8 @@ var klingCapabilities = []capabilityEntry{
 			MinSeconds:      3, MaxSeconds: 15,
 			Aspects:    aspectSetKling,
 			References: ReferenceOptional,
+			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1},
+			Params:     &ParamSet{Watermark: true},
 		},
 	},
 }
@@ -146,9 +163,9 @@ func MapKlingSize(providerModel, dialectSize string) (resolution, ratio string, 
 
 // KlingSubmitRequest is one video submit, already mapped: resolution and
 // ratio came from MapKlingSize, duration is the dialect's seconds
-// verbatim. Reference is the caller's input_reference already resolved to
-// bytes or a URL — at most one of the two is set; a submit without one is
-// a text generation.
+// verbatim. RefURL/RefData is the caller's first frame — a URL or data
+// URI, or the uploaded-file bytes; a submit whose frame slots all arrive
+// empty is a text generation.
 type KlingSubmitRequest struct {
 	Model      string
 	Prompt     string
@@ -162,26 +179,65 @@ type KlingSubmitRequest struct {
 	// payload carries no content type, hence no RefContentType twin here.
 	RefURL  string
 	RefData []byte
+
+	// The named frame slots the walk approved, in the caller's own
+	// spellings: the tail frame and the ordered middle frames, whose
+	// entries append to contents[] after the first frame in the order the
+	// vendor's page pins — first, then the middle run in play order, then
+	// the tail. Each normalizes through the first-frame slot's own
+	// spelling: a named URL verbatim, a data URI stripped to bare base64,
+	// uploaded bytes as bare base64. The rows whose pages document no
+	// such slot assemble none of them, and the walk refused the ask
+	// before this submit was ever built.
+	LastFrame    *FrameRef
+	MiddleFrames []FrameRef
+
+	// The parameters, pointers exactly as the parse carries them: nil
+	// means not sent, and the assembly forwards an explicit true only on
+	// the row whose page documents the knob — watermark into the options
+	// block, HDR into the settings block — keeping silent otherwise, so
+	// the standing defaults ride exactly as they always have.
+	Watermark *bool
+	HDR       *bool
 }
 
-// KlingReferenced reports whether the first-frame slot carries an image
-// the slot can hold — the one judgment the endpoint choice and the
-// encoder's own body shape both answer from, so a frame that arrived
-// present-but-empty routes and encodes as the text generation it is (the
-// wan and ark halves treat an empty frame the same way, silently). The
-// slot is the canonical first-frame spelling the parser rewrites the
-// input_reference alias into.
-func KlingReferenced(ref *FrameRef) bool {
+// klingFrameURL normalizes one named frame slot into the wire's url
+// field, through the first-frame slot's own normalizer: a named URL
+// verbatim, a data URI stripped to its bare base64 payload, uploaded
+// bytes as bare base64 directly. Empty means the slot carried nothing —
+// the same content reading the slot gates count with.
+func klingFrameURL(ref *FrameRef) string {
 	if ref == nil {
-		return false
+		return ""
 	}
 	var data []byte
 	if ref.File != nil {
 		data = ref.File.Data
 	}
-	// Delegates to the encoder's own reference normalizer, so the
-	// endpoint choice and the body shape answer from one judgment.
-	return klingReference(ref.ImageURL, data) != ""
+	return klingReference(ref.ImageURL, data)
+}
+
+// KlingSubmitReferenced reports whether the submit carries frame media
+// the kling wire can hold — the first-frame channel's image or any named
+// frame slot's — the one judgment the endpoint choice and the encoder's
+// own body shape both answer from, so a submit whose frames all arrived
+// present-but-empty routes and encodes as the text generation it is (the
+// wan and ark halves treat an empty frame the same way, silently). The
+// first-frame channel is the canonical spelling the parser rewrites the
+// input_reference alias into.
+func KlingSubmitReferenced(req KlingSubmitRequest) bool {
+	if klingReference(req.RefURL, req.RefData) != "" {
+		return true
+	}
+	if klingFrameURL(req.LastFrame) != "" {
+		return true
+	}
+	for i := range req.MiddleFrames {
+		if klingFrameURL(&req.MiddleFrames[i]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // KlingSubmitPath builds the submit route for a model: the image-to-video
@@ -195,32 +251,97 @@ func KlingSubmitPath(model string, referenced bool) string {
 }
 
 // EncodeKlingSubmit builds the native submit body. A text generation
-// states prompt and the full settings block; an image-referenced one
-// moves the prompt into contents[] beside the first_frame entry and
-// leaves aspect_ratio out of settings — the reference image decides the
-// aspect, exactly the ratio rule the other two dialects already follow.
+// states prompt and the full settings block; a frame-carrying one moves
+// the prompt into contents[] beside the frame entries and leaves
+// aspect_ratio out of settings — the frames decide the aspect, exactly
+// the ratio rule the other dialects already follow. The frame entries
+// ride in the order the vendor's page pins: the first frame through its
+// standing channel, then the middle frames in the order the caller
+// listed them, then the tail frame.
 //
-// options is omitted entirely: its three knobs (callback, external id,
-// watermark) all default to off/absent, and off is this gateway's stance.
+// The named slots and knobs assemble only what the row's own page
+// documents — a slot a row lacks rides nowhere and a knob it lacks keeps
+// the standing default, the walk's refusals being the caller face for
+// any ask those rows cannot serve. options is otherwise omitted
+// entirely: its callback and external-id knobs stay off, and the
+// watermark's enabled defaults to false, which is this gateway's stance.
 func EncodeKlingSubmit(req KlingSubmitRequest) ([]byte, error) {
 	if !KlingModelSupported(req.Model) {
 		return nil, fmt.Errorf("model %q is not one the kling video dialect knows", req.Model)
 	}
+	row, listed := KlingModelCapability(req.Model)
 	settings := map[string]any{"resolution": req.Resolution, "duration": req.Duration}
+	// HDR is the 4.0 row's own knob, and an explicit true is the one value
+	// the default does not already say: the settings block grows
+	// dynamic_range only when the caller chose it on the row that
+	// documents it. The tier bound the same page states is the walk's
+	// kling face — this assembly only ever spells what arrived legal.
+	if listed && row.Params != nil && row.Params.HDR && req.HDR != nil && *req.HDR {
+		settings["dynamic_range"] = "hdr"
+	}
 	var body map[string]any
-	if ref := klingReference(req.RefURL, req.RefData); ref == "" {
+	if !KlingSubmitReferenced(req) {
 		settings["aspect_ratio"] = req.Ratio
 		body = map[string]any{"prompt": req.Prompt, "settings": settings}
 	} else {
-		body = map[string]any{
-			"contents": []any{
-				map[string]any{"type": "prompt", "text": req.Prompt},
-				map[string]any{"type": "first_frame", "url": ref},
-			},
-			"settings": settings,
+		contents := []any{map[string]any{"type": "prompt", "text": req.Prompt}}
+		if ref := klingReference(req.RefURL, req.RefData); ref != "" {
+			contents = append(contents, map[string]any{"type": "first_frame", "url": ref})
+		}
+		if listed && row.Slots != nil {
+			if row.Slots.MiddleFrames > 0 {
+				for i := range req.MiddleFrames {
+					if u := klingFrameURL(&req.MiddleFrames[i]); u != "" {
+						contents = append(contents, map[string]any{"type": "middle_frame", "url": u})
+					}
+				}
+			}
+			if row.Slots.LastFrame > 0 {
+				if u := klingFrameURL(req.LastFrame); u != "" {
+					contents = append(contents, map[string]any{"type": "last_frame", "url": u})
+				}
+			}
+		}
+		body = map[string]any{"contents": contents, "settings": settings}
+	}
+	// The watermark's one wire shape is the options block the 4.0 page
+	// spells: watermark_info.enabled. On only when the caller chose it and
+	// the row documents the knob; absent otherwise, the standing default
+	// the body has always ridden with.
+	if listed && row.Params != nil && row.Params.Watermark && req.Watermark != nil && *req.Watermark {
+		body["options"] = map[string]any{
+			"watermark_info": map[string]any{"enabled": true},
 		}
 	}
 	return json.Marshal(body)
+}
+
+// klingHDRTierUnsupported is the HDR verdict: the vendor's own page bounds
+// the dynamic-range knob to its two large tiers — HDR is supported only
+// while the settings resolution is 1080p or 4k — so a smaller tier's HDR
+// ask is a combination the page does not offer, refused in the official
+// bound's own words rather than dialled into an upstream refusal.
+const klingHDRTierUnsupported = "%s supports HDR only on the 1080P and 4K tiers; %s video is a tier its page leaves out of HDR"
+
+// KlingHDRRefusal judges an explicit HDR ask against one kling row's
+// documented dynamic-range reach. The knob rides only on the row whose
+// page documents it — the 4.0 row; the other rows' own parameter verdicts
+// answer for them — and only on the 1080P and 4K tiers the page bounds it
+// to, so a 720p ask carrying HDR refuses the candidate here, per
+// candidate, before anything is dialled. A default or unset ask, and a
+// row without the knob, judge nothing.
+func KlingHDRRefusal(providerModel, tier string, hdr *bool) (string, bool) {
+	if hdr == nil || !*hdr {
+		return "", true
+	}
+	capability, listed := KlingModelCapability(providerModel)
+	if !listed || capability.Params == nil || !capability.Params.HDR {
+		return "", true
+	}
+	if tier == Tier1080P || tier == Tier4K {
+		return "", true
+	}
+	return fmt.Sprintf(klingHDRTierUnsupported, providerModel, tier), false
 }
 
 // klingReference normalizes the reference into the one field Kling's

@@ -386,6 +386,17 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 			return videoRefusal(reason)
 		}
 	}
+	// Gate 7's kling face — HDR's tier: this vendor's own page bounds the
+	// dynamic-range knob to its two large tiers, so a 720p ask carrying
+	// HDR is refused here, per candidate, in the official bound's own
+	// words instead of being dialled into an upstream refusal. The rows
+	// whose pages document no HDR knob answer at the parameter gate.
+	if isKlingBase(cand.BaseURL) {
+		tier, _ := videos.TierForSize(p.effectiveSize())
+		if reason, ok := videos.KlingHDRRefusal(cand.ProviderModelName, tier, p.req.HDR); !ok {
+			return videoRefusal(reason)
+		}
+	}
 	// Gate 8 — the submit parameters: a declared row judges its set, and
 	// an undeclared row refuses a non-default knob of the new vocabulary
 	// with the slot refusal's own sentence — no capability range is
@@ -516,17 +527,25 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 				submit.RefData = ref.File.Data
 			}
 		}
+		// The named frame slots and the two knobs ride whole; the dialect
+		// assembles the row's own wire shapes and leaves what the row does
+		// not carry out — the gates refused unsupported asks before this
+		// candidate could be picked.
+		submit.LastFrame = p.req.LastFrame
+		submit.MiddleFrames = p.req.MiddleFrames
+		submit.Watermark = p.req.Watermark
+		submit.HDR = p.req.HDR
 		encoded, err := videos.EncodeKlingSubmit(submit)
 		if err != nil {
 			p.submitErr = err
 			return nil, err
 		}
 		body = encoded
-		// The endpoint family follows the reference's content, judged by
-		// the same helper the encoder's body shape answers from — a
-		// present-but-empty reference is the text generation it is, on
-		// both sides of the wire.
-		call.Path = videos.KlingSubmitPath(cand.ProviderModelName, videos.KlingReferenced(p.req.FirstFrame))
+		// The endpoint family follows the frames' content, judged by the
+		// same helper the encoder's body shape answers from — a submit
+		// whose frames all arrived present-but-empty is the text
+		// generation it is, on both sides of the wire.
+		call.Path = videos.KlingSubmitPath(cand.ProviderModelName, videos.KlingSubmitReferenced(submit))
 	case isMiniMaxBase(cand.BaseURL):
 		// The model rides in the body, so the size map needs it too: the
 		// vendor's resolution words are its own spellings, and a tier the
