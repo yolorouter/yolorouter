@@ -72,6 +72,18 @@ func usageTokenCount(v any) *int64 {
 	return &tokens
 }
 
+// usageWholeCount reads one integral usage figure the zero is legal for —
+// a picture count, a whole-second metering total — with the family's own
+// leniency: unreadable, fractional, and negative values read as absent,
+// and a stated zero reads as the zero it is, never as absence.
+func usageWholeCount(v any) (int, bool) {
+	f, ok := observationNumber(v)
+	if !ok || f < 0 || f > maxObservedFigure || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+		return 0, false
+	}
+	return int(f), true
+}
+
 // observationNumber reads one JSON-decoded value as a number: the float64
 // a JSON number literal decodes to, or a string whose content is a
 // number (some vendors spell numeric fields as strings). Anything else is

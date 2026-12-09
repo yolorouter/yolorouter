@@ -514,13 +514,12 @@ func TestReferencedSubmitOmitsRatio(t *testing.T) {
 // caps (wan3.0 one frame of each kind plus ten/five/five references,
 // frames and references mutually exclusive; the wan2.7 text-to-video row
 // its one audio input; the image-to-video row its frames and one driving
-// audio), the minimax rows predate the vocabulary with undeclared sets
-// — the ark and kling rows' own caps are their dialect files' pins — and
-// the shared judge refuses an unsupported slot, a passed cap, and — on
-// an undeclared row — any of the slots this vocabulary added, which no
-// construction layer assembles for it. first_frame is exempt from that
-// last arm: it is the input_reference channel's canonical spelling, the
-// reference gate's own judgment.
+// audio) — the ark, kling, and minimax rows' own caps are their dialect
+// files' pins — and the shared judge refuses an unsupported slot, a
+// passed cap, and — on an undeclared row — any of the slots this
+// vocabulary added, which no construction layer assembles for it.
+// first_frame is exempt from that last arm: it is the input_reference
+// channel's canonical spelling, the reference gate's own judgment.
 func TestCapabilitySlots(t *testing.T) {
 	cases := []struct {
 		model  string
@@ -552,17 +551,16 @@ func TestCapabilitySlots(t *testing.T) {
 			t.Errorf("%q slot range = %+v, want %+v", tc.model, *capability.Slots, tc.want)
 		}
 	}
-	// The kling rows carry their own sets now — their dialect file pins
-	// them — and the minimax rows still predate the vocabulary: no slot
-	// set, no parameter set, and the shared billing-side lookup answers
-	// the same rows by the committed name alone.
+	// The kling and minimax rows carry their own sets now — their dialect
+	// files pin them — and the shared billing-side lookup answers the same
+	// rows by the committed name alone.
 	for _, model := range []string{"MiniMax-H3-Max"} {
 		capability, listed := ModelCapabilityByName(model)
 		if !listed {
 			t.Fatalf("the billing-side lookup must list %q", model)
 		}
-		if capability.Slots != nil || capability.Params != nil {
-			t.Errorf("%q predates the slot vocabulary; its sets must be undeclared", model)
+		if capability.Slots == nil || capability.Params == nil {
+			t.Errorf("%q declares the vocabulary; its sets must not read as undeclared", model)
 		}
 	}
 	if _, listed := ModelCapabilityByName("wan2.6-t2v"); listed {
@@ -655,13 +653,16 @@ func TestCapabilitySlots(t *testing.T) {
 	}
 
 	// An undeclared row refuses exactly the slots this vocabulary added,
-	// with the gateway's own verdict — first_frame exempt.
-	minimax, _ := MiniMaxModelCapability("MiniMax-H3")
-	if reason, ok := minimax.SlotRefusal("MiniMax-H3", lastOnly); ok ||
-		reason != "MiniMax-H3 has no documented last_frame slot this gateway can carry" {
+	// with the gateway's own verdict — first_frame exempt. Every table
+	// row declares the vocabulary now, so the undeclared reading is held
+	// by a constructed row — the zero capability, no slot set — the shape
+	// an unlisted name answers with.
+	undeclared := ModelCapability{}
+	if reason, ok := undeclared.SlotRefusal("wan2.6-t2v", lastOnly); ok ||
+		reason != "wan2.6-t2v has no documented last_frame slot this gateway can carry" {
 		t.Errorf("undeclared slot verdict = %q,%v", reason, ok)
 	}
-	if _, ok := minimax.SlotRefusal("MiniMax-H3", &CreateRequest{FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"}}); !ok {
+	if _, ok := undeclared.SlotRefusal("wan2.6-t2v", &CreateRequest{FirstFrame: &FrameRef{ImageURL: "https://example.test/f.png"}}); !ok {
 		t.Error("first_frame is the alias channel's canonical spelling; an undeclared row must not refuse it")
 	}
 }
@@ -754,17 +755,20 @@ func TestCapabilityParams(t *testing.T) {
 	// An undeclared row has no capability range registered to carry the
 	// new inputs: a non-default knob refuses in the slot verdict's own
 	// sentence family, while a default-equal value rides exactly as the
-	// default does.
-	minimax, _ := MiniMaxModelCapability("MiniMax-H3")
-	if reason, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Seed: seed(42), GenerateAudio: flag(false)}); ok ||
-		reason != "MiniMax-H3 has no documented generate_audio parameter this gateway can carry" {
+	// default does. Every table row declares the vocabulary now, so the
+	// undeclared reading is held by a constructed row — the zero
+	// capability, no parameter set — the shape an unlisted name answers
+	// with.
+	undeclared := ModelCapability{}
+	if reason, ok := undeclared.ParamRefusal("wan2.6-t2v", &CreateRequest{Seed: seed(42), GenerateAudio: flag(false)}); ok ||
+		reason != "wan2.6-t2v has no documented generate_audio parameter this gateway can carry" {
 		t.Errorf("undeclared knob verdict = %q,%v", reason, ok)
 	}
-	if reason, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Watermark: flag(true)}); ok ||
-		reason != "MiniMax-H3 has no documented watermark parameter this gateway can carry" {
+	if reason, ok := undeclared.ParamRefusal("wan2.6-t2v", &CreateRequest{Watermark: flag(true)}); ok ||
+		reason != "wan2.6-t2v has no documented watermark parameter this gateway can carry" {
 		t.Errorf("undeclared watermark verdict = %q,%v", reason, ok)
 	}
-	if _, ok := minimax.ParamRefusal("MiniMax-H3", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
+	if _, ok := undeclared.ParamRefusal("wan2.6-t2v", &CreateRequest{Watermark: flag(false), GenerateAudio: flag(true), HDR: flag(false)}); !ok {
 		t.Error("default-equal values on an undeclared row must ride as the default does")
 	}
 

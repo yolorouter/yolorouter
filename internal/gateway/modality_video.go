@@ -563,8 +563,18 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 			Resolution: resolution, Ratio: ratio, Duration: p.effectiveSeconds(),
 		}
 		// All three slots: the dialect's data-URI spelling carries the
-		// content type inline, uploads keep theirs.
+		// content type inline, uploads keep theirs. The named slots and
+		// the two knobs ride whole; the dialect assembles the row's own
+		// wire shapes and leaves what the row does not carry out — the
+		// gates refused unsupported asks before this candidate could be
+		// picked.
 		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.FirstFrame)
+		submit.LastFrame = p.req.LastFrame
+		submit.ReferenceImages = p.req.ReferenceImages
+		submit.ReferenceVideos = p.req.ReferenceVideos
+		submit.ReferenceAudios = p.req.ReferenceAudios
+		submit.Watermark = p.req.Watermark
+		submit.GenerateAudio = p.req.GenerateAudio
 		encoded, err := videos.EncodeMiniMaxSubmit(submit)
 		if err != nil {
 			p.submitErr = err

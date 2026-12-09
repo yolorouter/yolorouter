@@ -783,24 +783,19 @@ func TestVideoGateSlots(t *testing.T) {
 	})
 
 	t.Run("a row without a declared slot range refuses the new slots", func(t *testing.T) {
-		for _, name := range []string{"wan2.6-t2v", "MiniMax-H3"} {
-			payload := admit(t, map[string]any{"model": "m", "prompt": "p",
-				"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
-			// The dialect gate needs each candidate's own base; the slot
-			// refusal is what the test reads, so point every detector at
-			// the same shapeless base in turn.
-			prevArk, prevKling, prevMiniMax := isArkBase, isKlingBase, isMiniMaxBase
-			isArkBase = func(string) bool { return false }
-			isKlingBase = func(string) bool { return false }
-			isMiniMaxBase = func(string) bool { return name == "MiniMax-H3" }
-			isDashScopeBase = func(string) bool { return name == "wan2.6-t2v" }
-			cand := Candidate{ProviderModelName: name, BillingMode: BillingModeVideo, BaseURL: "https://vendor.example.test"}
-			t.Cleanup(func() { isArkBase, isKlingBase, isMiniMaxBase, isDashScopeBase = prevArk, prevKling, prevMiniMax, prev })
-			v := payload.Supports(cand)
-			if v.OK || !v.LocalRefusal ||
-				v.Reason != name+" has no documented last_frame slot this gateway can carry" {
-				t.Fatalf("%s: got %+v, want the undeclared-slot refusal", name, v)
-			}
+		// The unlisted name is the undeclared reading: every table row
+		// declares the vocabulary now, and a name no table carries has no
+		// slot set to judge with.
+		name := "wan2.6-t2v"
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
+		prev := isDashScopeBase
+		isDashScopeBase = func(string) bool { return true }
+		t.Cleanup(func() { isDashScopeBase = prev })
+		v := payload.Supports(dashScopeCandidateForTest(name))
+		if v.OK || !v.LocalRefusal ||
+			v.Reason != name+" has no documented last_frame slot this gateway can carry" {
+			t.Fatalf("%s: got %+v, want the undeclared-slot refusal", name, v)
 		}
 	})
 

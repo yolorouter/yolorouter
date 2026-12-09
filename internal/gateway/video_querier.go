@@ -174,7 +174,8 @@ func (q *videoTaskQuerier) pollMiniMax(ctx context.Context, provider Provider, t
 			parsed, perr := videos.ParseMiniMaxTaskResponse(body)
 			return taskObservation{Status: parsed.Status, VideoURL: parsed.VideoURL, UsageSecs: parsed.UsageSecs,
 				UsageMs: parsed.UsageMs, CompletionTokens: parsed.CompletionTokens,
-				ErrorCode: parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
+				InputImageCount: parsed.InputImageCount,
+				ErrorCode:       parsed.ErrorCode, ErrorMessage: parsed.ErrorMessage}, nil, perr
 		})
 	if err != nil {
 		var httpErr *taskHTTPError
@@ -231,10 +232,13 @@ type taskObservation struct {
 	// dialects never set it. ServedModel is the model the upstream named
 	// as the one that actually rendered the task — only the DashScope
 	// documents define it, so only its adapter fills it; nil means the
-	// answer named none.
+	// answer named none. InputImageCount is the input-picture count the
+	// one picture-metering family's completion answers with, the
+	// settlement's overage figure; nil means the answer named none.
 	UsageMs          *int64
 	CompletionTokens *int64
 	ServedModel      *string
+	InputImageCount  *int64
 	ErrorCode        string
 	ErrorMessage     string
 }
@@ -243,8 +247,8 @@ func (o taskObservation) result() QueryResult {
 	return QueryResult{
 		Status: o.Status, ResultURL: o.VideoURL, UsageSeconds: o.UsageSecs,
 		UsageMs: o.UsageMs, CompletionTokens: o.CompletionTokens,
-		ServedModel: o.ServedModel,
-		ErrorCode:   o.ErrorCode, ErrorMessage: o.ErrorMessage,
+		ServedModel: o.ServedModel, InputImageCount: o.InputImageCount,
+		ErrorCode: o.ErrorCode, ErrorMessage: o.ErrorMessage,
 	}
 }
 

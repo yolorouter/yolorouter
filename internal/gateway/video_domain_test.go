@@ -50,15 +50,16 @@ func (a testVideoQuerierAdapter) QueryTask(ctx context.Context, task rows.VideoT
 		return videotask.QueryResult{}, err
 	}
 	return videotask.QueryResult{
-		Status:       res.Status,
-		ResultURL:    res.ResultURL,
-		CoverURL:     res.CoverURL,
-		UsageSeconds: res.UsageSeconds,
-		UsageMs:      res.UsageMs,
-		UsageTokens:  res.CompletionTokens,
-		ServedModel:  res.ServedModel,
-		ErrorCode:    res.ErrorCode,
-		ErrorMessage: res.ErrorMessage,
+		Status:          res.Status,
+		ResultURL:       res.ResultURL,
+		CoverURL:        res.CoverURL,
+		UsageSeconds:    res.UsageSeconds,
+		UsageMs:         res.UsageMs,
+		UsageTokens:     res.CompletionTokens,
+		InputImageCount: res.InputImageCount,
+		ServedModel:     res.ServedModel,
+		ErrorCode:       res.ErrorCode,
+		ErrorMessage:    res.ErrorMessage,
 	}, nil
 }
 

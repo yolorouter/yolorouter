@@ -11,12 +11,15 @@ package videos
 // family runs 4..15, H3-Max 5..15), and the duration gate refuses an
 // ask outside it rather than silently rewriting it into a clip the
 // caller never chose.
-// The poll side states the delivered length in usage.output_seconds;
-// the task object's own echo of the requested duration answers only when
-// that field arrives empty — the same stance the ark and kling queriers
-// take, read from the same body here because this vendor carries the
-// echo beside the usage. Both halves are read leniently: an unreadable
-// figure leaves the observation without usage, never fails the parse.
+// The poll side states the delivered length in usage.output_seconds, and
+// usage.total_seconds — input plus output — wherever the task carried
+// reference clips, whose input seconds this vendor meters alongside the
+// rendered ones; the task object's own echo of the requested duration
+// answers only when neither field arrives — the same stance the ark and
+// kling queriers take, read from the same body here because this vendor
+// carries the echo beside the usage. Both halves are read leniently: an
+// unreadable figure leaves the observation without usage, never fails
+// the parse.
 
 import (
 	"encoding/json"
@@ -90,6 +93,12 @@ func MiniMaxModelSupported(providerModel string) bool {
 // vendor's resolution words are its own spellings rather than the shared
 // tiers': the base tier submits as 768P, H3's large tier as 2K, no row
 // spells a 4K, and H3 is the one row without a word for the small tier.
+// Every row documents the same multimodal-reference input shape: one
+// frame of each kind, nine reference pictures, three reference clips,
+// three reference audios — the frame kinds and the reference kinds
+// mutually exclusive, the create page's own sentence — and the audio and
+// watermark knobs, and nothing else: no seed, no negative prompt, no
+// dynamic range, no upstream-decided length.
 var miniMaxCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"minimax-h3-max"},
@@ -98,6 +107,12 @@ var miniMaxCapabilities = []capabilityEntry{
 			MinSeconds:      5, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 	{
@@ -107,6 +122,12 @@ var miniMaxCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 	{
@@ -116,6 +137,12 @@ var miniMaxCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 	{
@@ -125,6 +152,12 @@ var miniMaxCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 }
@@ -133,6 +166,45 @@ var miniMaxCapabilities = []capabilityEntry{
 // MiniMax model name; ok=false for a name the body enum does not carry.
 func MiniMaxModelCapability(providerModel string) (ModelCapability, bool) {
 	return matchCapability(miniMaxCapabilities, providerModel)
+}
+
+// miniMaxImageTerms is one row's input-image billing terms as its pricing
+// page states them: the images one task may carry free, and the per-image
+// price past that quota. The page prices the picture input per task, not
+// per output resolution — its own sentence — so one pair serves a row.
+type miniMaxImageTerms struct {
+	freeQuota     int
+	pricePerImage float64
+}
+
+// miniMaxInputImagePricing pins the input-image terms of the pricing
+// page's H3 tables: the flagship table gives the base and Highspeed rows
+// ¥0.20 a picture past five free ones and the Lite row ¥0.13 past the
+// same five, and the extended-model table gives H3-Max ¥0.50 a picture
+// past two free ones. Every picture of a task counts against the quota —
+// the query page states input_image_count as first, last, and reference
+// images summed — so the terms key on the row, not on which slot carried
+// the picture.
+var miniMaxInputImagePricing = map[string]miniMaxImageTerms{
+	MiniMaxH3Model:          {freeQuota: 5, pricePerImage: 0.20},
+	MiniMaxH3HighspeedModel: {freeQuota: 5, pricePerImage: 0.20},
+	MiniMaxH3LiteModel:      {freeQuota: 5, pricePerImage: 0.13},
+	MiniMaxH3MaxModel:       {freeQuota: 2, pricePerImage: 0.50},
+}
+
+// MiniMaxInputImagePricing answers one H3 row's input-image billing terms
+// as the vendor's pricing page states them — the pictures one task may
+// carry free, and the per-image price past that quota — the numbers a
+// settlement needs to bill the overage the page documents. ok=false for a
+// name the body enum does not carry; the whitelist keeps every committed
+// MiniMax name inside the enum, so a miss here is an operator-edited row,
+// not a routed task.
+func MiniMaxInputImagePricing(providerModel string) (freeQuota int, pricePerImage float64, ok bool) {
+	terms, listed := miniMaxInputImagePricing[providerModel]
+	if !listed {
+		return 0, 0, false
+	}
+	return terms.freeQuota, terms.pricePerImage, true
 }
 
 // MapMiniMaxSize maps a dialect size (WIDTHxHEIGHT) onto MiniMax's two
@@ -154,7 +226,10 @@ func MapMiniMaxSize(providerModel, dialectSize string) (resolution, ratio string
 // and ratio came from MapMiniMaxSize, duration is the dialect's seconds
 // verbatim. Reference is the caller's input_reference already resolved
 // to bytes or a URL — at most one of the two is set; a submit without
-// one is a text generation.
+// one is a text generation. The named slots and the two knobs are the
+// request's declared vocabulary: the walk judged them against the row's
+// own sets before this candidate could be picked, and the encoder
+// assembles what the row documents and leaves the rest out.
 type MiniMaxSubmitRequest struct {
 	Model      string
 	Prompt     string
@@ -168,17 +243,34 @@ type MiniMaxSubmitRequest struct {
 	RefURL         string
 	RefData        []byte
 	RefContentType string
+
+	// The named slots the walk approved, in the caller's own spellings —
+	// the tail frame beside the first, then the three reference kinds the
+	// multimodal-reference scene takes. Every media kind this vendor
+	// documents a public-URL form and a data-URI form for, so uploads ride
+	// the shared data-URI builder on every slot here; a slot that arrived
+	// carrying nothing is no slot, the same content reading the gates
+	// judge with.
+	LastFrame       *FrameRef
+	ReferenceImages []ImageRef
+	ReferenceVideos []VideoRef
+	ReferenceAudios []AudioRef
+
+	// The parameters, pointers exactly as the parse carries them: nil
+	// means not sent. aigc_watermark rides only on an explicit true — the
+	// default is false and off is this gateway's stance — and
+	// generate_audio rides only on an explicit false, the one value the
+	// upstream default does not already say.
+	Watermark     *bool
+	GenerateAudio *bool
 }
 
 // EncodeMiniMaxSubmit builds the native submit body: a content array —
-// the prompt as the required text item, the reference as an image_url
-// with its role when one rides along — plus the required resolution and
-// duration. The ratio rule mirrors the ark half: a text-to-video submit
-// states it (the upstream requires one); an image-referenced one omits
-// it and lets the forced-adaptive default follow the reference.
-//
-// aigc_watermark is omitted entirely: it defaults to false, and off is
-// this gateway's stance.
+// the prompt as the required text item, then the frames and reference
+// media as typed items with their roles — plus the required resolution
+// and duration. The ratio rule mirrors the ark half: a text-to-video
+// submit states it (the upstream requires one); a submit carrying media
+// omits it and lets the adaptive default follow the input.
 func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 	if !MiniMaxModelSupported(req.Model) {
 		return nil, fmt.Errorf("model %q is not one the minimax video dialect knows", req.Model)
@@ -190,14 +282,89 @@ func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 			"type": "image_url", "image_url": map[string]any{"url": ref}, "role": "first_frame",
 		})
 	}
+	// The named slots assemble only on a row that declares the slot
+	// vocabulary. The enum admits no undeclared name — the whitelist gate
+	// refuses one before a submit is ever built — so the guard here is the
+	// defensive one, keeping a direct call from assembling what its row
+	// cannot spell.
+	if row, listed := MiniMaxModelCapability(req.Model); listed && row.Slots != nil {
+		if u := minimaxSlotURI(req.LastFrame.slotURL()); u != "" {
+			content = append(content, map[string]any{
+				"type": "image_url", "image_url": map[string]any{"url": u}, "role": "last_frame",
+			})
+		}
+		for i := range req.ReferenceImages {
+			if u := minimaxSlotURI(req.ReferenceImages[i].slotURL()); u != "" {
+				content = append(content, map[string]any{
+					"type": "image_url", "image_url": map[string]any{"url": u}, "role": "reference_image",
+				})
+			}
+		}
+		for i := range req.ReferenceVideos {
+			if u := minimaxSlotURI(req.ReferenceVideos[i].slotURL()); u != "" {
+				content = append(content, map[string]any{
+					"type": "video_url", "video_url": map[string]any{"url": u}, "role": "reference_video",
+				})
+			}
+		}
+		for i := range req.ReferenceAudios {
+			if u := minimaxSlotURI(req.ReferenceAudios[i].slotURL()); u != "" {
+				content = append(content, map[string]any{
+					"type": "audio_url", "audio_url": map[string]any{"url": u}, "role": "reference_audio",
+				})
+			}
+		}
+	}
 	body := map[string]any{
 		"model": req.Model, "content": content,
 		"resolution": req.Resolution, "duration": req.Duration,
 	}
-	if ref == "" && req.Ratio != "" {
+	// Watermark on is the one choice the standing default does not say,
+	// and only a row documenting the knob takes it.
+	if req.Watermark != nil && *req.Watermark {
+		if row, listed := MiniMaxModelCapability(req.Model); listed && row.Params != nil && row.Params.Watermark {
+			body["aigc_watermark"] = true
+		}
+	}
+	// generate_audio false is the other such choice; an explicit true and
+	// an omitted knob ride silent exactly as the default does.
+	if req.GenerateAudio != nil && !*req.GenerateAudio {
+		if row, listed := MiniMaxModelCapability(req.Model); listed && row.Params != nil && row.Params.GenerateAudio {
+			body["generate_audio"] = false
+		}
+	}
+	if ref == "" && !minimaxHasNamedMedia(req) && req.Ratio != "" {
 		body["ratio"] = req.Ratio
 	}
 	return json.Marshal(body)
+}
+
+// minimaxHasNamedMedia answers whether the submit carries any of the
+// named slots — the tail frame or a reference picture, clip, or audio —
+// by the content reading the gates judge with. Media decides the aspect
+// on this vendor, so a media-carrying submit omits the ratio the
+// text-only scene is the one to state; the first frame is judged by the
+// caller through the reference the encoder already holds.
+func minimaxHasNamedMedia(req MiniMaxSubmitRequest) bool {
+	if req.LastFrame.slotURL() != "" {
+		return true
+	}
+	for i := range req.ReferenceImages {
+		if req.ReferenceImages[i].slotURL() != "" {
+			return true
+		}
+	}
+	for i := range req.ReferenceVideos {
+		if req.ReferenceVideos[i].slotURL() != "" {
+			return true
+		}
+	}
+	for i := range req.ReferenceAudios {
+		if req.ReferenceAudios[i].slotURL() != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // minimaxReference normalizes the reference into the url field the
@@ -212,17 +379,27 @@ func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 // trust the ark and dashscope halves place in it.
 func minimaxReference(refURL, contentType string, data []byte) string {
 	if refURL != "" {
-		if strings.HasPrefix(refURL, "data:") {
-			if i := strings.IndexByte(refURL, ','); i >= 0 {
-				return strings.ToLower(refURL[:i]) + refURL[i:]
-			}
-		}
-		return refURL
+		return minimaxSlotURI(refURL)
 	}
 	if len(data) > 0 {
 		return dataURI(contentType, data)
 	}
 	return ""
+}
+
+// minimaxSlotURI is the URL-half normalization every media item of this
+// dialect rides through — the first frame's rule, extended to the named
+// slots: a URL verbatim, a data URI with its media-type token lowercased
+// (the page documents the lowercase token on the image, the clip, and
+// the audio alike), and a malformed data URI untouched for the upstream
+// to refuse.
+func minimaxSlotURI(u string) string {
+	if strings.HasPrefix(u, "data:") {
+		if i := strings.IndexByte(u, ','); i >= 0 {
+			return strings.ToLower(u[:i]) + u[i:]
+		}
+	}
+	return u
 }
 
 // ParseMiniMaxSubmitResponse reads a submit answer: a task id to keep
@@ -244,17 +421,24 @@ func ParseMiniMaxSubmitResponse(body []byte) (taskID string, err error) {
 
 // MiniMaxTaskObservation is one poll's answer in normalized form; the
 // status spellings are the gateway's, and the billable duration is the
-// usage the upstream states, with the task's own duration echo as the
-// fallback the ark and kling queriers take from the task row — this
-// vendor carries the echo in the same body, so the fallback reads it
-// here. CompletionTokens is the token-count slot of the shared
-// observation shape; these endpoints price by the second, so it stays
-// empty here.
+// usage the upstream states — output_seconds on a task without reference
+// media, the input-plus-output total_seconds wherever clips rode — with
+// the task's own duration echo as the fallback the ark and kling
+// queriers take from the task row; this vendor carries the echo in the
+// same body, so the fallback reads it here. InputSeconds and
+// InputImageCount are the input-metering figures the query documents
+// beside them (the input clip seconds, and every picture the task took —
+// first, last, and reference frames summed), zero and nil respectively
+// when the answer carried none. CompletionTokens is the token-count slot
+// of the shared observation shape; these endpoints price by the second,
+// so it stays empty here.
 type MiniMaxTaskObservation struct {
 	Status           string
 	VideoURL         string
 	UsageSecs        int
 	UsageMs          *int64
+	InputSeconds     int
+	InputImageCount  *int64
 	CompletionTokens *int64
 	ErrorCode        string
 	ErrorMessage     string
@@ -318,10 +502,29 @@ func ParseMiniMaxTaskResponse(body []byte) (MiniMaxTaskObservation, error) {
 	}
 	obs := MiniMaxTaskObservation{Status: status, VideoURL: task.Content.URL}
 	var usage struct {
-		OutputSeconds any `json:"output_seconds"`
+		OutputSeconds   any `json:"output_seconds"`
+		TotalSeconds    any `json:"total_seconds"`
+		InputSeconds    any `json:"input_seconds"`
+		InputImageCount any `json:"input_image_count"`
 	}
 	if len(task.Usage) > 0 && json.Unmarshal(task.Usage, &usage) == nil {
 		obs.UsageMs = usageMilliseconds(usage.OutputSeconds)
+		// The input metering, read on its own: a task that carried
+		// reference clips bills the total the query page states as input
+		// plus output, and the picture count and clip seconds the page
+		// spells beside it land on the observation for the settlement's
+		// input-side figures. All three read leniently, on their own.
+		if input, ok := usageWholeCount(usage.InputSeconds); ok && input > 0 {
+			obs.InputSeconds = input
+			if total, ok := usageWholeCount(usage.TotalSeconds); ok && total > 0 {
+				ms := int64(total) * 1000
+				obs.UsageMs = &ms
+			}
+		}
+		if count, ok := usageWholeCount(usage.InputImageCount); ok {
+			images := int64(count)
+			obs.InputImageCount = &images
+		}
 	}
 	if obs.UsageMs == nil {
 		// The vendor's own fallback: the task object's duration echo

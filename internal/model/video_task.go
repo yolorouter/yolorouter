@@ -85,6 +85,13 @@ type VideoTask struct {
 	// consumed, as the upstream's task query reported. NULL on per-second
 	// rows and on rows whose usage was never observed.
 	UsageTokens *int64 `gorm:"column:usage_tokens" json:"usage_tokens"`
+	// UsageInputImages is the input-picture count one video family's
+	// completion answers with — every picture the task took, first, last,
+	// and reference frames summed — the figure the settlement's
+	// input-image overage prices past the row's free quota. NULL when the
+	// answer named no count, which is every family but the one that
+	// meters its picture input.
+	UsageInputImages *int64 `gorm:"column:usage_input_images" json:"usage_input_images"`
 	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON
 	// the task was priced with when it was submitted. Empty on unpriced
 	// rows and rows created before the column — and empty reads as the

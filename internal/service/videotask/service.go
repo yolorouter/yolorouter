@@ -51,6 +51,13 @@ type QueryResult struct {
 	// usage_ms and usage_tokens columns and leaves the rest NULL.
 	UsageMs     *int64
 	UsageTokens *int64
+	// InputImageCount is the input-picture count one family's completion
+	// answers with — every picture the task took, first, last, and
+	// reference frames summed — the figure the settlement's input-image
+	// overage prices past the row's free quota. Nil means the answer
+	// named no count; completion writes what is there to the row's
+	// usage_input_images column and leaves the rest NULL.
+	InputImageCount *int64
 	// ServedModel is the model the upstream named as the one that actually
 	// rendered the task — the vendor's own account of a downgrade it made
 	// and billed by. Nil means the answer named none; completion writes
@@ -738,6 +745,7 @@ func (s *Service) refresh(ctx context.Context, task *rows.VideoTask, now time.Ti
 			task.UsageSeconds = result.UsageSeconds
 			task.UsageMs = result.UsageMs
 			task.UsageTokens = result.UsageTokens
+			task.UsageInputImages = result.InputImageCount
 			task.ServedModel = result.ServedModel
 			task.UpstreamCompletedAt = &now
 			s.settle(ctx, task, now)
@@ -767,6 +775,9 @@ func queryUpdates(result QueryResult, now time.Time) (map[string]any, bool) {
 		}
 		if result.UsageTokens != nil {
 			updates["usage_tokens"] = *result.UsageTokens
+		}
+		if result.InputImageCount != nil {
+			updates["usage_input_images"] = *result.InputImageCount
 		}
 		if result.ServedModel != nil && *result.ServedModel != "" {
 			updates["served_model"] = *result.ServedModel
@@ -934,18 +945,68 @@ func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill
 // writes no usage figures at all, its own shape's rule.
 func settleBill(task *rows.VideoTask) videoBill {
 	snap, priceUsable := pricedSnapshot(task.PricingSnapshot)
+	var bill videoBill
 	switch {
 	case snap.BillingMode == rows.BillingModeVideoToken && priceUsable:
-		return tokenBill(task, snap.UnitPrice)
+		bill = tokenBill(task, snap.UnitPrice)
 	case snap.BillingMode == rows.BillingModeVideoToken:
-		return videoBill{}
+		bill = videoBill{}
 	case snap.BillingMode == rows.BillingModeVideo && priceUsable:
-		return perSecondBill(task, snap.UnitPrice)
+		bill = perSecondBill(task, snap.UnitPrice)
 	case snap.BillingMode == rows.BillingModeVideo:
-		return unknownBill(task)
+		bill = unknownBill(task)
 	default:
-		return legacyBill(task)
+		bill = legacyBill(task)
 	}
+	return withInputImageOverage(task, bill)
+}
+
+// withInputImageOverage adds the input-picture surcharge one family's
+// pricing page documents onto a settled bill: the pictures a task took
+// past its row's free quota price per image at the row's own constant,
+// and the one amount the bill carries is both sides at once — the
+// caller's charge and the gateway's recorded cost rise by the same
+// micros, the same-amount rule the page's own pricing states. A bill
+// whose base cost is unknown stays unknown: an input surcharge on a
+// bill that cannot be priced would book a partial cost as if the whole
+// task were understood, and an unknown is what an unpriceable render
+// settles as today. A row whose answer named no count, and a model no
+// pricing row terms, adds nothing.
+func withInputImageOverage(task *rows.VideoTask, bill videoBill) videoBill {
+	if !bill.costKnown || task.UsageInputImages == nil || *task.UsageInputImages <= 0 {
+		return bill
+	}
+	overage, ok := inputImageOverageMicros(task.ProviderModelName, *task.UsageInputImages)
+	if !ok {
+		return bill
+	}
+	bill.costMicros += overage
+	return bill
+}
+
+// inputImageOverageMicros prices the pictures a task carried past its
+// row's free quota at the row's per-image constant, read off the dialect
+// layer's table of the vendor's published prices. The unit converts to
+// integer micros first and the product is bounded before it multiplies —
+// the same guards the token bill takes — so an amount the money column
+// cannot hold is no bill at all rather than a wrapped one.
+func inputImageOverageMicros(providerModel string, count int64) (int64, bool) {
+	quota, price, ok := videos.MiniMaxInputImagePricing(providerModel)
+	if !ok {
+		return 0, false
+	}
+	excess := count - int64(quota)
+	if excess <= 0 {
+		return 0, false
+	}
+	unit, ok := microUnit(price)
+	if !ok {
+		return 0, false
+	}
+	if unit > 0 && excess > math.MaxInt64/unit {
+		return 0, false
+	}
+	return excess * unit, true
 }
 
 // pricedSnapshot reads the pricing snapshot a submit stored on the row —
@@ -1256,6 +1317,7 @@ func (s *Service) queryAndLandTask(ctx context.Context, task *rows.VideoTask, no
 		task.UsageSeconds = result.UsageSeconds
 		task.UsageMs = result.UsageMs
 		task.UsageTokens = result.UsageTokens
+		task.UsageInputImages = result.InputImageCount
 		task.ServedModel = result.ServedModel
 		task.UpstreamCompletedAt = &now
 		s.settle(ctx, task, now)

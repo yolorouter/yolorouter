@@ -57,13 +57,15 @@ func queryResultFromRows(res rows.QueryResult) videotask.QueryResult {
 		CoverURL:     res.CoverURL,
 		UsageSeconds: res.UsageSeconds,
 		// The observed usage crosses under the names the task row's
-		// columns use: the millisecond duration, and the token count a
-		// token-priced completion reported.
-		UsageMs:      res.UsageMs,
-		UsageTokens:  res.CompletionTokens,
-		ServedModel:  res.ServedModel,
-		ErrorCode:    res.ErrorCode,
-		ErrorMessage: res.ErrorMessage,
+		// columns use: the millisecond duration, the token count a
+		// token-priced completion reported, and the input-picture count
+		// the picture-metering family's overage reads.
+		UsageMs:         res.UsageMs,
+		UsageTokens:     res.CompletionTokens,
+		InputImageCount: res.InputImageCount,
+		ServedModel:     res.ServedModel,
+		ErrorCode:       res.ErrorCode,
+		ErrorMessage:    res.ErrorMessage,
 	}
 }
 

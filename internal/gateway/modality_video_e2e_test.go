@@ -3116,6 +3116,35 @@ func TestVideoGateMediaLimitsLeftToUpstream(t *testing.T) {
 			t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
 		}
 	})
+	t.Run("a minimax reference clip beyond the documented length", func(t *testing.T) {
+		// The H3 pages carry the same shape of edge — a clip's own [2,15]
+		// seconds and the fifteen-second total across clips — and the same
+		// reading: a URL the gateway cannot measure is the upstream's to
+		// cut. The counts and the exclusivity are the gateway's judgment
+		// and passed here; the length is not.
+		rig := newVideoMiniMaxRig(t, "MiniMax-H3-Lite")
+		rig.upstream.minimaxSubmits = []string{
+			`{"type":"error","error":{"type":"bad_request_error","message":"reference video duration exceeds the limit","http_code":"400"},"request_id":"r-1"}`,
+		}
+		rig.upstream.minimaxSubmitStatus = http.StatusBadRequest
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_videos":[{"video_url":"https://example.test/twenty-seconds.mp4"}]}`)
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the oversized reference must reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if !strings.Contains(string(rig.upstream.lastSubmitBody), "https://example.test/twenty-seconds.mp4") {
+			t.Fatalf("the reference clip must ride the submit whole: %s", rig.upstream.lastSubmitBody)
+		}
+		// This vendor carries refusals as real statuses, so the caller
+		// face is the status itself — the same surface every minimax
+		// refusal takes — never a gateway-local slot refusal.
+		if !strings.Contains(w.Body.String(), "400") {
+			t.Fatalf("the caller face must be the upstream failure, got %d %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "no_route_supports_request") {
+			t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
+		}
+	})
 }
 
 // TestVideoSlotAndParamRefusalsReachTheAttemptRecord: the slot and
@@ -3450,5 +3479,154 @@ func TestKlingSlotsE2E(t *testing.T) {
 	}
 	if w := rig.content(t, mustJobID(t, rig, 1)); w.Code != http.StatusOK || w.Body.String() != "kling-mp4-bytes" {
 		t.Fatalf("content proxy wrong: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// TestMiniMaxSlotsE2E drives the H3 family's declared vocabulary end to
+// end on the Lite row: the first-and-last-frame scene rides its two
+// image_url items under their roles with the two knobs on the wire, the
+// multimodal-reference scene rides pictures, clip, and audio in the page's
+// own order under its roles, and the two settlements read the input side —
+// a frames-only task keeps the output path, while a reference-clip task
+// bills the metered total and the pictures past the row's free quota.
+func TestMiniMaxSlotsE2E(t *testing.T) {
+	rig := newVideoMiniMaxRig(t, "MiniMax-H3-Lite")
+	rig.priceVideo(t, 0.5, nil)
+	// The frames order answers plain output usage; the reference order
+	// answers the metering shape — three input seconds, six output, six
+	// pictures taken, one past the five-picture free quota.
+	rig.upstream.minimaxTasks["mm-task-1"] = []string{
+		`{"task":{"id":"mm-task-1","status":"succeeded","content":{"url":"` + rig.server.URL + `/media/v.mp4"},"duration":6,"usage":{"total_seconds":6,"input_seconds":0,"output_seconds":6,"input_image_count":2}}}`,
+	}
+	rig.upstream.minimaxTasks["mm-task-2"] = []string{
+		`{"task":{"id":"mm-task-2","status":"succeeded","content":{"url":"` + rig.server.URL + `/media/v.mp4"},"duration":6,"usage":{"total_seconds":9,"input_seconds":3,"output_seconds":6,"input_image_count":6}}}`,
+	}
+
+	// Order one — the first-and-last scene with both knobs chosen: the
+	// wire carries the two frames under their roles, the watermark on, the
+	// audio off, and no ratio (the media decides the aspect).
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"a cat wakes and stretches",
+		"first_frame":{"image_url":"https://example.test/first.png"},
+		"last_frame":{"image_url":"https://example.test/last.png"},
+		"watermark":true,"generate_audio":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		Model   string `json:"model"`
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Role     string `json:"role"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		} `json:"content"`
+		Resolution    string `json:"resolution"`
+		Ratio         string `json:"ratio"`
+		Duration      int    `json:"duration"`
+		Watermark     *bool  `json:"aigc_watermark"`
+		GenerateAudio *bool  `json:"generate_audio"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+	}
+	if len(sent.Content) != 3 || sent.Content[0].Type != "text" ||
+		sent.Content[1].Role != "first_frame" || sent.Content[1].ImageURL == nil || sent.Content[1].ImageURL.URL != "https://example.test/first.png" ||
+		sent.Content[2].Role != "last_frame" || sent.Content[2].ImageURL == nil || sent.Content[2].ImageURL.URL != "https://example.test/last.png" {
+		t.Fatalf("the frames must ride the official item shapes in order: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Watermark == nil || !*sent.Watermark {
+		t.Fatalf("watermark true must ride aigc_watermark: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.GenerateAudio == nil || *sent.GenerateAudio {
+		t.Fatalf("generate_audio false must ride the wire: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Ratio != "" || sent.Resolution != "768P" || sent.Duration != 4 {
+		t.Fatalf("knobs wrong: ratio=%q resolution=%s duration=%d (%s)", sent.Ratio, sent.Resolution, sent.Duration, rig.upstream.lastSubmitBody)
+	}
+
+	// Order two — the multimodal-reference scene: six pictures, a clip,
+	// and an audio, no knobs, in the order the page lists its types.
+	refs := make([]string, 6)
+	for i := range refs {
+		refs[i] = `{"image_url":"https://example.test/r` + strconv.Itoa(i+1) + `.png"}`
+	}
+	_, w = rig.submit(t, `{"model":"video-model","prompt":"a cat in three acts",
+		"reference_images":[`+strings.Join(refs, ",")+`],
+		"reference_videos":[{"video_url":"https://example.test/ref.mp4"}],
+		"reference_audios":[{"audio_url":"https://example.test/ref.wav"}]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reference submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var refSent struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Role     string `json:"role"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+			VideoURL *struct {
+				URL string `json:"url"`
+			} `json:"video_url"`
+			AudioURL *struct {
+				URL string `json:"url"`
+			} `json:"audio_url"`
+		} `json:"content"`
+		Ratio         string `json:"ratio"`
+		Watermark     *bool  `json:"aigc_watermark"`
+		GenerateAudio *bool  `json:"generate_audio"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &refSent); err != nil {
+		t.Fatalf("reference submit body: %v (%s)", err, rig.upstream.lastSubmitBody)
+	}
+	if len(refSent.Content) != 9 {
+		t.Fatalf("the reference submit must carry text plus eight media items: %s", rig.upstream.lastSubmitBody)
+	}
+	for i := 1; i <= 6; i++ {
+		item := refSent.Content[i]
+		if item.Role != "reference_image" || item.ImageURL == nil || item.ImageURL.URL != "https://example.test/r"+strconv.Itoa(i)+".png" {
+			t.Fatalf("reference picture %d rode wrong: %s", i, rig.upstream.lastSubmitBody)
+		}
+	}
+	if refSent.Content[7].Role != "reference_video" || refSent.Content[7].VideoURL == nil || refSent.Content[7].VideoURL.URL != "https://example.test/ref.mp4" ||
+		refSent.Content[8].Role != "reference_audio" || refSent.Content[8].AudioURL == nil || refSent.Content[8].AudioURL.URL != "https://example.test/ref.wav" {
+		t.Fatalf("the clip and audio must ride the official roles in order: %s", rig.upstream.lastSubmitBody)
+	}
+	if refSent.Ratio != "" || refSent.Watermark != nil || refSent.GenerateAudio != nil {
+		t.Fatalf("the reference defaults must keep the starting body's silences: %s", rig.upstream.lastSubmitBody)
+	}
+
+	// Both orders settle once, each on its own observation: the frames
+	// order on its six output seconds — two pictures, well inside the
+	// quota — and the reference order on the metered nine (three input
+	// seconds riding the output price) plus one picture past the free
+	// five at the Lite row's 0.13.
+	w = rig.poll(t, rig.key, mustJobID(t, rig, 1))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the frames order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 3_000_000 {
+		t.Fatalf("the frames order must settle on its output seconds, spent=%d", spent)
+	}
+	w = rig.poll(t, rig.key, mustJobID(t, rig, 2))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the reference order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 3_000_000+4_630_000 {
+		t.Fatalf("the reference order must settle on the metered total plus the picture overage, spent=%d", spent)
+	}
+	var refTask VideoTask
+	if err := rig.db.Where("provider_task_id = ?", "mm-task-2").First(&refTask).Error; err != nil {
+		t.Fatalf("reference task row missing: %v", err)
+	}
+	if refTask.UsageSeconds != 9 || refTask.UsageMs == nil || *refTask.UsageMs != 9000 {
+		t.Fatalf("the row must carry the metered total, got %ds/%v", refTask.UsageSeconds, refTask.UsageMs)
+	}
+	if refTask.UsageInputImages == nil || *refTask.UsageInputImages != 6 {
+		t.Fatalf("the row must keep the answer's picture count, got %v", refTask.UsageInputImages)
+	}
+	if refTask.BilledMicros != 4_630_000 {
+		t.Fatalf("the row must bill the total plus the overage, got %d", refTask.BilledMicros)
 	}
 }

@@ -7,6 +7,7 @@ package videos
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,146 @@ func TestMiniMaxModelSupported(t *testing.T) {
 		if MiniMaxModelSupported(name) {
 			t.Errorf("MiniMaxModelSupported(%q) = true, want false", name)
 		}
+	}
+}
+
+// TestMiniMaxCapabilityRows pins the H3 family's declared sets row by
+// row: every row documents the same slot range — one frame of each kind,
+// nine reference pictures, three reference clips, three reference
+// audios, frames and references mutually exclusive — the same two knobs
+// and no others, and the input-image terms the pricing page publishes
+// per row. The shared judge answers the caps and the exclusivity in its
+// own sentences, and the rows take their own knobs and refuse the rest.
+func TestMiniMaxCapabilityRows(t *testing.T) {
+	wantSlots := SlotRange{
+		FirstFrame: 1, LastFrame: 1,
+		ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+		FramesExcludeReferences: true,
+	}
+	wantParams := ParamSet{Watermark: true, GenerateAudio: true}
+	for _, model := range []string{"MiniMax-H3", "MiniMax-H3-Max", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite"} {
+		capability, listed := MiniMaxModelCapability(model)
+		if !listed {
+			t.Fatalf("the table must list %q", model)
+		}
+		if capability.Slots == nil || *capability.Slots != wantSlots {
+			t.Fatalf("%q slot range = %v, want %+v", model, capability.Slots, wantSlots)
+		}
+		if capability.Params == nil || *capability.Params != wantParams {
+			t.Fatalf("%q parameter set = %v, want %+v", model, capability.Params, wantParams)
+		}
+	}
+
+	// The slot judge, on the H3 row: a carried slot inside its cap passes,
+	// a passed cap names the number, an unsupported kind names the field.
+	h3, _ := MiniMaxModelCapability("MiniMax-H3")
+	nine := &CreateRequest{ReferenceImages: []ImageRef{}}
+	for i := 0; i < 9; i++ {
+		nine.ReferenceImages = append(nine.ReferenceImages, ImageRef{ImageURL: "https://example.test/r.png"})
+	}
+	if _, ok := h3.SlotRefusal("MiniMax-H3", nine); !ok {
+		t.Error("nine reference pictures sit exactly at the documented cap and must pass")
+	}
+	ten := &CreateRequest{ReferenceImages: append(append([]ImageRef{}, nine.ReferenceImages...), ImageRef{ImageURL: "https://example.test/x.png"})}
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", ten); ok ||
+		reason != "MiniMax-H3 takes at most 9 reference_images; the request carries 10" {
+		t.Errorf("picture cap verdict = %q,%v", reason, ok)
+	}
+	threeClips := &CreateRequest{ReferenceVideos: []VideoRef{
+		{VideoURL: "https://example.test/1.mp4"}, {VideoURL: "https://example.test/2.mp4"}, {VideoURL: "https://example.test/3.mp4"},
+	}}
+	if _, ok := h3.SlotRefusal("MiniMax-H3", threeClips); !ok {
+		t.Error("three reference clips sit at the cap and must pass")
+	}
+	fourClips := &CreateRequest{ReferenceVideos: append(threeClips.ReferenceVideos, VideoRef{VideoURL: "https://example.test/4.mp4"})}
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", fourClips); ok ||
+		reason != "MiniMax-H3 takes at most 3 reference_videos; the request carries 4" {
+		t.Errorf("clip cap verdict = %q,%v", reason, ok)
+	}
+	fourAudios := &CreateRequest{ReferenceAudios: []AudioRef{
+		{AudioURL: "https://example.test/1.wav"}, {AudioURL: "https://example.test/2.wav"},
+		{AudioURL: "https://example.test/3.wav"}, {AudioURL: "https://example.test/4.wav"},
+	}}
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", fourAudios); ok ||
+		reason != "MiniMax-H3 takes at most 3 reference_audios; the request carries 4" {
+		t.Errorf("audio cap verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", &CreateRequest{MiddleFrames: []FrameRef{{ImageURL: "https://example.test/m.png"}}}); ok ||
+		reason != "MiniMax-H3 takes no middle_frames slot" {
+		t.Errorf("middle frame verdict = %q,%v", reason, ok)
+	}
+
+	// The exclusivity the create page names outright: frames and
+	// references cannot mix in one submit, either way around.
+	both := &CreateRequest{
+		FirstFrame:      &FrameRef{ImageURL: "https://example.test/first.png"},
+		ReferenceImages: []ImageRef{{ImageURL: "https://example.test/r.png"}},
+	}
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", both); ok ||
+		reason != "MiniMax-H3 takes first or last frames or reference media, not both in one submit" {
+		t.Errorf("frame-versus-reference verdict = %q,%v", reason, ok)
+	}
+	both.LastFrame = &FrameRef{ImageURL: "https://example.test/last.png"}
+	both.FirstFrame = nil
+	if reason, ok := h3.SlotRefusal("MiniMax-H3", both); ok || !strings.Contains(reason, "not both in one submit") {
+		t.Errorf("tail-frame-versus-reference verdict = %q,%v", reason, ok)
+	}
+	if _, ok := h3.SlotRefusal("MiniMax-H3", &CreateRequest{
+		FirstFrame: &FrameRef{ImageURL: "https://example.test/first.png"},
+		LastFrame:  &FrameRef{ImageURL: "https://example.test/last.png"},
+	}); !ok {
+		t.Error("first and last frames compose — the first-and-last scene is its own")
+	}
+	// The audios-alone restriction is another family's sentence: this one
+	// takes an audio-only reference submit.
+	if _, ok := h3.SlotRefusal("MiniMax-H3", &CreateRequest{ReferenceAudios: []AudioRef{{AudioURL: "https://example.test/a.wav"}}}); !ok {
+		t.Error("an audio-only reference submit is one this family accepts")
+	}
+
+	// The parameter judge: the two documented knobs pass their own gates,
+	// and the knobs no H3 page documents refuse, naming the field.
+	flag := func(v bool) *bool { return &v }
+	seed := func(v int64) *int64 { return &v }
+	text := func(v string) *string { return &v }
+	if _, ok := h3.ParamRefusal("MiniMax-H3", &CreateRequest{Watermark: flag(true), GenerateAudio: flag(false)}); !ok {
+		t.Error("the H3 rows take the watermark and audio switches")
+	}
+	if reason, ok := h3.ParamRefusal("MiniMax-H3", &CreateRequest{Seed: seed(42)}); ok ||
+		reason != "MiniMax-H3 takes no seed parameter" {
+		t.Errorf("seed verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := h3.ParamRefusal("MiniMax-H3", &CreateRequest{NegativePrompt: text("blurry")}); ok ||
+		reason != "MiniMax-H3 takes no negative_prompt parameter" {
+		t.Errorf("negative prompt verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := h3.ParamRefusal("MiniMax-H3", &CreateRequest{HDR: flag(true)}); ok ||
+		reason != "MiniMax-H3 takes no hdr parameter" {
+		t.Errorf("hdr verdict = %q,%v", reason, ok)
+	}
+	if reason, ok := h3.RangeRefusal("MiniMax-H3", "720P", -1, false); ok ||
+		reason != SmartDurationRefusal("MiniMax-H3") {
+		t.Errorf("sentinel verdict = %q,%v", reason, ok)
+	}
+
+	// The input-image terms the pricing page publishes per row: the free
+	// quota, then the per-image price past it — the same pair the
+	// settlement's overage reads.
+	for model, want := range map[string]struct {
+		quota int
+		price float64
+	}{
+		"MiniMax-H3":           {5, 0.20},
+		"MiniMax-H3-Highspeed": {5, 0.20},
+		"MiniMax-H3-Lite":      {5, 0.13},
+		"MiniMax-H3-Max":       {2, 0.50},
+	} {
+		quota, price, ok := MiniMaxInputImagePricing(model)
+		if !ok || quota != want.quota || price != want.price {
+			t.Errorf("MiniMaxInputImagePricing(%q) = %d,%v,%v; want %d,%v", model, quota, price, ok, want.quota, want.price)
+		}
+	}
+	if _, _, ok := MiniMaxInputImagePricing("MiniMax-Hailuo-2.3"); ok {
+		t.Error("a name outside the body enum carries no input-image terms")
 	}
 }
 
@@ -305,6 +446,237 @@ func TestEncodeMiniMaxSubmitShapes(t *testing.T) {
 	}
 }
 
+// TestMiniMaxSubmitReferenceSlots drives the named slots through the
+// encoder: the tail frame and the three reference kinds ride content[]
+// items with the official type and role words, in the order the page
+// lists its media types; a data URI keeps the first-frame slot's own
+// lowercase-media-type normalization on every slot; an upload rides the
+// shared data-URI builder; a present-but-empty slot is no slot; and a
+// media-carrying submit omits the ratio the text-only scene states.
+func TestMiniMaxSubmitReferenceSlots(t *testing.T) {
+	decode := func(t *testing.T, body []byte) map[string]any {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("decode submit body: %v (%s)", err, body)
+		}
+		return doc
+	}
+	contentOf := func(doc map[string]any) []map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(doc["content"])
+		var items []map[string]any
+		if err := json.Unmarshal(raw, &items); err != nil {
+			t.Fatalf("content is not an item array: %s", raw)
+		}
+		return items
+	}
+
+	// The first-and-last scene: the tail frame rides after the first, both
+	// as image_url items with their roles, and no ratio rides — the media
+	// decides the aspect.
+	body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Duration: 4, Ratio: "16:9",
+		RefURL:    "https://example.test/first.png",
+		LastFrame: &FrameRef{ImageURL: "https://example.test/last.png"},
+	})
+	if err != nil {
+		t.Fatalf("encode frames: %v", err)
+	}
+	items := contentOf(decode(t, body))
+	if len(items) != 3 {
+		t.Fatalf("the frame submit carries %d items, want text plus two frames: %s", len(items), body)
+	}
+	if items[1]["role"] != "first_frame" || items[2]["role"] != "last_frame" ||
+		items[1]["type"] != "image_url" || items[2]["type"] != "image_url" {
+		t.Fatalf("frame items wrong: %v", items)
+	}
+	if url := items[2]["image_url"].(map[string]any)["url"]; url != "https://example.test/last.png" {
+		t.Fatalf("the tail frame must ride verbatim, got %v", url)
+	}
+	if _, has := decode(t, body)["ratio"]; has {
+		t.Fatalf("a media submit must not state a ratio: %s", body)
+	}
+
+	// The multimodal-reference scene: the three kinds compose in the page's
+	// own order — pictures, then clips, then audios — under their roles.
+	body, err = EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Duration: 4,
+		ReferenceImages: []ImageRef{
+			{ImageURL: "https://example.test/1.png"}, {ImageURL: "https://example.test/2.png"},
+		},
+		ReferenceVideos: []VideoRef{{VideoURL: "https://example.test/ref.mp4"}},
+		ReferenceAudios: []AudioRef{{AudioURL: "https://example.test/ref.wav"}},
+	})
+	if err != nil {
+		t.Fatalf("encode references: %v", err)
+	}
+	items = contentOf(decode(t, body))
+	if len(items) != 5 {
+		t.Fatalf("the reference submit carries %d items, want text plus four media: %s", len(items), body)
+	}
+	wantRoles := []string{"", "reference_image", "reference_image", "reference_video", "reference_audio"}
+	wantTypes := []string{"text", "image_url", "image_url", "video_url", "audio_url"}
+	for i := range items {
+		if i > 0 && items[i]["role"] != wantRoles[i] {
+			t.Fatalf("item %d role = %v, want %q: %s", i, items[i]["role"], wantRoles[i], body)
+		}
+		if items[i]["type"] != wantTypes[i] {
+			t.Fatalf("item %d type = %v, want %q: %s", i, items[i]["type"], wantTypes[i], body)
+		}
+	}
+	if url := items[3]["video_url"].(map[string]any)["url"]; url != "https://example.test/ref.mp4" {
+		t.Fatalf("the reference clip must ride verbatim, got %v", url)
+	}
+	if url := items[4]["audio_url"].(map[string]any)["url"]; url != "https://example.test/ref.wav" {
+		t.Fatalf("the reference audio must ride verbatim, got %v", url)
+	}
+	if _, has := decode(t, body)["ratio"]; has {
+		t.Fatalf("a reference submit must not state a ratio: %s", body)
+	}
+
+	// A caller's uppercase data-URI media type is normalized on a named
+	// slot the way the first frame normalizes its own; the payload is
+	// untouched.
+	body, err = EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Duration: 4,
+		ReferenceVideos: []VideoRef{{VideoURL: "data:video/MP4;base64,QUJD"}},
+	})
+	if err != nil {
+		t.Fatalf("encode data-uri clip: %v", err)
+	}
+	items = contentOf(decode(t, body))
+	if url := items[1]["video_url"].(map[string]any)["url"]; url != "data:video/mp4;base64,QUJD" {
+		t.Fatalf("slot data URI media type not lowercased: %q", url)
+	}
+
+	// An uploaded clip and an uploaded audio ride the shared data-URI
+	// builder, honoring the slot's own content type.
+	body, err = EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Duration: 4,
+		ReferenceVideos: []VideoRef{{File: &File{Data: []byte("mp4-bytes"), ContentType: "VIDEO/MP4"}}},
+		ReferenceAudios: []AudioRef{{File: &File{Data: []byte("wav-bytes"), ContentType: "audio/wav"}}},
+	})
+	if err != nil {
+		t.Fatalf("encode uploads: %v", err)
+	}
+	items = contentOf(decode(t, body))
+	if url := items[1]["video_url"].(map[string]any)["url"]; url != "data:video/mp4;base64,bXA0LWJ5dGVz" {
+		t.Fatalf("uploaded clip data URI = %q, want the honored content type lowercased", url)
+	}
+	if url := items[2]["audio_url"].(map[string]any)["url"]; url != "data:audio/wav;base64,d2F2LWJ5dGVz" {
+		t.Fatalf("uploaded audio data URI = %q", url)
+	}
+
+	// A present-but-empty slot is no slot: it rides nowhere, the same
+	// content reading the gates count with.
+	body, err = EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Ratio: "16:9", Duration: 4,
+		LastFrame:       &FrameRef{},
+		ReferenceImages: []ImageRef{{}},
+		ReferenceVideos: []VideoRef{{File: nil}},
+		ReferenceAudios: []AudioRef{{AudioURL: ""}},
+	})
+	if err != nil {
+		t.Fatalf("encode empty slots: %v", err)
+	}
+	items = contentOf(decode(t, body))
+	if len(items) != 1 || items[0]["type"] != "text" {
+		t.Fatalf("empty slots must ride nowhere: %s", body)
+	}
+	if got := decode(t, body)["ratio"]; got != "16:9" {
+		t.Fatalf("a submit carrying no media is the text scene and must state the ratio, got %v", got)
+	}
+}
+
+// TestMiniMaxSubmitKnobs drives the two parameters: an explicit
+// aigc_watermark true and an explicit generate_audio false are the two
+// choices the standing bodies never made, and they ride the wire exactly
+// under those names; false, true-the-default, and omitted all keep the
+// keys out — the starting bodies, byte for byte.
+func TestMiniMaxSubmitKnobs(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	base := MiniMaxSubmitRequest{Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Duration: 4, Ratio: "16:9"}
+
+	body, err := EncodeMiniMaxSubmit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := doc["aigc_watermark"]; has {
+		t.Fatalf("an omitted watermark knob must keep the key out: %s", body)
+	}
+	if _, has := doc["generate_audio"]; has {
+		t.Fatalf("an omitted audio knob must keep the key out: %s", body)
+	}
+
+	base.Watermark, base.GenerateAudio = flag(true), flag(false)
+	body, err = EncodeMiniMaxSubmit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = map[string]any{}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["aigc_watermark"] != true {
+		t.Fatalf("watermark true must ride aigc_watermark: %s", body)
+	}
+	if doc["generate_audio"] != false {
+		t.Fatalf("generate_audio false must ride the wire: %s", body)
+	}
+
+	base.Watermark, base.GenerateAudio = flag(false), flag(true)
+	body, err = EncodeMiniMaxSubmit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = map[string]any{}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := doc["aigc_watermark"]; has {
+		t.Fatalf("watermark false is the standing stance and must keep the key out: %s", body)
+	}
+	if _, has := doc["generate_audio"]; has {
+		t.Fatalf("an explicit true is the default's restatement and must keep the key out: %s", body)
+	}
+}
+
+// TestMiniMaxSubmitBaselineGolden freezes the minimax wire shape byte for
+// byte: a listed row carrying none of the new vocabulary submits exactly
+// what it always did — text-only with its stated ratio and no knob
+// anywhere, referenced with the first_frame item, no ratio, and no knob —
+// so a slot or a knob sneaking into the starting bodies fails here
+// instead of reaching an upstream.
+func TestMiniMaxSubmitBaselineGolden(t *testing.T) {
+	body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3", Prompt: "p", Resolution: "768P", Ratio: "16:9", Duration: 4,
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	want := `{"content":[{"text":"p","type":"text"}],"duration":4,"model":"MiniMax-H3","ratio":"16:9","resolution":"768P"}`
+	if string(body) != want {
+		t.Fatalf("the text-only body drifted:\n got %s\nwant %s", body, want)
+	}
+
+	body, err = EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+		Model: "MiniMax-H3-Max", Prompt: "p", Resolution: "768P", Duration: 5,
+		RefURL: "data:image/png;base64,QUJD",
+	})
+	if err != nil {
+		t.Fatalf("encode referenced: %v", err)
+	}
+	want = `{"content":[{"text":"p","type":"text"},{"image_url":{"url":"data:image/png;base64,QUJD"},"role":"first_frame","type":"image_url"}],"duration":5,"model":"MiniMax-H3-Max","resolution":"768P"}`
+	if string(body) != want {
+		t.Fatalf("the referenced body drifted:\n got %s\nwant %s", body, want)
+	}
+}
+
 func TestMiniMaxTaskRoute(t *testing.T) {
 	if got := MiniMaxTaskRoute("424010985738629"); got != "/v2/query/video_generation/424010985738629" {
 		t.Errorf("MiniMaxTaskRoute = %q", got)
@@ -422,5 +794,41 @@ func TestMiniMaxMillis(t *testing.T) {
 	}
 	if obs.UsageSecs != 6 || obs.UsageMs == nil || *obs.UsageMs != 6000 {
 		t.Fatalf("echo usage = %ds/%vms, want 6s/6000ms", obs.UsageSecs, obs.UsageMs)
+	}
+
+	// A task that carried reference clips meters its input: the billable
+	// seconds read total_seconds — input plus output, the query page's own
+	// equation — and the input figures ride beside them for the
+	// settlement's input-side reading.
+	obs, err = ParseMiniMaxTaskResponse([]byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":6,"usage":{"total_seconds":9,"input_seconds":3,"output_seconds":6,"input_image_count":6}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.UsageSecs != 9 || obs.UsageMs == nil || *obs.UsageMs != 9000 {
+		t.Fatalf("reference-clip usage = %ds/%vms, want the 9s total", obs.UsageSecs, obs.UsageMs)
+	}
+	if obs.InputSeconds != 3 {
+		t.Fatalf("input seconds = %d, want 3", obs.InputSeconds)
+	}
+	if obs.InputImageCount == nil || *obs.InputImageCount != 6 {
+		t.Fatalf("input image count = %v, want 6", obs.InputImageCount)
+	}
+
+	// No reference media: input_seconds zero and absent alike keep the
+	// output_seconds path exactly as it always read, and a stated zero
+	// picture count is a zero, not an absence.
+	obs, err = ParseMiniMaxTaskResponse([]byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":6,"usage":{"total_seconds":6,"input_seconds":0,"output_seconds":6,"input_image_count":0}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.UsageSecs != 6 || obs.InputSeconds != 0 || obs.InputImageCount == nil || *obs.InputImageCount != 0 {
+		t.Fatalf("no-input usage = %ds in=%d images=%v, want the output path", obs.UsageSecs, obs.InputSeconds, obs.InputImageCount)
+	}
+	obs, err = ParseMiniMaxTaskResponse([]byte(`{"task":{"id":"m","status":"succeeded","content":{"url":"u"},"duration":6,"usage":{"output_seconds":6}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.UsageSecs != 6 || obs.InputSeconds != 0 || obs.InputImageCount != nil {
+		t.Fatalf("usage without the input fields = %ds in=%d images=%v, want the output path and no count", obs.UsageSecs, obs.InputSeconds, obs.InputImageCount)
 	}
 }

@@ -193,6 +193,12 @@ type VideoTask struct {
 	// at the precision it reported (NULL when nothing was observed), and
 	// the token count a token-priced job consumed.
 	UsageMs *int64
+	// UsageInputImages is the input-picture count one family's completion
+	// answers with — every picture the task took, first, last, and
+	// reference frames summed — the figure the settlement's input-image
+	// overage reads. NULL on rows whose answer named no count, which is
+	// every dialect but the one that meters its picture input.
+	UsageInputImages *int64
 	// PricingSnapshot is the {billing_mode, resolution, unit_price} JSON
 	// the submit priced the task with. Empty on unpriced rows and rows
 	// created before the column — and empty reads as the legacy
@@ -495,9 +501,13 @@ type QueryResult struct {
 	// rendered the task (nil when the answer named none) — the handle the
 	// settlement's served-model repricing reads. Only the DashScope
 	// documents define the field, and only that dialect's adapter fills it.
-	ServedModel  *string
-	ErrorCode    string
-	ErrorMessage string
+	// InputImageCount is the input-picture count the one picture-metering
+	// family's completion answers with (nil when the answer named none) —
+	// the figure the settlement's input-image overage reads.
+	ServedModel     *string
+	InputImageCount *int64
+	ErrorCode       string
+	ErrorMessage    string
 }
 
 // BudgetExceededError says a submit would push its key past the budget
