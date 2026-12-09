@@ -99,9 +99,12 @@ they apply automatically on first start, SQLite and PostgreSQL alike.
   cancelling it, so a job the upstream already finished is never deleted —
   its completion settles as usual and the caller gets 409 naming the state
   that got there first; a job already rendering answers 409 and runs on to
-  its ordinary settlement; a queued job is cancelled at the upstream and
+  its ordinary settlement; an upstream that cannot be asked, or one that
+  takes the verb but will not confirm the cancellation, answers 409 too and
+  the job carries on; a queued job is cancelled at the upstream and
   bills nothing. A job terminal at the gateway answers 400, a foreign or
-  unknown id 404, and every answered cancel leaves an audit row.
+  unknown id 404 — a miss and a store failure act on nothing and write no
+  audit row; every cancel that reaches a verdict leaves one.
 
 - A completed video can be extended: `POST /v1/videos/{id}/extensions` takes
   `{prompt, seconds}` — the segment an integer from 1 to 30, and no `size`:
@@ -112,9 +115,9 @@ they apply automatically on first start, SQLite and PostgreSQL alike.
   its observed length sits inside that channel's source bounds (wan 3.0
   extends sources of up to 15 seconds, wan 2.7 i2v of 2–10 seconds; the
   Seedance rows document no source bound). The new job's duration is the
-  source's observed length plus the segment, `remixed_from_video_id` —
-  null on every row until now — names the source, and it bills as a job of
-  its own.
+  source's observed length plus the segment, capped at the model row's
+  longest documented clip; `remixed_from_video_id` — null on every row
+  until now — names the source, and it bills as a job of its own.
 
 - Video jobs can notify a caller's endpoint: a submit naming `callback_url`
   gets one POST when the job first lands in a terminal state — completed,

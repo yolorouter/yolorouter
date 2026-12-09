@@ -317,7 +317,8 @@ Volcengine estimates tokens, priced at the tier's rate and raised by a
 tenth — and a job that would push the key past its ceiling is refused with
 a 429. A smart-duration job (`seconds` of `-1`) reserves at its model row's
 largest documented seconds, and an extension reserves its source's observed
-length plus the new segment — both settle on the duration actually observed.
+length plus the new segment, capped at the model row's longest documented
+clip — both settle on the duration actually observed.
 A reservation is a bound, not the bill: the actual charge is usually
 lower, and a spend past the reservation is billed as observed rather than
 clipped, so a key can end one job slightly over its budget.
@@ -412,11 +413,16 @@ finished task's record rather than cancelling it, so a job the upstream has
 already finished is never deleted — the fresh answer lands on the row, its
 completion settles as usual, and the caller gets 409 naming the state that
 beat the cancellation there. A job already rendering answers 409 as well
-and runs on to its ordinary settlement. A queued job is cancelled at the
-upstream and answered 200 with the cancelled job resource — it bills
-nothing. A job already terminal here answers 400; a foreign or unknown id
-answers 404, the same miss every job route answers with, and every answered
-cancel leaves one audit row. This endpoint is not the console Playground's
+and runs on to its ordinary settlement; and when the upstream cannot be
+asked at all, or takes the verb but will not confirm the cancellation, the
+answer is 409 too — nothing was cancelled, nothing was accelerated, and
+the job carries on to its ordinary settlement. A queued job is cancelled
+at the upstream and answered 200 with the cancelled job resource — it
+bills nothing. A job already terminal here answers 400; a foreign or
+unknown id answers 404, the same miss every job route answers with — a
+miss acts on nothing, and neither does a store failure, so neither writes
+an audit row; every cancel that reaches a verdict leaves one. This
+endpoint is not the console Playground's
 stop-waiting control: that control only stops the page's own polling
 bridge and leaves the job running to its full charge, while the cancel
 endpoint goes to the upstream.
@@ -432,9 +438,10 @@ that channel's source bounds (wan 3.0 extends sources of up to 15 seconds,
 wan 2.7 i2v of 2–10 seconds; the Seedance rows document no source bound) —
 and its mapping must still exist, because the extension submits through
 the source's own candidate. The new job's duration is the source's
-observed length plus the segment, its `remixed_from_video_id` names the
-source, and it bills as a job of its own. Rows that document no extension
-channel — Kling, MiniMax, wan 2.7 t2v — answer 400.
+observed length plus the segment, capped at the model row's longest
+documented clip; its `remixed_from_video_id` names the source, and it
+bills as a job of its own. Rows that document no extension channel —
+Kling, MiniMax, wan 2.7 t2v — answer 400.
 
 **Callback notifications.** A submit that names `callback_url` is notified
 once, when the job first lands in a terminal state — completed, failed,
