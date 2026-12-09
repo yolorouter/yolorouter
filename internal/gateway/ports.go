@@ -79,14 +79,15 @@ const (
 )
 
 var (
-	ErrVideoTaskNotFound   = rows.ErrVideoTaskNotFound
-	ErrVideoTaskTerminal   = rows.ErrVideoTaskTerminal
-	ErrCancelUnsupported   = rows.ErrCancelUnsupported
-	ErrExtenderUnavailable = rows.ErrExtenderUnavailable
-	ErrNotFound            = rows.ErrNotFound
-	ParseImagePricingTiers = rows.ParseImagePricingTiers
-	ParseVideoPricingTiers = rows.ParseVideoPricingTiers
-	NormalizeBillingMode   = rows.NormalizeBillingMode
+	ErrVideoTaskNotFound     = rows.ErrVideoTaskNotFound
+	ErrVideoTaskTerminal     = rows.ErrVideoTaskTerminal
+	ErrCancelUnsupported     = rows.ErrCancelUnsupported
+	ErrExtenderUnavailable   = rows.ErrExtenderUnavailable
+	ErrExtensionSubmitFailed = rows.ErrExtensionSubmitFailed
+	ErrNotFound              = rows.ErrNotFound
+	ParseImagePricingTiers   = rows.ParseImagePricingTiers
+	ParseVideoPricingTiers   = rows.ParseVideoPricingTiers
+	NormalizeBillingMode     = rows.NormalizeBillingMode
 )
 
 // Store is every database touch the kernel makes, behind one port. A

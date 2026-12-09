@@ -6,14 +6,17 @@ package gateway
 // task domain drives after judging the source. The caller's answers:
 // 200 with the new job resource (named after its source on the wire's
 // remixed_from_video_id), 404 for a foreign or unknown source id (the
-// same miss every job route answers with), 400 for a source the five
-// checks refuse — each with its own reason — and for a source mapping no
-// longer available, 429 when the extension's reservation prices past the
-// key's ceiling, and 502 when the pinned submit itself fails. Every
-// answered extension that reaches the video domain leaves one audit row
-// beside the task's own submit rows; the new task's row names the same
-// request id, so its settlement projects onto that audit row like any
-// submit's projects onto its request-log row.
+// same miss every job route answers with), 400 for a source the checks
+// refuse — each with its own reason — and for a source mapping no longer
+// available, 429 when the extension's reservation prices past the key's
+// ceiling, and 502 when the pinned submit itself fails. Every answered
+// extension that reaches the video domain leaves one audit row beside
+// the task's own submit rows; the new task's row names the same request
+// id, so its settlement projects onto that audit row like any submit's
+// projects onto its request-log row. The 404 (nothing was acted on) and
+// a store failure (nothing was decided) write none, while the door's own
+// refusals — an unparseable body, a missing prompt or segment — write
+// theirs, the model name they never learned left empty.
 
 import (
 	"errors"
@@ -122,11 +125,12 @@ func ExtendVideoResource(svc *Service) gin.HandlerFunc {
 		}
 		if errors.Is(err, ErrExtenderUnavailable) {
 			// A wiring gap, not a caller fact: the task domain has no
-			// submitter to dial the pinned dialect through.
+			// submitter to dial the pinned dialect through, so nothing was
+			// decided and nothing is audited.
 			WriteIngressError(c, proto, http.StatusInternalServerError, errTypeServer, "internal error", rid)
 			return
 		}
-		if err != nil {
+		if errors.Is(err, ErrExtensionSubmitFailed) {
 			// The pinned submit did not happen: a transport failure, a
 			// non-200 refusal, or a business refusal inside a 200 — the
 			// upstream-facing failures the create call answers 502 through
@@ -135,6 +139,14 @@ func ExtendVideoResource(svc *Service) gin.HandlerFunc {
 			svc.recordVideoExtensionAudit(c, apiKey.ID, taskModelName(task), http.StatusBadGateway, auditExtensionFailed,
 				fmt.Sprintf("extension failed for video job %s: %s", taskIDOr(task), err.Error()))
 			WriteIngressError(c, proto, http.StatusBadGateway, errTypeUpstream, "the extension could not be submitted to the upstream", rid)
+			return
+		}
+		if err != nil {
+			// A store failure: nothing the domain decided stands — the row
+			// this ask would have produced does not exist — so the caller's
+			// 500 is the outage, not a verdict, and there is nothing to
+			// audit.
+			WriteIngressError(c, proto, http.StatusInternalServerError, errTypeServer, "internal error", rid)
 			return
 		}
 		svc.recordVideoExtensionAudit(c, apiKey.ID, task.ModelName, http.StatusOK, "",

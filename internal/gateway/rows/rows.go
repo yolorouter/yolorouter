@@ -530,6 +530,13 @@ func (e *ExtensionRefusal) Error() string { return e.Message }
 // no implementation behind it.
 var ErrExtenderUnavailable = errors.New("no video extension submitter is wired")
 
+// ErrExtensionSubmitFailed wraps the pinned submit dial's own failures —
+// a transport error, a non-200 refusal, a business refusal inside a 200 —
+// so the extension route can answer the upstream-facing failures (502,
+// audited) differently from the store failures around them (500, nothing
+// decided, no audit).
+var ErrExtensionSubmitFailed = errors.New("the extension submit did not go through")
+
 // ErrNotFound is the store-wide sentinel for a lookup that matched no
 // row; deployments translate their own not-found errors into it.
 var ErrNotFound = errors.New("not found")

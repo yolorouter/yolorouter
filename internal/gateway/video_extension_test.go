@@ -20,6 +20,7 @@ import (
 	"github.com/yolorouter/yolorouter/internal/gateway/rows"
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/protocols/videos"
+	"github.com/yolorouter/yolorouter/internal/service/videotask"
 )
 
 // extend drives the extension route the way the router would, for the
@@ -218,6 +219,46 @@ func TestExtensionSourceChecks(t *testing.T) {
 			}
 		})
 	})
+	t.Run("a source with no length anywhere refuses in its own voice", func(t *testing.T) {
+		// The smart-duration corner: the source's completion reported no
+		// duration and its ask was the sentinel — a delegation to the
+		// upstream, not a length. The row's bounds and the submitted
+		// duration are both length arithmetic, so the ask is refused with
+		// the unknown-length sentence before either runs: no row, no
+		// reservation, nothing dialed.
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.priceVideo(t, 0.5, nil)
+		rig.upstream.tasks["up-task-1"] = []string{
+			`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/source.mp4"},"usage":{}}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p","seconds":-1}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("fixture: the smart-duration ask must pass its own row, got %d %s", w.Code, w.Body.String())
+		}
+		sourceID := jobIDOf(t, w)
+		if w := rig.poll(t, rig.key, sourceID); !strings.Contains(w.Body.String(), `"completed"`) {
+			t.Fatalf("fixture: the source must finish first: %s", w.Body.String())
+		}
+		spentBefore := rig.keySpent(t)
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("an unknowable source length must refuse with 400, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "observed duration is unknown") || !strings.Contains(body, "no length to judge the extension against") {
+			t.Fatalf("the refusal must name the unknown length: %s", body)
+		}
+		var count int64
+		rig.db.Model(&VideoTask{}).Where("remixed_from_video_id = ?", sourceID).Count(&count)
+		if count != 0 {
+			t.Fatalf("the unknown-length refusal must leave no row, got %d", count)
+		}
+		if spent := rig.keySpent(t); spent != spentBefore {
+			t.Fatalf("the unknown-length refusal must reserve nothing, spent %d → %d", spentBefore, spent)
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the unknown-length refusal must reach no submit route, hits=%d", rig.upstream.submitHits)
+		}
+	})
 	t.Run("a source outside the row's documented length bounds refuses", func(t *testing.T) {
 		t.Run("wan3.0 at most fifteen seconds", func(t *testing.T) {
 			rig := newVideoRig(t, "wan3.0-video")
@@ -304,6 +345,33 @@ func TestExtensionPinsSourceCandidate(t *testing.T) {
 		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
 		if code != http.StatusBadRequest || !strings.Contains(body, "model mapping is no longer available") {
 			t.Fatalf("a disabled mapping must refuse the same way, got %d %s", code, body)
+		}
+	})
+	t.Run("a candidate whose billing drifted off the video modes refuses", func(t *testing.T) {
+		// A mapping that re-priced into some other quantity would settle
+		// the extension on numbers that mean something else — the same
+		// verdict the routing walk answers for a live submit, pinned here
+		// for the pinned route.
+		rig := newVideoRig(t, "wan3.0-video")
+		sourceID := completeSource(t, rig, dashscopeSource(8), 8)
+		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+			Update("billing_mode", BillingModeToken).Error; err != nil {
+			t.Fatalf("drift the billing mode: %v", err)
+		}
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("a drifted mapping must refuse with 400, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "model mapping is no longer available") {
+			t.Fatalf("the refusal must name the mapping: %s", body)
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the refused extension must reach no submit route, hits=%d", rig.upstream.submitHits)
+		}
+		var count int64
+		rig.db.Model(&VideoTask{}).Where("remixed_from_video_id = ?", sourceID).Count(&count)
+		if count != 0 {
+			t.Fatalf("a drifted mapping must leave no row, got %d", count)
 		}
 	})
 	t.Run("a live mapping submits to its own upstream", func(t *testing.T) {
@@ -484,6 +552,85 @@ func TestExtensionRequestValidation(t *testing.T) {
 	})
 }
 
+// TestExtensionPortAnswers pins the port-level answers that are not a
+// source judgment: the budget ceiling, the unrepresentable reserve, and
+// the unwired submitter — each its own status, its own body word, and its
+// own audit row where one was decided.
+func TestExtensionPortAnswers(t *testing.T) {
+	t.Run("a reservation past the key's ceiling answers 429 and audits", func(t *testing.T) {
+		// The source's own bill spends 4M of the 5M ceiling; the
+		// extension's 12-second reserve pushes the sum past it — the
+		// caller's own ceiling, at the create path's stable word.
+		limit := int64(5_000_000)
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.priceVideo(t, 0.5, &limit)
+		sourceID := completeSource(t, rig, dashscopeSource(8), 8)
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("a reservation past the ceiling must answer 429, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "video budget exceeded") {
+			t.Fatalf("the body must carry the budget refusal: %s", body)
+		}
+		row := extensionAuditRow(t, rig)
+		if row.StatusCode != http.StatusTooManyRequests || row.FailReason == nil || *row.FailReason != "video_budget_exceeded" {
+			t.Fatalf("the 429 must carry its audit word, got %+v", row)
+		}
+		var count int64
+		rig.db.Model(&VideoTask{}).Where("remixed_from_video_id = ?", sourceID).Count(&count)
+		if count != 0 {
+			t.Fatalf("a budget-refused extension must leave no row, got %d", count)
+		}
+	})
+	t.Run("a reserve the money column cannot hold answers 400 and audits", func(t *testing.T) {
+		// The source's snapshot froze its own price; the extension prices
+		// from the candidate's current table, so the drift lands on the
+		// extension's reserve alone.
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.priceVideo(t, 0.5, nil)
+		sourceID := completeSource(t, rig, dashscopeSource(8), 8)
+		rig.priceVideo(t, 1e13, nil)
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("an unrepresentable reserve must answer 400, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "video pricing overflow") {
+			t.Fatalf("the body must carry the overflow refusal: %s", body)
+		}
+		row := extensionAuditRow(t, rig)
+		if row.StatusCode != http.StatusBadRequest || row.FailReason == nil || *row.FailReason != "video_pricing_overflow" {
+			t.Fatalf("the overflow must carry its audit word, got %+v", row)
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the overflow refusal must reach no submit route, hits=%d", rig.upstream.submitHits)
+		}
+	})
+	t.Run("an unwired submitter answers 500 and audits nothing", func(t *testing.T) {
+		// The wiring gap: a domain whose querier carries no submitter
+		// face — the source judged, the mapping pinned, and no dial behind
+		// either. Nothing was decided, so nothing is audited.
+		rig := newVideoRig(t, "wan3.0-video")
+		sourceID := completeSource(t, rig, dashscopeSource(8), 8)
+		rig.svc.videoTasks = testVideoTasks{svc: videotask.NewService(testVideoStoreFrom(rig.db), nil)}
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusInternalServerError {
+			t.Fatalf("an unwired submitter must answer 500, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "internal error") {
+			t.Fatalf("the body must carry the wiring gap's own answer: %s", body)
+		}
+		var count int64
+		rig.db.Model(&model.RequestLog{}).Where("request_id = ? AND source = ?",
+			"req-video-extend", model.RequestLogSourceVideoExtension).Count(&count)
+		if count != 0 {
+			t.Fatalf("a wiring gap must audit nothing, got %d rows", count)
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the wiring gap must reach no submit route, hits=%d", rig.upstream.submitHits)
+		}
+	})
+}
+
 // TestExtensionE2E walks the full loop on both extension dialects: the
 // source completes at the fake upstream, the extension submits to the
 // same provider under the dialect's own shape, the new row carries the
@@ -523,8 +670,9 @@ func TestExtensionE2E(t *testing.T) {
 				} `json:"media"`
 			} `json:"input"`
 			Parameters struct {
-				Duration int    `json:"duration"`
-				Ratio    string `json:"ratio"`
+				Duration   int    `json:"duration"`
+				Ratio      string `json:"ratio"`
+				Resolution string `json:"resolution"`
 			} `json:"parameters"`
 		}
 		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &wire); err != nil {
@@ -537,8 +685,10 @@ func TestExtensionE2E(t *testing.T) {
 			wire.Input.Media[0].URL != rig.server.URL+"/media/source.mp4" {
 			t.Errorf("submit media = %+v, want the source film as the reference clip", wire.Input.Media)
 		}
-		if wire.Parameters.Duration != 9 || wire.Parameters.Ratio != "adaptive" {
-			t.Errorf("submit parameters = %+v, want duration 9 and adaptive", wire.Parameters)
+		// The resolution rides the source film's own tier — the source
+		// submitted 720x1280, so the continuation asks for the same tier.
+		if wire.Parameters.Duration != 9 || wire.Parameters.Ratio != "adaptive" || wire.Parameters.Resolution != "720P" {
+			t.Errorf("submit parameters = %+v, want duration 9, adaptive, and the source's 720P", wire.Parameters)
 		}
 		if rig.upstream.lastAsyncHdr != "enable" {
 			t.Errorf("async header = %q, want enable", rig.upstream.lastAsyncHdr)
@@ -598,15 +748,20 @@ func TestExtensionE2E(t *testing.T) {
 			t.Fatalf("the ark extension resource must name its source: %s", body)
 		}
 		var wire struct {
-			Model    string `json:"model"`
-			Guide    string `json:"omni_reference_task_type"`
-			Ratio    string `json:"ratio"`
-			Duration int    `json:"duration"`
+			Model      string `json:"model"`
+			Guide      string `json:"omni_reference_task_type"`
+			Ratio      string `json:"ratio"`
+			Resolution string `json:"resolution"`
+			Duration   int    `json:"duration"`
 		}
 		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &wire); err != nil {
 			t.Fatalf("ark submit body is not JSON: %v (%s)", err, rig.upstream.lastSubmitBody)
 		}
-		if wire.Model != "doubao-seedance-2-5-260128" || wire.Guide != "extend" || wire.Ratio != "adaptive" || wire.Duration != 12 {
+		// The resolution rides the source film's own tier at Ark's own
+		// casing — the source submitted 720x1280, so the continuation
+		// asks for the same tier.
+		if wire.Model != "doubao-seedance-2-5-260128" || wire.Guide != "extend" ||
+			wire.Ratio != "adaptive" || wire.Resolution != "720p" || wire.Duration != 12 {
 			t.Fatalf("ark submit drifted: %+v (%s)", wire, rig.upstream.lastSubmitBody)
 		}
 		if rig.upstream.lastSubmitPath != "/api/v3/contents/generations/tasks" {

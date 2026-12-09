@@ -16,10 +16,13 @@ package videotask
 //     window — the extension feeds the finished film back as the dialect's
 //     own extension input, and a link past the window is one no upstream
 //     serves anymore;
-//  4. the source's row documents an extension channel — a job on a row
+//  4. the source's length exists at all — an unobserved completion on a
+//     smart-duration ask is no length, and the sentinel never stands in
+//     for the figure the vendor never reported;
+//  5. the source's row documents an extension channel — a job on a row
 //     whose page has none (and a name no page covers) cannot ride one;
-//  5. the source's observed length sits inside the channel's documented
-//     source bounds.
+//  6. the source's length sits inside the channel's documented source
+//     bounds.
 //
 // Then the routing: the extension is pinned to the source task's own
 // candidate — it does not walk the candidate chain, because a continuation
@@ -73,16 +76,38 @@ func (e *ExtensionRefusal) Error() string { return e.Message }
 // its own port.
 var ErrExtenderUnavailable = rows.ErrExtenderUnavailable
 
-// extensionSourceSeconds answers the length an extension starts from: the
-// source's observed duration when its completion reported one, the
-// seconds the source itself asked for when it did not — the best
-// knowledge the row holds. The vendors' source bounds are whole-second
-// figures, so the row's whole-second projection is the reading.
-func extensionSourceSeconds(source *rows.VideoTask) int {
+// ErrExtensionSubmitFailed wraps every failure of the pinned submit dial
+// itself — a transport error, a non-200 refusal, a business refusal
+// inside a 200 — so the caller can tell the upstream-facing failures from
+// the store failures around them, which answer differently and audit
+// differently. The kernel vocabulary carries the same word behind its own
+// port.
+var ErrExtensionSubmitFailed = rows.ErrExtensionSubmitFailed
+
+// extensionLengthUnknown is the refusal for a source whose length exists
+// nowhere on the row: the completion reported none and the original ask
+// carries no plain length of its own. The channel bounds are length
+// judgments — a length the row does not hold cannot be judged by them,
+// and the smart-duration sentinel that stands in for the missing figure
+// is a delegation to the upstream, never a duration a submit can ride.
+const extensionLengthUnknown = "the source film's observed duration is unknown (nothing was reported and the original ask was not a plain length), so there is no length to judge the extension against"
+
+// extensionSourceSeconds answers the length an extension starts from, and
+// whether the row knows one: the source's observed duration when its
+// completion reported one, the seconds the source itself asked for when
+// it did not — unless that ask was the smart-duration sentinel, which is
+// a delegation to the upstream and not a length at all. known=false means
+// no length exists anywhere on the row, and the caller refuses the ask
+// with its own sentence rather than letting the sentinel masquerade as
+// the duration the vendor never reported.
+func extensionSourceSeconds(source *rows.VideoTask) (int, bool) {
 	if source.UsageSeconds > 0 {
-		return source.UsageSeconds
+		return source.UsageSeconds, true
 	}
-	return source.Seconds
+	if source.Seconds > 0 {
+		return source.Seconds, true
+	}
+	return 0, false
 }
 
 // marshalExtensionSnapshot writes the row's request snapshot for an
@@ -131,12 +156,20 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 	if source.UpstreamCompletedAt == nil || now.After(source.UpstreamCompletedAt.Add(videos.ResultURLWindow)) {
 		return source, &ExtensionRefusal{Message: "the source film's result link has expired; extensions must start from a result still inside its 24-hour window"}
 	}
+	// The length the judgment runs on: the bounds and the submitted
+	// duration are both length arithmetic, so a source whose length
+	// exists nowhere on the row is refused here, in its own sentence —
+	// the smart-duration sentinel never stands in for the figure the
+	// vendor never reported.
+	capability, _ := videos.ModelCapabilityByName(source.ProviderModelName)
+	observed, known := extensionSourceSeconds(source)
+	if !known {
+		return source, &ExtensionRefusal{Message: extensionLengthUnknown}
+	}
 	// The row's own channel: whether its page documents an extension at
 	// all, and whether the source's observed length stands inside that
 	// channel's bounds. An unlisted name is the same refusal as a row
 	// whose page documents none — neither has a channel to ride.
-	capability, _ := videos.ModelCapabilityByName(source.ProviderModelName)
-	observed := extensionSourceSeconds(source)
 	if reason, ok := capability.ExtendRefusal(source.ProviderModelName, observed); !ok {
 		return source, &ExtensionRefusal{Message: reason}
 	}
@@ -160,13 +193,28 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 	default:
 		return source, &ExtensionRefusal{Message: "the source job's model mapping is no longer available"}
 	}
+	// The submitted total is known here, and so is the reservation it
+	// prices: the reserve is judged BEFORE the dial, the create path's own
+	// gate order — a submit the money column cannot hold is refused rather
+	// than orphaning a vendor render the gateway will never record.
+	// Create's exact gate still runs afterwards; the budget ceiling (which
+	// concurrency can cross regardless) answers there, post-dial, exactly
+	// as it does on the relayed submit path.
+	total := capability.ExtensionDuration(observed, ask.Seconds)
+	if snap, priced := pricingFor(cand, source.Size); priced {
+		if _, fits := reserveMicros(snap, total); !fits {
+			return source, &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: total}
+		}
+	}
 	if s.extender == nil {
 		return source, ErrExtenderUnavailable
 	}
-	total := capability.ExtensionDuration(observed, ask.Seconds)
 	submission, err := s.extender.SubmitExtension(ctx, *source, ask, total)
 	if err != nil {
-		return source, err
+		// The dial's own failures ride the submit-failed word, so the
+		// caller can answer the upstream-facing refusal (502, audited)
+		// differently from a store failure (500, nothing decided).
+		return source, fmt.Errorf("%w: %w", rows.ErrExtensionSubmitFailed, err)
 	}
 	snapshot, err := marshalExtensionSnapshot(ask)
 	if err != nil {
