@@ -460,6 +460,39 @@ func TestArkSubmitSlotMedia(t *testing.T) {
 	if got := arkContentRoles(t, body); !slices.Equal(got, []string{"text", "reference_audio"}) {
 		t.Fatalf("audio-only content = %v", got)
 	}
+
+	// The first-and-last-frame shape in full assembly: the first frame
+	// rides its standing channel, the tail frame the named slot, both
+	// image_url items with their roles, and no ratio — the frames decide
+	// the aspect together.
+	body, err = EncodeArkSubmit(ArkSubmitRequest{
+		Model: "doubao-seedance-2-5-251028", Prompt: "p", Resolution: "720p", Ratio: "16:9", Duration: 8,
+		RefURL:    "https://example.test/first.png",
+		LastFrame: &FrameRef{ImageURL: "https://example.test/last.png"},
+	})
+	if err != nil {
+		t.Fatalf("encode first-and-last: %v", err)
+	}
+	if got := arkContentRoles(t, body); !slices.Equal(got, []string{"text", "first_frame", "last_frame"}) {
+		t.Fatalf("first-and-last content roles = %v (%s)", got, body)
+	}
+	var frames struct {
+		Content []struct {
+			Role     string `json:"role"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		} `json:"content"`
+		Ratio string `json:"ratio"`
+	}
+	decodeArkBody(t, body, &frames)
+	if len(frames.Content) != 3 || frames.Content[1].ImageURL == nil || frames.Content[1].ImageURL.URL != "https://example.test/first.png" ||
+		frames.Content[2].ImageURL == nil || frames.Content[2].ImageURL.URL != "https://example.test/last.png" {
+		t.Fatalf("the two image_url items must ride their frames in order: %s", body)
+	}
+	if frames.Ratio != "" {
+		t.Fatalf("a first-and-last submit must not state a ratio: %s", body)
+	}
 }
 
 // TestArkSubmitReferenceVideoForms pins the reference clip's one input

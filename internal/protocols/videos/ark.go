@@ -231,8 +231,7 @@ func arkHasVisualMedia(req ArkSubmitRequest) bool {
 		}
 	}
 	for i := range req.ReferenceVideos {
-		v := req.ReferenceVideos[i]
-		if v.VideoURL != "" || (v.File != nil && len(v.File.Data) > 0) {
+		if req.ReferenceVideos[i].slotURL() != "" {
 			return true
 		}
 	}
@@ -291,7 +290,7 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 				continue
 			}
 			if !arkVideoRefIsURL(v) {
-				return nil, fmt.Errorf("ark carries reference videos only as public URLs: its clip input documents no Base64 form, so an uploaded clip, a data URI, or an asset:// material id is a shape this gateway cannot hand over")
+				return nil, fmt.Errorf(arkReferenceVideoNotURL, req.Model)
 			}
 			content = append(content, map[string]any{
 				"type": "video_url", "video_url": map[string]any{"url": v.VideoURL}, "role": "reference_video",
