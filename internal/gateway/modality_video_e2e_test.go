@@ -98,6 +98,19 @@ func (u *wanUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		buf := &bytes.Buffer{}
 		_, _ = buf.ReadFrom(r.Body)
 		u.lastSubmitBody = buf.Bytes()
+		// The same scripted-refusal queue the dashscope route serves: a
+		// non-empty head is an error body with a 400 status, "" accepts.
+		// An ark-only rig never fills it, so the plain acceptance below
+		// is what every earlier ark test took.
+		if len(u.submits) > 0 {
+			errBody := u.submits[0]
+			u.submits = u.submits[1:]
+			if errBody != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		}
 		id := fmt.Sprintf("ark-task-%d", u.submitHits)
 		_, _ = w.Write([]byte(`{"id":"` + id + `"}`))
 	case strings.HasPrefix(r.URL.Path, "/api/v3/contents/generations/tasks/"):
@@ -2753,32 +2766,66 @@ func mustJobID(t *testing.T, rig *videoRig, n int) string {
 
 // TestSmartDurationReserve pins the sentinel's billing floor end to end:
 // the reservation prices the routed row's longest documented clip —
-// wan3.0's thirty seconds — while the wire ask rides as -1 and the bill
-// itself is decided by the observed length.
+// wan3.0's thirty seconds, the ark 2.5 row's the same — while the wire
+// ask rides as -1 and the bill itself is decided by the observed length.
 func TestSmartDurationReserve(t *testing.T) {
-	rig := newVideoRig(t, "wan3.0-video")
-	rig.priceVideo(t, 0.5, nil)
-	rig.upstream.tasks["up-task-1"] = []string{
-		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":12}}`,
-	}
-	_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
-	}
-	var task VideoTask
-	if err := rig.db.Where("provider_task_id = ?", "up-task-1").First(&task).Error; err != nil {
-		t.Fatalf("task row missing: %v", err)
-	}
-	if task.Seconds != -1 {
-		t.Fatalf("the row must keep the ask verbatim, got %d", task.Seconds)
-	}
-	if task.EstimatedMicros != 15_000_000 {
-		t.Fatalf("the reservation must price the row's longest clip (30 × 0.5), got %d", task.EstimatedMicros)
-	}
-	rig.poll(t, rig.key, task.ID) // SUCCEEDED → settle
-	if spent := rig.keySpent(t); spent != 6_000_000 {
-		t.Fatalf("the bill must read the observed length (12 × 0.5), spent=%d", spent)
-	}
+	t.Run("the wan3.0 row", func(t *testing.T) {
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.priceVideo(t, 0.5, nil)
+		rig.upstream.tasks["up-task-1"] = []string{
+			`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/v.mp4"},"usage":{"duration":12}}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var task VideoTask
+		if err := rig.db.Where("provider_task_id = ?", "up-task-1").First(&task).Error; err != nil {
+			t.Fatalf("task row missing: %v", err)
+		}
+		if task.Seconds != -1 {
+			t.Fatalf("the row must keep the ask verbatim, got %d", task.Seconds)
+		}
+		if task.EstimatedMicros != 15_000_000 {
+			t.Fatalf("the reservation must price the row's longest clip (30 × 0.5), got %d", task.EstimatedMicros)
+		}
+		rig.poll(t, rig.key, task.ID) // SUCCEEDED → settle
+		if spent := rig.keySpent(t); spent != 6_000_000 {
+			t.Fatalf("the bill must read the observed length (12 × 0.5), spent=%d", spent)
+		}
+	})
+	t.Run("the ark 2.5 row", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-5-251028")
+		rig.priceVideo(t, 0.5, nil)
+		rig.upstream.arkTasks["ark-task-1"] = []string{
+			`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"},"duration":12}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent map[string]any
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body is not JSON: %v", err)
+		}
+		if got := sent["duration"]; got != float64(-1) {
+			t.Fatalf("the sentinel must ride the ark wire verbatim, got %v", got)
+		}
+		var task VideoTask
+		if err := rig.db.Where("provider_task_id = ?", "ark-task-1").First(&task).Error; err != nil {
+			t.Fatalf("task row missing: %v", err)
+		}
+		if task.Seconds != -1 {
+			t.Fatalf("the row must keep the ask verbatim, got %d", task.Seconds)
+		}
+		if task.EstimatedMicros != 15_000_000 {
+			t.Fatalf("the reservation must price the ark row's longest clip (30 × 0.5), got %d", task.EstimatedMicros)
+		}
+		rig.poll(t, rig.key, task.ID) // SUCCEEDED → settle
+		if spent := rig.keySpent(t); spent != 6_000_000 {
+			t.Fatalf("the bill must read the observed length (12 × 0.5), spent=%d", spent)
+		}
+	})
 }
 
 // TestSmartDurationRefusal pins the sentinel's per-model judgment: a row
@@ -2789,9 +2836,17 @@ func TestSmartDurationRefusal(t *testing.T) {
 	for _, tc := range []struct{ model, wantWords string }{
 		{"wan2.7-t2v", "wan2.7-t2v does not support the smart duration; seconds -1 is not a length it can make"},
 		{"wan2.6-t2v", "wan2.6-t2v does not support the smart duration; seconds -1 is not a length it can make"},
+		{"doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128 does not support the smart duration; seconds -1 is not a length it can make"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			rig := newVideoRig(t, tc.model)
+			if strings.HasPrefix(tc.model, "doubao-") {
+				prevArk := isArkBase
+				isArkBase = func(baseURL string) bool { return baseURL == rig.server.URL }
+				prevDS := isDashScopeBase
+				isDashScopeBase = func(string) bool { return false }
+				t.Cleanup(func() { isArkBase = prevArk; isDashScopeBase = prevDS })
+			}
 			_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
 			assertLocalRefusal(t, rig, w, tc.wantWords)
 			log := videoRequestLog(t, rig)
@@ -2802,31 +2857,265 @@ func TestSmartDurationRefusal(t *testing.T) {
 	}
 }
 
+// TestArkAudioOnlyRefusal pins the seedance 2.0 family's audio-alone
+// rule end to end: the row's page answers that reference audios ride
+// only beside a reference image or clip, so an audio-only submit refuses
+// the candidate locally with the page's own sentence — while the 2.5
+// series, whose page allows the audios alone, submits the same ask, and
+// the 2.0 row takes its audios beside a reference image.
+func TestArkAudioOnlyRefusal(t *testing.T) {
+	t.Run("a 2.0 row refuses audios alone", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_audios":[{"audio_url":"https://example.test/a.wav"}]}`)
+		want := "doubao-seedance-2-0-260128 takes reference audios only beside a reference image or video; audios alone are not an input it accepts"
+		assertLocalRefusal(t, rig, w, want)
+		log := videoRequestLog(t, rig)
+		if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, want) {
+			t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+		}
+	})
+	t.Run("the same row takes audios beside a reference image", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_images":[{"image_url":"https://example.test/r.png"}],
+			"reference_audios":[{"audio_url":"https://example.test/a.wav"}]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Content []struct {
+				Type     string `json:"type"`
+				Role     string `json:"role"`
+				ImageURL *struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+				AudioURL *struct {
+					URL string `json:"url"`
+				} `json:"audio_url"`
+			} `json:"content"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if len(sent.Content) != 3 || sent.Content[1].Role != "reference_image" ||
+			sent.Content[1].ImageURL == nil || sent.Content[1].ImageURL.URL != "https://example.test/r.png" ||
+			sent.Content[2].Role != "reference_audio" ||
+			sent.Content[2].AudioURL == nil || sent.Content[2].AudioURL.URL != "https://example.test/a.wav" {
+			t.Fatalf("the paired submit must ride both roles in order: %s", rig.upstream.lastSubmitBody)
+		}
+	})
+	t.Run("the 2.5 series submits audios alone", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-5-251028")
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_audios":[{"audio_url":"https://example.test/a.wav"}]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var sent struct {
+			Content []struct {
+				Type     string `json:"type"`
+				Role     string `json:"role"`
+				AudioURL *struct {
+					URL string `json:"url"`
+				} `json:"audio_url"`
+			} `json:"content"`
+			Ratio string `json:"ratio"`
+		}
+		if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+			t.Fatalf("submit body: %v", err)
+		}
+		if len(sent.Content) != 2 || sent.Content[1].Role != "reference_audio" ||
+			sent.Content[1].AudioURL == nil || sent.Content[1].AudioURL.URL != "https://example.test/a.wav" {
+			t.Fatalf("the audio-only submit must ride the audio role: %s", rig.upstream.lastSubmitBody)
+		}
+		// Audio alone decides no aspect: the mapped ratio of the ask's
+		// size still rides.
+		if sent.Ratio != "9:16" {
+			t.Fatalf("an audio-only submit must state its ratio, got %q", sent.Ratio)
+		}
+	})
+}
+
+// TestArkSlotsE2E drives the ark slot-and-parameter vocabulary end to
+// end on the seedance 2.5 row: the tail frame and the two knobs ride the
+// official shapes, the three reference kinds compose in the order the
+// page lists its types, and both orders settle by observation.
+func TestArkSlotsE2E(t *testing.T) {
+	rig := newVideoArkRig(t, "doubao-seedance-2-5-251028")
+	rig.priceVideo(t, 0.5, nil)
+	rig.upstream.arkTasks["ark-task-1"] = []string{
+		`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"},"duration":12}`,
+	}
+	rig.upstream.arkTasks["ark-task-2"] = []string{
+		`{"id":"ark-task-2","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"},"duration":6}`,
+	}
+
+	// Order one: the tail frame, the watermark on, the audio off, and the
+	// smart-duration sentinel — the frame decides the aspect, so no ratio
+	// rides, and the reservation prices the row's longest clip.
+	_, w := rig.submit(t, `{"model":"video-model","prompt":"a cat",
+		"last_frame":{"image_url":"https://example.test/last.png"},
+		"watermark":true,"generate_audio":false,"seconds":-1}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Role     string `json:"role"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		} `json:"content"`
+		Resolution    string `json:"resolution"`
+		Ratio         string `json:"ratio"`
+		Duration      int    `json:"duration"`
+		Watermark     *bool  `json:"watermark"`
+		GenerateAudio *bool  `json:"generate_audio"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &sent); err != nil {
+		t.Fatalf("submit body is not JSON: %v", err)
+	}
+	if len(sent.Content) != 2 || sent.Content[0].Type != "text" || sent.Content[1].Role != "last_frame" ||
+		sent.Content[1].ImageURL == nil || sent.Content[1].ImageURL.URL != "https://example.test/last.png" {
+		t.Fatalf("the tail frame must ride the official item shape: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Watermark == nil || !*sent.Watermark {
+		t.Fatalf("watermark true must ride the wire: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.GenerateAudio == nil || *sent.GenerateAudio {
+		t.Fatalf("generate_audio false must ride the wire: %s", rig.upstream.lastSubmitBody)
+	}
+	if sent.Duration != -1 || sent.Resolution != "720p" || sent.Ratio != "" {
+		t.Fatalf("knobs wrong: duration=%d resolution=%s ratio=%q (%s)", sent.Duration, sent.Resolution, sent.Ratio, rig.upstream.lastSubmitBody)
+	}
+	var created struct {
+		ID      string `json:"id"`
+		Seconds string `json:"seconds"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Seconds != "-1" {
+		t.Fatalf("the job resource must echo the ask, got %v err=%v", created.Seconds, err)
+	}
+	var task VideoTask
+	if err := rig.db.Where("provider_task_id = ?", "ark-task-1").First(&task).Error; err != nil {
+		t.Fatalf("task row missing: %v", err)
+	}
+	if task.EstimatedMicros != 15_000_000 {
+		t.Fatalf("the smart order's reservation must price the row's longest clip (30 × 0.5), got %d", task.EstimatedMicros)
+	}
+
+	// Order two: the three reference kinds compose, in the order the page
+	// lists its types, under the standing watermark false and the silent
+	// audio default.
+	_, w = rig.submit(t, `{"model":"video-model","prompt":"a cat",
+		"reference_images":[{"image_url":"https://example.test/1.png"},{"image_url":"https://example.test/2.png"}],
+		"reference_videos":[{"video_url":"https://example.test/ref.mp4"}],
+		"reference_audios":[{"audio_url":"https://example.test/a.wav"}]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reference submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var refs struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Role     string `json:"role"`
+			ImageURL *struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+			VideoURL *struct {
+				URL string `json:"url"`
+			} `json:"video_url"`
+			AudioURL *struct {
+				URL string `json:"url"`
+			} `json:"audio_url"`
+		} `json:"content"`
+		Ratio         string `json:"ratio"`
+		Watermark     *bool  `json:"watermark"`
+		GenerateAudio *bool  `json:"generate_audio"`
+	}
+	if err := json.Unmarshal(rig.upstream.lastSubmitBody, &refs); err != nil {
+		t.Fatalf("reference submit body: %v", err)
+	}
+	if len(refs.Content) != 5 {
+		t.Fatalf("the reference submit must carry text plus four media items: %s", rig.upstream.lastSubmitBody)
+	}
+	if refs.Content[1].Role != "reference_image" || refs.Content[1].ImageURL == nil || refs.Content[1].ImageURL.URL != "https://example.test/1.png" ||
+		refs.Content[2].Role != "reference_image" || refs.Content[2].ImageURL == nil || refs.Content[2].ImageURL.URL != "https://example.test/2.png" ||
+		refs.Content[3].Role != "reference_video" || refs.Content[3].VideoURL == nil || refs.Content[3].VideoURL.URL != "https://example.test/ref.mp4" ||
+		refs.Content[4].Role != "reference_audio" || refs.Content[4].AudioURL == nil || refs.Content[4].AudioURL.URL != "https://example.test/a.wav" {
+		t.Fatalf("the reference items must ride the official roles in order: %s", rig.upstream.lastSubmitBody)
+	}
+	if refs.Ratio != "" || refs.Watermark == nil || *refs.Watermark || refs.GenerateAudio != nil {
+		t.Fatalf("the reference knobs are wrong: ratio=%q watermark=%v audio=%v (%s)", refs.Ratio, refs.Watermark, refs.GenerateAudio, rig.upstream.lastSubmitBody)
+	}
+
+	// Both orders settle by observation, each once: twelve observed
+	// seconds, then six, at the 0.5 rate.
+	w = rig.poll(t, rig.key, mustJobID(t, rig, 1))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the first order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 6_000_000 {
+		t.Fatalf("the first order must settle at its observed length, spent=%d", spent)
+	}
+	w = rig.poll(t, rig.key, mustJobID(t, rig, 2))
+	if !strings.Contains(w.Body.String(), `"completed"`) {
+		t.Fatalf("the second order must be completed, got %s", w.Body.String())
+	}
+	if spent := rig.keySpent(t); spent != 6_000_000+3_000_000 {
+		t.Fatalf("the second order must settle at its observed length, spent=%d", spent)
+	}
+}
+
 // TestVideoGateMediaLimitsLeftToUpstream pins the judgment's edge: the
 // official per-media limits that are not counts or exclusivity — a
 // reference clip's duration, a file's size — are the upstream's to cut.
 // The gate assembles and submits the oversized ask, and the refusal the
 // caller sees is the upstream's own failure, never a gateway-local one.
 func TestVideoGateMediaLimitsLeftToUpstream(t *testing.T) {
-	rig := newVideoRig(t, "wan3.0-video")
-	rig.upstream.submits = []string{`{"code":"InvalidParameter","message":"reference video duration exceeds the limit"}`}
-	_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
-		"reference_videos":[{"video_url":"https://example.test/twenty-seconds.mp4"}]}`)
-	if rig.upstream.submitHits != 1 {
-		t.Fatalf("the oversized reference must reach the upstream, hits=%d", rig.upstream.submitHits)
-	}
-	if !strings.Contains(string(rig.upstream.lastSubmitBody), "https://example.test/twenty-seconds.mp4") {
-		t.Fatalf("the reference clip must ride the submit whole: %s", rig.upstream.lastSubmitBody)
-	}
-	// The upstream's refusal is the existing upstream-failure semantics —
-	// the kernel's own wording of the upstream status, never a
-	// gateway-local slot refusal.
-	if !strings.Contains(w.Body.String(), "upstream returned status 400") {
-		t.Fatalf("the caller face must be the upstream failure, got %d %s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "no_route_supports_request") {
-		t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
-	}
+	t.Run("a wan reference clip beyond the documented length", func(t *testing.T) {
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.upstream.submits = []string{`{"code":"InvalidParameter","message":"reference video duration exceeds the limit"}`}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_videos":[{"video_url":"https://example.test/twenty-seconds.mp4"}]}`)
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the oversized reference must reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if !strings.Contains(string(rig.upstream.lastSubmitBody), "https://example.test/twenty-seconds.mp4") {
+			t.Fatalf("the reference clip must ride the submit whole: %s", rig.upstream.lastSubmitBody)
+		}
+		// The upstream's refusal is the existing upstream-failure semantics —
+		// the kernel's own wording of the upstream status, never a
+		// gateway-local slot refusal.
+		if !strings.Contains(w.Body.String(), "upstream returned status 400") {
+			t.Fatalf("the caller face must be the upstream failure, got %d %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "no_route_supports_request") {
+			t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
+		}
+	})
+	t.Run("an ark reference clip beyond the documented length", func(t *testing.T) {
+		// The ark pages carry the same shape of edge — a clip's own
+		// length, the total across clips — and the same reading: a URL
+		// the gateway cannot measure is the upstream's to cut.
+		rig := newVideoArkRig(t, "doubao-seedance-2-5-251028")
+		rig.upstream.submits = []string{`{"error":{"code":"InvalidParameter","message":"reference video duration exceeds the limit"}}`}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"p",
+			"reference_videos":[{"video_url":"https://example.test/forty-seconds.mp4"}]}`)
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the oversized reference must reach the upstream, hits=%d", rig.upstream.submitHits)
+		}
+		if !strings.Contains(string(rig.upstream.lastSubmitBody), "https://example.test/forty-seconds.mp4") {
+			t.Fatalf("the reference clip must ride the submit whole: %s", rig.upstream.lastSubmitBody)
+		}
+		if !strings.Contains(w.Body.String(), "upstream returned status 400") {
+			t.Fatalf("the caller face must be the upstream failure, got %d %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "no_route_supports_request") {
+			t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
+		}
+	})
 }
 
 // TestVideoSlotAndParamRefusalsReachTheAttemptRecord: the slot and

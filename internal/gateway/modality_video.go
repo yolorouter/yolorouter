@@ -376,6 +376,16 @@ func (p *videoPayload) Supports(cand Candidate) CandidateVerdict {
 	if reason, ok := capability.SlotRefusal(cand.ProviderModelName, p.req); !ok {
 		return videoRefusal(reason)
 	}
+	// Gate 7's ark face — the reference clips' input form: this vendor's
+	// clip input names a public URL or its platform's own asset ids and
+	// no Base64 form, so a clip that arrived as an upload or a data URI
+	// is refused here, per candidate, instead of being re-encoded into a
+	// shape the upstream refuses only after the task id came back.
+	if isArkBase(cand.BaseURL) {
+		if reason, ok := videos.ArkReferenceVideoRefusal(cand.ProviderModelName, p.req.ReferenceVideos); !ok {
+			return videoRefusal(reason)
+		}
+	}
 	// Gate 8 — the submit parameters: a declared row judges its set, and
 	// an undeclared row refuses a non-default knob of the new vocabulary
 	// with the slot refusal's own sentence — no capability range is
@@ -468,6 +478,16 @@ func (p *videoPayload) PrepareUpstream(cand Candidate) (*UpstreamCall, error) {
 			Resolution: resolution, Ratio: ratio, Duration: p.effectiveSeconds(),
 		}
 		attachReference(&submit.RefURL, &submit.RefData, &submit.RefContentType, p.req.FirstFrame)
+		// The named slots and parameters ride whole; the dialect assembles
+		// the row's own wire shapes and leaves what the row does not carry
+		// out — the gates refused unsupported asks before this candidate
+		// could be picked.
+		submit.LastFrame = p.req.LastFrame
+		submit.ReferenceImages = p.req.ReferenceImages
+		submit.ReferenceVideos = p.req.ReferenceVideos
+		submit.ReferenceAudios = p.req.ReferenceAudios
+		submit.Watermark = p.req.Watermark
+		submit.GenerateAudio = p.req.GenerateAudio
 		encoded, err := videos.EncodeArkSubmit(submit)
 		if err != nil {
 			p.submitErr = err

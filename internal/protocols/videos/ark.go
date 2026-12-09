@@ -42,7 +42,15 @@ func IsArkBase(baseURL string) bool {
 // arkCapabilities is Ark's documented model table, ordered so the more
 // specific prefix wins: the flash spelling precedes the 2.5 family it
 // extends, and the fast/mini spellings precede the 2.0 family. The
-// resolution words are Ark's own lowercase.
+// resolution words are Ark's own lowercase. The slot and parameter sets
+// are the pages' own counts and knobs: the 2.5 series takes one frame of
+// each kind plus its reference caps (2.5 thirty images and ten clips and
+// audios, flash ten and five and five) with frames and references
+// mutually exclusive, and carries the audio and watermark knobs and the
+// smart-duration sentinel; the 2.0 rows take nine images and three clips
+// and three audios under the same exclusivity, carry the same two knobs
+// but no sentinel, and refuse audios alone — their page answers for a
+// reference image or clip riding beside every audio.
 var arkCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"doubao-seedance-2-5-flash-"},
@@ -51,6 +59,12 @@ var arkCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 30,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 10, ReferenceVideos: 5, ReferenceAudios: 5,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true},
 		},
 	},
 	{
@@ -60,6 +74,12 @@ var arkCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 30,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 30, ReferenceVideos: 10, ReferenceAudios: 10,
+				FramesExcludeReferences: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true},
 		},
 	},
 	{
@@ -69,6 +89,13 @@ var arkCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences:   true,
+				ReferenceAudiosNeedVisual: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 	{
@@ -78,6 +105,13 @@ var arkCapabilities = []capabilityEntry{
 			MinSeconds:      4, MaxSeconds: 15,
 			Aspects:    aspectSetFull,
 			References: ReferenceOptional,
+			Slots: &SlotRange{
+				FirstFrame: 1, LastFrame: 1,
+				ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
+				FramesExcludeReferences:   true,
+				ReferenceAudiosNeedVisual: true,
+			},
+			Params: &ParamSet{Watermark: true, GenerateAudio: true},
 		},
 	},
 }
@@ -104,7 +138,9 @@ func MapArkSize(providerModel, dialectSize string) (resolution, ratio string, ok
 
 // ArkSubmitRequest is one video submit, already mapped: resolution and
 // ratio came from MapArkSize, duration is the dialect's seconds
-// verbatim.
+// verbatim — the smart-duration sentinel included, which the 2.5 rows'
+// own parameter set admits and the other rows' walk refuses before a
+// submit is ever built.
 type ArkSubmitRequest struct {
 	Model      string
 	Prompt     string
@@ -117,26 +153,112 @@ type ArkSubmitRequest struct {
 	RefURL         string
 	RefData        []byte
 	RefContentType string
+
+	// The named slots the walk approved, in the caller's own spellings.
+	// The dialect maps each onto the wire shape its row documents and
+	// leaves an empty element out: a slot that arrived carrying nothing
+	// is no slot, the same content reading the gates judge with. The
+	// reference clips are the one slot without an upload channel — the
+	// vendor's clip input documents a public URL and nothing else — so
+	// a clip that arrived in any other shape is an error here, the
+	// backstop behind the walk's own per-candidate refusal.
+	LastFrame       *FrameRef
+	ReferenceImages []ImageRef
+	ReferenceVideos []VideoRef
+	ReferenceAudios []AudioRef
+
+	// The parameters, pointers exactly as the parse carries them: nil
+	// means not sent, and a dialect forwards an explicit value and keeps
+	// silent about an omitted one. The assembly still consults the row's
+	// own declared set, so a knob a listed row does not document stays
+	// off the wire even before a gate refuses it.
+	Watermark     *bool
+	GenerateAudio *bool
+}
+
+// arkReferenceVideoNotURL is the reference-clip verdict: the vendor's
+// clip input names a public URL or its own platform's asset ids and no
+// Base64 form, so the shapes this gateway could otherwise produce for an
+// uploaded slot are ones the wire cannot carry.
+const arkReferenceVideoNotURL = "%s takes reference videos only as public URLs: its clip input documents no Base64 form, and an uploaded clip, a data URI, or an asset:// material id is a shape this gateway cannot hand over"
+
+// ArkReferenceVideoRefusal judges a request's reference clips against
+// the ark dialect's one clip-input form: a public URL. ok=false answers
+// the attempt record's sentence for a clip that arrived as an uploaded
+// file, a data URI, or an asset:// material id — forms the vendor's clip
+// input documents no channel for and this gateway cannot produce — and
+// the gateway's walk refuses the candidate with it. A slot carrying
+// nothing judges nothing, the same content reading every slot gate
+// counts with.
+func ArkReferenceVideoRefusal(providerModel string, refs []VideoRef) (string, bool) {
+	for i := range refs {
+		v := refs[i]
+		if v.VideoURL == "" && (v.File == nil || len(v.File.Data) == 0) {
+			continue
+		}
+		if !arkVideoRefIsURL(v) {
+			return fmt.Sprintf(arkReferenceVideoNotURL, providerModel), false
+		}
+	}
+	return "", true
+}
+
+// arkVideoRefIsURL reports whether one reference video arrives in the
+// one form ark's clip input carries: a public web URL. The vendor's
+// clip field names a public URL or its platform's own asset ids and no
+// Base64 form, so a data URI and an asset:// id are both shapes this
+// gateway neither produces nor hands over.
+func arkVideoRefIsURL(v VideoRef) bool {
+	if v.VideoURL == "" {
+		return false
+	}
+	u, err := url.Parse(v.VideoURL)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// arkHasVisualMedia answers whether the submit carries media that
+// decides the aspect: a last frame, a reference image, or a reference
+// clip. Reference audio is not visual media — it guides the clip's
+// sound, not its shape — and the first frame is judged by the caller
+// through the normalized reference the encoder already holds.
+func arkHasVisualMedia(req ArkSubmitRequest) bool {
+	if req.LastFrame.slotURL() != "" {
+		return true
+	}
+	for i := range req.ReferenceImages {
+		if req.ReferenceImages[i].slotURL() != "" {
+			return true
+		}
+	}
+	for i := range req.ReferenceVideos {
+		v := req.ReferenceVideos[i]
+		if v.VideoURL != "" || (v.File != nil && len(v.File.Data) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // EncodeArkSubmit builds the native submit body: a content[] of typed
-// items — the prompt as text, the reference as an image_url with its
-// role — plus the output knobs on top.
+// items — the prompt as text, then the frames and reference media in the
+// order the vendor's page lists its types, each with its role — plus the
+// output knobs on top.
 //
 // The ratio rule mirrors the dashscope half: a text-to-video submit
-// states the aspect ratio; an image-referenced one omits it and lets
-// Ark's adaptive default follow the reference, which its own docs say
+// states the aspect ratio; a submit carrying visual media omits it and
+// lets Ark's adaptive default follow the media, which its own docs say
 // is what the knob does there.
 //
-// Audio is deliberately left to the upstream default (the newer
-// Seedance models generate it by default and bill it in their token
-// count): the dialect exposes no audio knob, and silently forcing one
-// would misprice the other direction.
+// Audio is deliberately left to the upstream default (the Seedance
+// models generate it by default and bill it in their token count): an
+// omitted knob and an explicit true ride silent, and false is the one
+// value the caller can choose that the default does not already say.
 func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 	ref := req.RefURL
 	if ref == "" && len(req.RefData) > 0 {
 		ref = dataURI(req.RefContentType, req.RefData)
 	}
+	row, listed := ArkModelCapability(req.Model)
 
 	content := []any{map[string]any{"type": "text", "text": req.Prompt}}
 	if ref != "" {
@@ -144,17 +266,68 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 			"type": "image_url", "image_url": map[string]any{"url": ref}, "role": "first_frame",
 		})
 	}
+	// The named slots assemble only on a row that declares the slot
+	// vocabulary — an unlisted name (an inference endpoint id, an older
+	// family) carries none of the new shapes, exactly as before the
+	// vocabulary existed; the walk refuses such a request outright, and
+	// the guard keeps a direct call from assembling what its row cannot
+	// spell.
+	if listed && row.Slots != nil {
+		if u := req.LastFrame.slotURL(); u != "" {
+			content = append(content, map[string]any{
+				"type": "image_url", "image_url": map[string]any{"url": u}, "role": "last_frame",
+			})
+		}
+		for i := range req.ReferenceImages {
+			if u := req.ReferenceImages[i].slotURL(); u != "" {
+				content = append(content, map[string]any{
+					"type": "image_url", "image_url": map[string]any{"url": u}, "role": "reference_image",
+				})
+			}
+		}
+		for i := range req.ReferenceVideos {
+			v := req.ReferenceVideos[i]
+			if v.VideoURL == "" && (v.File == nil || len(v.File.Data) == 0) {
+				continue
+			}
+			if !arkVideoRefIsURL(v) {
+				return nil, fmt.Errorf("ark carries reference videos only as public URLs: its clip input documents no Base64 form, so an uploaded clip, a data URI, or an asset:// material id is a shape this gateway cannot hand over")
+			}
+			content = append(content, map[string]any{
+				"type": "video_url", "video_url": map[string]any{"url": v.VideoURL}, "role": "reference_video",
+			})
+		}
+		for i := range req.ReferenceAudios {
+			if u := req.ReferenceAudios[i].slotURL(); u != "" {
+				content = append(content, map[string]any{
+					"type": "audio_url", "audio_url": map[string]any{"url": u}, "role": "reference_audio",
+				})
+			}
+		}
+	}
+
+	// Watermark off is the deployment's own standing knob — on only when
+	// the caller chose it and the row documents the knob, so an unlisted
+	// row keeps the standing false a caller's knob must not override.
+	// camera_fixed stays off the wire entirely: where the models
+	// document it at all it is already the default, and the current
+	// families give no basis for sending it.
+	watermark := false
+	if req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark {
+		watermark = true
+	}
 	body := map[string]any{
 		"model": req.Model, "content": content,
 		"resolution": req.Resolution, "duration": req.Duration,
-		// Watermark off is the deployment's own standing knob, not the
-		// caller's — the same stance the dashscope half takes on its
-		// pair. camera_fixed stays off the wire entirely: where the
-		// models document it at all it is already the default, and the
-		// current families give no basis for sending it.
-		"watermark": false,
+		"watermark": watermark,
 	}
-	if ref == "" && req.Ratio != "" {
+	// generate_audio false is the one value the caller can choose that
+	// the upstream default does not already say; an explicit true rides
+	// silent exactly as an omitted one does.
+	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params.GenerateAudio {
+		body["generate_audio"] = false
+	}
+	if ref == "" && !arkHasVisualMedia(req) && req.Ratio != "" {
 		body["ratio"] = req.Ratio
 	}
 	return json.Marshal(body)

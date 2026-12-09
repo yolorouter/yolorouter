@@ -51,6 +51,14 @@ type SlotRange struct {
 	// reference inputs composing (a driving audio beside an
 	// image-to-video model's frames, for one).
 	FramesExcludeReferences bool
+	// ReferenceAudiosNeedVisual is the audio-alone restriction one
+	// family's page documents: reference audios ride only beside at
+	// least one reference image or reference clip, so a submit whose
+	// audio slots carry content while both visual reference slots stay
+	// empty is refused locally, the vendor's own sentence answering for
+	// it. False covers families whose pages allow the audios alone (the
+	// series that accepts an audio-only submit outright).
+	ReferenceAudiosNeedVisual bool
 }
 
 // ParamSet is the set of submit parameters a model's page documents — one
@@ -156,6 +164,11 @@ const (
 	// mutually exclusive, so a submit naming both kinds is one the
 	// upstream refuses outright.
 	slotMutexFramesReferences = "%s takes first or last frames or reference media, not both in one submit"
+	// slotMutexAudioOnly is the audio-alone verdict the same pages
+	// document for one family: reference audios ride only beside a
+	// reference image or clip, so a submit whose audios arrive alone is
+	// one the upstream refuses outright.
+	slotMutexAudioOnly = "%s takes reference audios only beside a reference image or video; audios alone are not an input it accepts"
 	// paramUnsupported is the parameter verdict: the knob is not one the
 	// row's page documents, and sending it would ask the upstream for a
 	// behavior the model does not have.
@@ -238,9 +251,10 @@ func SmartDurationRefusal(providerModel string) string {
 
 // SlotRefusal judges the request's named slots against one model's
 // documented slot range — each slot's carried count, then the row's
-// frame-versus-reference exclusivity — and answers the first mismatch's
-// verdict, worded for an attempt record; ok=true means every gate
-// passed. The census counts content, not keys: a slot that arrived
+// frame-versus-reference exclusivity, then the row's audio-alone
+// restriction where its page documents one — and answers the first
+// mismatch's verdict, worded for an attempt record; ok=true means every
+// gate passed. The census counts content, not keys: a slot that arrived
 // present-but-empty is no slot, the same reading the reference gate has
 // always made. A row whose slot range has not been declared judges no
 // counts (there is no range to read) but still refuses the slots this
@@ -292,6 +306,16 @@ func (c ModelCapability) SlotRefusal(providerModel string, req *CreateRequest) (
 		(census.firstFrame > 0 || census.lastFrame > 0) &&
 		(census.referenceImages > 0 || census.referenceVideos > 0 || census.referenceAudios > 0) {
 		return fmt.Sprintf(slotMutexFramesReferences, providerModel), false
+	}
+	// The audio-alone arm sits behind the exclusivity arm on purpose: a
+	// frame beside reference audios is the exclusivity refusal's answer,
+	// so the audios-alone arm is only ever reached by a submit that
+	// carried nothing but audios — the one shape the restricting rows'
+	// page refuses in its own words.
+	if c.Slots.ReferenceAudiosNeedVisual &&
+		census.referenceAudios > 0 &&
+		census.referenceImages == 0 && census.referenceVideos == 0 {
+		return fmt.Sprintf(slotMutexAudioOnly, providerModel), false
 	}
 	return "", true
 }

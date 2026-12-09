@@ -783,16 +783,16 @@ func TestVideoGateSlots(t *testing.T) {
 	})
 
 	t.Run("a row without a declared slot range refuses the new slots", func(t *testing.T) {
-		for _, name := range []string{"wan2.6-t2v", "kling-4.0", "doubao-seedance-2-5-251028"} {
+		for _, name := range []string{"wan2.6-t2v", "kling-4.0"} {
 			payload := admit(t, map[string]any{"model": "m", "prompt": "p",
 				"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
 			cand := dashScopeCandidateForTest(name)
-			if name == "kling-4.0" || name == "doubao-seedance-2-5-251028" {
+			if name == "kling-4.0" {
 				// The dialect gate needs each candidate's own base; the
 				// slot refusal is what the test reads, so point every
 				// detector at the same shapeless base in turn.
 				prevArk, prevKling, prevMiniMax := isArkBase, isKlingBase, isMiniMaxBase
-				isArkBase = func(string) bool { return name == "doubao-seedance-2-5-251028" }
+				isArkBase = func(string) bool { return false }
 				isKlingBase = func(string) bool { return name == "kling-4.0" }
 				isMiniMaxBase = func(string) bool { return false }
 				isDashScopeBase = func(string) bool { return name == "wan2.6-t2v" }
@@ -804,6 +804,31 @@ func TestVideoGateSlots(t *testing.T) {
 				v.Reason != name+" has no documented last_frame slot this gateway can carry" {
 				t.Fatalf("%s: got %+v, want the undeclared-slot refusal", name, v)
 			}
+		}
+	})
+
+	t.Run("an ark row judges its declared slots", func(t *testing.T) {
+		prev := isArkBase
+		isArkBase = func(string) bool { return true }
+		t.Cleanup(func() { isArkBase = prev })
+		ark := Candidate{ProviderModelName: "doubao-seedance-2-0-260128", BillingMode: BillingModeVideo, BaseURL: "https://ark.cn-beijing.volces.com/api/v3"}
+		// The 2.0 row declares the frame slots, so a last frame passes
+		// the walk where its undeclared past refused it.
+		payload := admit(t, map[string]any{"model": "m", "prompt": "p",
+			"last_frame": map[string]any{"image_url": "https://example.test/last.png"}})
+		if v := payload.Supports(ark); !v.OK {
+			t.Fatalf("the ark row takes a last frame, got %+v", v)
+		}
+		// And its own caps answer at the walk: one past nine reference
+		// images is the row's documented number, not a generic refusal.
+		refs := make([]map[string]any, 10)
+		for i := range refs {
+			refs[i] = map[string]any{"image_url": "https://example.test/r.png"}
+		}
+		payload = admit(t, map[string]any{"model": "m", "prompt": "p", "reference_images": refs})
+		if v := payload.Supports(ark); v.OK || !v.LocalRefusal ||
+			v.Reason != "doubao-seedance-2-0-260128 takes at most 9 reference_images; the request carries 10" {
+			t.Fatalf("got %+v, want the ark cap refusal", v)
 		}
 	})
 

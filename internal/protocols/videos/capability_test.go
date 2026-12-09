@@ -509,17 +509,18 @@ func TestReferencedSubmitOmitsRatio(t *testing.T) {
 	}
 }
 
-// TestCapabilitySlots pins the slot-support dimension row by row: the wan
-// rows carry the pages' own caps (wan3.0 one frame of each kind plus
-// ten/five/five references, frames and references mutually exclusive; the
-// wan2.7 text-to-video row its one audio input; the image-to-video row
-// its frames and one driving audio), every other dialect's rows predate
-// the vocabulary with undeclared sets, and the shared judge refuses an
-// unsupported slot, a passed cap, and — on an undeclared row — any of the
-// slots this vocabulary added, which no construction layer assembles for
-// it. first_frame is exempt from that last arm: it is the
-// input_reference channel's canonical spelling, the reference gate's own
-// judgment.
+// TestCapabilitySlots pins the slot-support dimension row by row: the
+// rows whose dialects have carried the vocabulary carry the pages' own
+// caps (wan3.0 one frame of each kind plus ten/five/five references,
+// frames and references mutually exclusive; the wan2.7 text-to-video row
+// its one audio input; the image-to-video row its frames and one driving
+// audio), the kling and minimax rows predate the vocabulary with
+// undeclared sets — the ark rows' own caps are their dialect file's pin
+// — and the shared judge refuses an unsupported slot, a passed cap, and
+// — on an undeclared row — any of the slots this vocabulary added, which
+// no construction layer assembles for it. first_frame is exempt from
+// that last arm: it is the input_reference channel's canonical spelling,
+// the reference gate's own judgment.
 func TestCapabilitySlots(t *testing.T) {
 	cases := []struct {
 		model  string
@@ -551,11 +552,11 @@ func TestCapabilitySlots(t *testing.T) {
 			t.Errorf("%q slot range = %+v, want %+v", tc.model, *capability.Slots, tc.want)
 		}
 	}
-	// The other dialects' rows have not carried the vocabulary yet: no
+	// The kling and minimax rows have not carried the vocabulary yet: no
 	// slot set, no parameter set, and the shared billing-side lookup
 	// answers the same rows by the committed name alone.
 	for _, model := range []string{
-		"doubao-seedance-2-5-251028", "kling-4.0", "kling-3.0-turbo", "MiniMax-H3-Max",
+		"kling-4.0", "kling-3.0-turbo", "MiniMax-H3-Max",
 	} {
 		capability, listed := ModelCapabilityByName(model)
 		if !listed {
