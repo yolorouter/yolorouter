@@ -66,12 +66,11 @@ func callbackURLMax(n int) string {
 // all — the valueless field the A1 contract lets ride unchanged.
 func TestCallbackURLValidation(t *testing.T) {
 	type scripted struct {
-		name    string
-		url     string
-		want    int
-		stored  bool // whether a 200 must leave the URL on the row
-		noDial  bool // whether the door must refuse before any submit
-		comment string
+		name   string
+		url    string
+		want   int
+		stored bool // whether a 200 must leave the URL on the row
+		noDial bool // whether the door must refuse before any submit
 	}
 	cases := []scripted{
 		{name: "https accepted", url: "https://caller.test/hook", want: 200, stored: true},
@@ -273,7 +272,7 @@ func TestCallbackE2E(t *testing.T) {
 		t.Fatalf("webhook-timestamp must be the send moment, got %d", ts)
 	}
 	mac := hmac.New(sha256.New, []byte(callerKey))
-	fmt.Fprintf(mac, "%s.%d.", post.id, ts)
+	_, _ = fmt.Fprintf(mac, "%s.%d.", post.id, ts)
 	mac.Write(post.body)
 	if want := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)); post.sig != want {
 		t.Fatalf("the receiver must be able to verify the signature with the caller's own key, got %q want %q", post.sig, want)

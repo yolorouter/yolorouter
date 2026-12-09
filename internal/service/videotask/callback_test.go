@@ -522,7 +522,7 @@ func TestCallbackSignature(t *testing.T) {
 		t.Fatalf("webhook-signature must carry the v1 scheme prefix, got %q", gotSig)
 	}
 	mac := hmac.New(sha256.New, []byte(callbackTestCallerKey))
-	fmt.Fprintf(mac, "%s.%d.", gotID, ts)
+	_, _ = fmt.Fprintf(mac, "%s.%d.", gotID, ts)
 	mac.Write(gotBody)
 	if want := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)); gotSig != want {
 		t.Fatalf("signature must be base64(HMAC-SHA256(key, \"{id}.{ts}.{rawBody}\")), got %q want %q", gotSig, want)

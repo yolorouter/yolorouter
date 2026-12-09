@@ -242,7 +242,9 @@ func (n *CallbackNotifier) post(ctx context.Context, task rows.VideoTask) (strin
 // and the exact bytes the POST carries.
 func callbackSignature(secret, id string, timestamp int64, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "%s.%d.", id, timestamp)
+	// A hash's Write never fails, so the Fprintf error cannot fire; the
+	// blank assignment is the honest form for a write that cannot fail.
+	_, _ = fmt.Fprintf(mac, "%s.%d.", id, timestamp)
 	mac.Write(body)
 	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }

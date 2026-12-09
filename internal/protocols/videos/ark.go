@@ -318,10 +318,7 @@ func EncodeArkSubmit(req ArkSubmitRequest) ([]byte, error) {
 	// camera_fixed stays off the wire entirely: where the models
 	// document it at all it is already the default, and the current
 	// families give no basis for sending it.
-	watermark := false
-	if req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark {
-		watermark = true
-	}
+	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark
 	body := map[string]any{
 		"model": req.Model, "content": content,
 		"resolution": req.Resolution, "duration": req.Duration,

@@ -345,10 +345,7 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	// delivery default — on only when the caller chose it and the row
 	// documents the knob, so an unlisted row keeps the standing false a
 	// caller's knob must not override.
-	watermark := false
-	if req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark {
-		watermark = true
-	}
+	watermark := req.Watermark != nil && *req.Watermark && listed && row.Params.Watermark
 	params := map[string]any{
 		"resolution":    req.Resolution,
 		"prompt_extend": true,
