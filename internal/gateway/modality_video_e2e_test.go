@@ -1421,7 +1421,7 @@ func TestKling40LocalRefusals(t *testing.T) {
 		if rig.upstream.submitHits != 0 {
 			t.Fatalf("a door-refused submit must never dial the upstream, hits=%d", rig.upstream.submitHits)
 		}
-		if !strings.Contains(w.Body.String(), "seconds must be an integer from 1 to 30") {
+		if !strings.Contains(w.Body.String(), "seconds must be -1 or an integer from 1 to 30") {
 			t.Fatalf("the door must word its own refusal, got %s", w.Body.String())
 		}
 		if spent := rig.keySpent(t); spent != 0 {
@@ -2826,5 +2826,26 @@ func TestVideoGateMediaLimitsLeftToUpstream(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "no_route_supports_request") {
 		t.Fatalf("the gate must not intercept a media-limit ask, got %s", w.Body.String())
+	}
+}
+
+// TestVideoSlotAndParamRefusalsReachTheAttemptRecord: the slot and
+// parameter verdicts travel the same attempt record the sentinel's does —
+// the caller sees the sentence and the audit row keeps it.
+func TestVideoSlotAndParamRefusalsReachTheAttemptRecord(t *testing.T) {
+	cases := []struct{ name, body, wantWords string }{
+		{"a slot refusal", `{"model":"video-model","prompt":"p","last_frame":{"image_url":"https://example.test/last.png"}}`, "wan2.7-t2v takes no last_frame slot"},
+		{"a parameter refusal", `{"model":"video-model","prompt":"p","generate_audio":false}`, "wan2.7-t2v takes no generate_audio parameter"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newVideoRig(t, "wan2.7-t2v")
+			_, w := rig.submit(t, tc.body)
+			assertLocalRefusal(t, rig, w, tc.wantWords)
+			log := videoRequestLog(t, rig)
+			if log.AttemptsDetail == nil || !strings.Contains(*log.AttemptsDetail, tc.wantWords) {
+				t.Fatalf("the refusal must land on the attempt record, got %v", log.AttemptsDetail)
+			}
+		})
 	}
 }

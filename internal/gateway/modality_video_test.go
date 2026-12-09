@@ -198,7 +198,7 @@ func TestVideoSecondsVocabulary(t *testing.T) {
 		if rej == nil || rej.Status != http.StatusBadRequest || rej.ErrorType != errTypeInvalidRequest {
 			t.Fatalf("seconds %d: got %+v, want a 400 invalid_request_error", seconds, rej)
 		}
-		if rej.FailReason != "invalid_seconds" || rej.Message != "seconds must be an integer from 1 to 30" {
+		if rej.FailReason != "invalid_seconds" || rej.Message != "seconds must be -1 or an integer from 1 to 30" {
 			t.Fatalf("seconds %d: fail reason %q message %q", seconds, rej.FailReason, rej.Message)
 		}
 	}

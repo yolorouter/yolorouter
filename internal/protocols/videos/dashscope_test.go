@@ -767,3 +767,46 @@ func TestDashScopeSubmitUnlistedRowKeepsBaseline(t *testing.T) {
 		t.Fatalf("an unlisted row keeps the standing watermark false, got %v", params["watermark"])
 	}
 }
+
+// TestEncodeDashScopeSubmitLegacyGolden freezes the legacy families' wire
+// shape byte for byte. wan2.2 and its siblings predate the slot and
+// parameter vocabulary, and their bodies must stay exactly what they
+// always were: the goldens pin the whole document with the new fields set
+// on the request, so a slot or a knob sneaking into the flat form — and
+// any knob the standing defaults would have kept quiet — fails the test
+// here instead of reaching an upstream that refuses it only after the
+// task id came back.
+func TestEncodeDashScopeSubmitLegacyGolden(t *testing.T) {
+	flag := func(v bool) *bool { return &v }
+	seed := func(v int64) *int64 { return &v }
+	text := func(v string) *string { return &v }
+	body, err := EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan2.6-i2v", Prompt: "p", Resolution: "720P", Duration: 8,
+		RefURL:          "data:image/png;base64,QUJD",
+		LastFrame:       &FrameRef{ImageURL: "https://example.test/last.png"},
+		ReferenceImages: []ImageRef{{ImageURL: "https://example.test/ref.png"}},
+		Watermark:       flag(true), GenerateAudio: flag(false), Seed: seed(7),
+		NegativePrompt: text("blurry"),
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	want := `{"input":{"img_url":"data:image/png;base64,QUJD","prompt":"p"},"model":"wan2.6-i2v","parameters":{"duration":8,"prompt_extend":true,"resolution":"720P","watermark":false}}`
+	if string(body) != want {
+		t.Fatalf("the legacy with-image body drifted:\n got %s\nwant %s", body, want)
+	}
+	// The duration-less family keeps its own shape: no duration knob, the
+	// standing watermark false, and nothing else new.
+	body, err = EncodeDashScopeSubmit(DashScopeSubmitRequest{
+		Model: "wan2.2-t2v-plus", Prompt: "p", Resolution: "720P", Duration: 4,
+		Watermark: flag(true), GenerateAudio: flag(false), Seed: seed(7),
+		NegativePrompt: text("blurry"),
+	})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	want = `{"input":{"prompt":"p"},"model":"wan2.2-t2v-plus","parameters":{"prompt_extend":true,"resolution":"720P","watermark":false}}`
+	if string(body) != want {
+		t.Fatalf("the wan2.2 body drifted:\n got %s\nwant %s", body, want)
+	}
+}

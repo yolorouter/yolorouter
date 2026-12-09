@@ -80,7 +80,7 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	if req.Seconds != 0 && !videos.ValidSeconds(req.Seconds) {
 		return nil, &Rejection{
 			Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
-			Message:    "seconds must be an integer from 1 to 30",
+			Message:    "seconds must be -1 or an integer from 1 to 30",
 			FailReason: "invalid_seconds",
 			Fault:      fact.FaultClient,
 		}

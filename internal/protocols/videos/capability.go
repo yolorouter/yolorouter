@@ -146,9 +146,6 @@ const (
 	// slotUndeclared is an undeclared row's verdict for the slots this
 	// vocabulary added: no row data exists to judge or carry them, and a
 	// submit naming one would be dropped silently on the way upstream.
-	// slotUndeclared is an undeclared row's verdict for the slots this
-	// vocabulary added: no row data exists to judge or carry them, and a
-	// submit naming one would be dropped silently on the way upstream.
 	slotUndeclared = "%s has no documented %s slot this gateway can carry"
 	// paramUndeclared is the same verdict's parameter face — the one
 	// sentence family for every new input a row without a registered
