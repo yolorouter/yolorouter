@@ -589,6 +589,63 @@ func TestMiniMaxSubmitReferenceSlots(t *testing.T) {
 	}
 }
 
+// TestMiniMaxSubmitLiteReferenceRatio pins the one media scene that still
+// states a ratio. The create page's ratio section makes the reference
+// scene's ratio optional at the adaptive default, then excepts the Lite
+// row in its own sentence — "MiniMax-H3-Lite 暂不支持 adaptive，需显式
+// 指定具体比例" — so a Lite reference submit carries the concrete ratio
+// the size fold answered (720x1280 folds to 9:16, the same fold the text
+// scene submits), while the base model's identical submit and the Lite
+// frame submit keep the adaptive silence the page states for them.
+func TestMiniMaxSubmitLiteReferenceRatio(t *testing.T) {
+	// The fold rides the same mapping a submit walks, so the pin holds the
+	// whole chain: the Lite row spells 720x1280's tier 768P and its aspect
+	// 9:16.
+	resolution, ratio, ok := MapMiniMaxSize(MiniMaxH3LiteModel, "720x1280")
+	if !ok || resolution != "768P" || ratio != "9:16" {
+		t.Fatalf("the lite size fold drifted: resolution=%q ratio=%q ok=%v", resolution, ratio, ok)
+	}
+
+	t.Run("the lite reference submit states the folded ratio", func(t *testing.T) {
+		body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+			Model: MiniMaxH3LiteModel, Prompt: "p", Resolution: resolution, Ratio: ratio, Duration: 4,
+			ReferenceImages: []ImageRef{{ImageURL: "https://example.test/ref.png"}},
+		})
+		if err != nil {
+			t.Fatalf("encode lite reference: %v", err)
+		}
+		if !strings.Contains(string(body), `"ratio":"9:16"`) {
+			t.Fatalf("a lite reference submit must state the concrete ratio the page requires: %s", body)
+		}
+	})
+
+	t.Run("the base model's same reference submit keeps the adaptive silence", func(t *testing.T) {
+		body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+			Model: MiniMaxH3Model, Prompt: "p", Resolution: "768P", Ratio: "9:16", Duration: 4,
+			ReferenceImages: []ImageRef{{ImageURL: "https://example.test/ref.png"}},
+		})
+		if err != nil {
+			t.Fatalf("encode base reference: %v", err)
+		}
+		if strings.Contains(string(body), `"ratio"`) {
+			t.Fatalf("a base reference submit must not state a ratio — adaptive is the default there: %s", body)
+		}
+	})
+
+	t.Run("the lite frame submit keeps the adaptive silence", func(t *testing.T) {
+		body, err := EncodeMiniMaxSubmit(MiniMaxSubmitRequest{
+			Model: MiniMaxH3LiteModel, Prompt: "p", Resolution: "768P", Ratio: "9:16", Duration: 4,
+			RefURL: "https://example.test/first.png",
+		})
+		if err != nil {
+			t.Fatalf("encode lite frame: %v", err)
+		}
+		if strings.Contains(string(body), `"ratio"`) {
+			t.Fatalf("a lite frame submit must not state a ratio — the page fixes the image scene at adaptive: %s", body)
+		}
+	})
+}
+
 // TestMiniMaxSubmitKnobs drives the two parameters: an explicit
 // aigc_watermark true and an explicit generate_audio false are the two
 // choices the standing bodies never made, and they ride the wire exactly

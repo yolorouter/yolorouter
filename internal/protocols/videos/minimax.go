@@ -270,7 +270,9 @@ type MiniMaxSubmitRequest struct {
 // media as typed items with their roles — plus the required resolution
 // and duration. The ratio rule mirrors the ark half: a text-to-video
 // submit states it (the upstream requires one); a submit carrying media
-// omits it and lets the adaptive default follow the input.
+// omits it and lets the adaptive default follow the input — except the
+// Lite reference submit, which states the concrete ratio the size fold
+// answered, the vendor's create page barring the adaptive default there.
 func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 	if !MiniMaxModelSupported(req.Model) {
 		return nil, fmt.Errorf("model %q is not one the minimax video dialect knows", req.Model)
@@ -333,7 +335,24 @@ func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 			body["generate_audio"] = false
 		}
 	}
+	// The ratio rule, three scenes the create page's ratio section draws:
+	// a text-only submit states the folded ratio (the upstream requires
+	// one); a frame-carrying submit omits it — the page fixes the image
+	// scene's ratio at adaptive and states any other value is ignored —
+	// and so does a reference submit of every model but one. The exception
+	// is the page's own sentence about the Lite row: "MiniMax-H3-Lite
+	// 暂不支持 adaptive，需显式指定具体比例" — a reference submit
+	// (content carrying reference_image / reference_video / reference_audio
+	// and no frame, the r2va shape) of the Lite model states the concrete
+	// ratio the size fold answered rather than the adaptive default
+	// (docs/vendor-reference/minimax/video-generation-v2-create.md). The
+	// ratio is the caller's mapped one — the same fold the text scene
+	// submits — so a caller that mapped no ratio keeps the silence and the
+	// upstream's refusal is the fact it names.
 	if ref == "" && !minimaxHasNamedMedia(req) && req.Ratio != "" {
+		body["ratio"] = req.Ratio
+	} else if req.Model == MiniMaxH3LiteModel && req.Ratio != "" &&
+		minimaxHasReferenceMedia(req) && ref == "" && req.LastFrame.slotURL() == "" {
 		body["ratio"] = req.Ratio
 	}
 	return json.Marshal(body)
@@ -349,6 +368,16 @@ func minimaxHasNamedMedia(req MiniMaxSubmitRequest) bool {
 	if req.LastFrame.slotURL() != "" {
 		return true
 	}
+	return minimaxHasReferenceMedia(req)
+}
+
+// minimaxHasReferenceMedia answers whether the submit carries any of the
+// three reference kinds — the r2va scene the create page's ratio section
+// names by its content: reference_image, reference_video, reference_audio.
+// The frame slots stay outside this reading: the page's frame scene (i2va)
+// is a ratio rule of its own, and the capability gates keep the two shapes
+// mutually exclusive anyway.
+func minimaxHasReferenceMedia(req MiniMaxSubmitRequest) bool {
 	for i := range req.ReferenceImages {
 		if req.ReferenceImages[i].slotURL() != "" {
 			return true

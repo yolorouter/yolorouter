@@ -3624,7 +3624,10 @@ func TestMiniMaxSlotsE2E(t *testing.T) {
 	}
 
 	// Order two — the multimodal-reference scene: six pictures, a clip,
-	// and an audio, no knobs, in the order the page lists its types.
+	// and an audio, no knobs, in the order the page lists its types. The
+	// Lite row is the one model whose reference submit states a ratio —
+	// the page bars the adaptive default there — so the folded aspect of
+	// the default 720x1280 ask rides along.
 	refs := make([]string, 6)
 	for i := range refs {
 		refs[i] = `{"image_url":"https://example.test/r` + strconv.Itoa(i+1) + `.png"}`
@@ -3670,8 +3673,8 @@ func TestMiniMaxSlotsE2E(t *testing.T) {
 		refSent.Content[8].Role != "reference_audio" || refSent.Content[8].AudioURL == nil || refSent.Content[8].AudioURL.URL != "https://example.test/ref.wav" {
 		t.Fatalf("the clip and audio must ride the official roles in order: %s", rig.upstream.lastSubmitBody)
 	}
-	if refSent.Ratio != "" || refSent.Watermark != nil || refSent.GenerateAudio != nil {
-		t.Fatalf("the reference defaults must keep the starting body's silences: %s", rig.upstream.lastSubmitBody)
+	if refSent.Ratio != "9:16" || refSent.Watermark != nil || refSent.GenerateAudio != nil {
+		t.Fatalf("the reference defaults must hold — the Lite row's stated 9:16, the two knobs silent: %s", rig.upstream.lastSubmitBody)
 	}
 
 	// Both orders settle once, each on its own observation: the frames
