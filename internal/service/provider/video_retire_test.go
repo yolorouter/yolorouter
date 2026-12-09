@@ -11,6 +11,10 @@ package provider
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -344,6 +348,232 @@ func TestExpireInFlightLastKeyDeletedQueryErrorStillExpires(t *testing.T) {
 	}
 	if task.Status != model.VideoTaskExpired {
 		t.Fatalf("a failed query confirms nothing and the expiry must still run, got %s", task.Status)
+	}
+}
+
+// The notification seam on the destination-change path: the rows the
+// transaction's own expiry buried are collected inside the transaction
+// and notified after it — the POST observes the COMMITTED world (the
+// destination bump visible at delivery time), lands once, and leaves its
+// audit row naming the task. A row without a callback URL beside it
+// notifies nothing.
+func TestExpiryNotifiesCallbackOnDestinationChange(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	box := testutil.ProviderSecrets()
+	provider := &model.Provider{Name: "callback-provider", ProviderType: "openai", BaseURL: "https://old.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	owner := &model.APIKey{KeyHash: "hash-cb-dest", KeyPrefix: "sk-yr-cb", Status: model.APIKeyStatusActive, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(owner).Error; err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+	callerKey := "sk-yr-callback-provider-destination-key"
+	enc, err := box.Encrypt(callerKey)
+	if err != nil {
+		t.Fatalf("encrypt caller key: %v", err)
+	}
+	if err := db.Model(&model.APIKey{}).Where("id = ?", owner.ID).Update("encrypted_key", enc).Error; err != nil {
+		t.Fatalf("store encrypted key: %v", err)
+	}
+
+	// The receiver records the POSTs and the world they observe: the
+	// destination version the provider row carries at delivery time is
+	// the proof the notification ran AFTER the commit, not inside the
+	// transaction that could still have rolled back.
+	var mu sync.Mutex
+	posts := 0
+	destAtPost := int64(0)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		posts++
+		var p model.Provider
+		if err := db.First(&p, provider.ID).Error; err == nil {
+			destAtPost = int64(p.DestinationVersion)
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+
+	// The real video task domain, its sink the real notifier aimed at the
+	// local receiver, its deliveries inline so the assertions run without
+	// racing a goroutine.
+	domain := videotask.NewService(osswire.NewVideoStore(db), nil)
+	notifier := videotask.NewCallbackNotifier(osswire.NewVideoStore(db), box, nil)
+	restore := videotask.ReplaceCallbackDeliveryForTest(domain, notifier)
+	defer restore()
+	providerSvc := NewProviderService(db, box, nil)
+	providerSvc.SetVideoCallbackNotifier(domain)
+
+	target := receiver.URL + "/notify"
+	task := &model.VideoTask{
+		ID: "vid_cb_dest", APIKeyID: &owner.ID, ModelID: 1, ModelName: "m",
+		CandidateID: 1, ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+		ProviderTaskID: "up-cb-dest", DestinationVersion: 1,
+		Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+		CallbackURL:         &target,
+		UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	// A neighbour without a callback endpoint: buried by the same write,
+	// notified by nothing.
+	quiet := &model.VideoTask{
+		ID: "vid_cb_dest_quiet", ModelID: 1, ModelName: "m",
+		CandidateID: 1, ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+		ProviderTaskID: "up-cb-dest-quiet", DestinationVersion: 1,
+		Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+		UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(quiet).Error; err != nil {
+		t.Fatalf("seed quiet task: %v", err)
+	}
+
+	if _, err := providerSvc.UpdateProvider(context.Background(), provider.ID, UpdateProviderInput{
+		Name: provider.Name, BaseURL: "https://new.test",
+	}, now); err != nil {
+		t.Fatalf("UpdateProvider: %v", err)
+	}
+
+	var buried model.VideoTask
+	if err := db.Where("id = ?", "vid_cb_dest").First(&buried).Error; err != nil {
+		t.Fatalf("reload buried task: %v", err)
+	}
+	if buried.Status != model.VideoTaskExpired || buried.ErrorCode != "provider_destination_changed" {
+		t.Fatalf("the destination change must bury the task, got %s / %s", buried.Status, buried.ErrorCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 1 {
+		t.Fatalf("the buried task must notify exactly once, got %d posts", posts)
+	}
+	if destAtPost != int64(provider.DestinationVersion)+1 {
+		t.Fatalf("the POST must observe the committed destination bump, saw version %d", destAtPost)
+	}
+	var audit struct {
+		Total  int64
+		OK     int64
+		Path   string
+		Detail string
+	}
+	if err := db.Table("request_logs").
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN fail_reason IS NULL THEN 1 ELSE 0 END), 0) AS ok, "+
+			"COALESCE(MAX(request_path), '') AS path, COALESCE(MAX(attempts_detail), '') AS detail").
+		Where("source = ?", "video_callback").Scan(&audit).Error; err != nil {
+		t.Fatalf("read audit rows: %v", err)
+	}
+	if audit.Total != 1 || audit.OK != 1 {
+		t.Fatalf("one delivered audit row, got total=%d ok=%d", audit.Total, audit.OK)
+	}
+	if audit.Path != strings.TrimPrefix(receiver.URL, "http://") {
+		t.Fatalf("the audit row must name the target host, got %q", audit.Path)
+	}
+	if !strings.Contains(audit.Detail, "vid_cb_dest") {
+		t.Fatalf("the audit row must name the notified task, got %q", audit.Detail)
+	}
+}
+
+// The notification seam on the last-key-deleted path: the rows the hook
+// buried after the delete notify exactly once, and the POST observes the
+// world the delete committed — no keys left for the provider it names.
+func TestExpiryNotifiesCallbackOnLastKeyDeleted(t *testing.T) {
+	db := testutil.NewSQLiteDB(t)
+	now := time.Now().UTC()
+	box := testutil.ProviderSecrets()
+	providerSvc := NewProviderService(db, box, nil)
+	provider := &model.Provider{Name: "callback-lastkey-provider", ProviderType: "openai", BaseURL: "https://up.test", DestinationVersion: 1, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(provider).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	key := &model.ProviderKey{
+		ProviderID: provider.ID, Label: "k1", EncryptedKey: "sealed-not-read-here",
+		KeyPrefix: "sk-yr", KeySuffix: "1234", TestModel: "gpt-4o-mini",
+		SortOrder: 1, ManagementStatus: model.ProviderKeyStatusEnabled,
+		VerificationStatus: model.VerificationStatusPassed, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(key).Error; err != nil {
+		t.Fatalf("seed provider key: %v", err)
+	}
+	owner := &model.APIKey{KeyHash: "hash-cb-lastkey", KeyPrefix: "sk-yr-cb", Status: model.APIKeyStatusActive, CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(owner).Error; err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+	callerKey := "sk-yr-callback-provider-lastkey-key"
+	enc, err := box.Encrypt(callerKey)
+	if err != nil {
+		t.Fatalf("encrypt caller key: %v", err)
+	}
+	if err := db.Model(&model.APIKey{}).Where("id = ?", owner.ID).Update("encrypted_key", enc).Error; err != nil {
+		t.Fatalf("store encrypted key: %v", err)
+	}
+
+	var mu sync.Mutex
+	posts := 0
+	keysAtPost := int64(-1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		posts++
+		var remaining int64
+		if err := db.Model(&model.ProviderKey{}).Where("provider_id = ?", provider.ID).Count(&remaining).Error; err == nil {
+			keysAtPost = remaining
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+
+	domain := videotask.NewService(osswire.NewVideoStore(db), nil)
+	notifier := videotask.NewCallbackNotifier(osswire.NewVideoStore(db), box, nil)
+	restore := videotask.ReplaceCallbackDeliveryForTest(domain, notifier)
+	defer restore()
+	providerSvc.SetVideoCallbackNotifier(domain)
+
+	target := receiver.URL + "/notify"
+	task := &model.VideoTask{
+		ID: "vid_cb_lastkey", APIKeyID: &owner.ID, ModelID: 1, ModelName: "m",
+		CandidateID: 1, ProviderID: provider.ID, ProviderModelName: "wan2.7-t2v",
+		ProviderTaskID: "up-cb-lastkey", DestinationVersion: 1,
+		Status: model.VideoTaskPending, Size: "1280x720", Seconds: 8,
+		CallbackURL:         &target,
+		UpstreamSubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+
+	if err := providerSvc.DeleteProviderKey(provider.ID, key.ID); err != nil {
+		t.Fatalf("DeleteProviderKey: %v", err)
+	}
+
+	var buried model.VideoTask
+	if err := db.Where("id = ?", "vid_cb_lastkey").First(&buried).Error; err != nil {
+		t.Fatalf("reload buried task: %v", err)
+	}
+	if buried.Status != model.VideoTaskExpired || buried.ErrorCode != "provider_destination_changed" {
+		t.Fatalf("the last-key delete must bury the task, got %s / %s", buried.Status, buried.ErrorCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 1 {
+		t.Fatalf("the buried task must notify exactly once, got %d posts", posts)
+	}
+	if keysAtPost != 0 {
+		t.Fatalf("the POST must observe the committed delete (no keys left), saw %d keys", keysAtPost)
+	}
+	var audit struct {
+		Total int64
+		OK    int64
+	}
+	if err := db.Table("request_logs").
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN fail_reason IS NULL THEN 1 ELSE 0 END), 0) AS ok").
+		Where("source = ?", "video_callback").Scan(&audit).Error; err != nil {
+		t.Fatalf("read audit rows: %v", err)
+	}
+	if audit.Total != 1 || audit.OK != 1 {
+		t.Fatalf("one delivered audit row, got total=%d ok=%d", audit.Total, audit.OK)
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/yolorouter/yolorouter/internal/gateway"
+	"github.com/yolorouter/yolorouter/internal/gateway/osswire"
+	"github.com/yolorouter/yolorouter/internal/gateway/rows"
 	"github.com/yolorouter/yolorouter/internal/model"
 	"github.com/yolorouter/yolorouter/internal/outboundproxy"
 	"github.com/yolorouter/yolorouter/internal/providerproto"
@@ -103,6 +105,12 @@ type ProviderService struct {
 	// buried. Nil (tests, embedders) reads as "nothing to query" — the
 	// expiry then runs blind, the only option it has there.
 	videoRetirer VideoTaskRetirer
+	// videoCallbackNotifier, when wired by the assembly, is told about
+	// every row these paths' own expiries buried, so a task whose caller
+	// named a callback endpoint hears of its expiry the way it would have
+	// heard of any other terminal landing. Nil reads as "notify nothing",
+	// the shape it had before the seam existed.
+	videoCallbackNotifier VideoCallbackNotifier
 }
 
 // VideoTaskRetirer is the best-effort query round over one provider's
@@ -118,6 +126,39 @@ type VideoTaskRetirer interface {
 // serving traffic. A second call replaces the first, which only tests do.
 func (s *ProviderService) SetVideoTaskRetirer(r VideoTaskRetirer) {
 	s.videoRetirer = r
+}
+
+// VideoCallbackNotifier is the notification seam the provider's own
+// expiry paths hand their buried rows through — the video task domain's
+// outbound face, the same sink a terminal landing inside the state
+// machine notifies through.
+type VideoCallbackNotifier interface {
+	NotifyExpiredTasks(tasks []rows.VideoTask)
+}
+
+// SetVideoCallbackNotifier wires the notification seam; call once at
+// assembly, before serving traffic. A second call replaces the first,
+// which only tests do.
+func (s *ProviderService) SetVideoCallbackNotifier(n VideoCallbackNotifier) {
+	s.videoCallbackNotifier = n
+}
+
+// notifyExpiredCallbacks hands the rows one provider-path expiry buried
+// to the notification seam, best-effort by the same contract the bury
+// itself runs under: an unwired seam notifies nothing, and the delivery
+// (like every callback delivery) is the sink's fire-and-forget business,
+// never this path's to wait on. The rows convert through the one
+// exported model-to-kernel converter, so a field the shim's conversion
+// carries is a field these rows carry too.
+func (s *ProviderService) notifyExpiredCallbacks(expired []model.VideoTask) {
+	if s.videoCallbackNotifier == nil || len(expired) == 0 {
+		return
+	}
+	hand := make([]rows.VideoTask, 0, len(expired))
+	for i := range expired {
+		hand = append(hand, *osswire.VideoTaskFromModel(&expired[i]))
+	}
+	s.videoCallbackNotifier.NotifyExpiredTasks(hand)
 }
 
 func NewProviderService(db *gorm.DB, secrets crypto.SecretBox, client providerclient.ProviderClient) *ProviderService {
@@ -577,6 +618,9 @@ func (s *ProviderService) UpdateProvider(ctx context.Context, id uint, input Upd
 	// — and its destination_version bump — had already silently landed.
 	// All writes now share one transaction so a name conflict rolls back
 	// the base_url/protocol change too.
+	// The rows this edit's expiry buried, collected inside the
+	// transaction and notified after it — never from within it.
+	var expiredCallbacks []model.VideoTask
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		destinationChanged := false
 		newDestinationVersion := provider.DestinationVersion
@@ -619,17 +663,25 @@ func (s *ProviderService) UpdateProvider(ctx context.Context, id uint, input Upd
 		// one. Expiring them here — inside the same transaction as the bump,
 		// so a rolled-back address change strands nothing — is the video
 		// task domain's consistency rule (C5), and a no-op on deployments
-		// with no video tasks.
+		// with no video tasks. The rows the write buried are collected for
+		// the notification, which must wait for the commit: a delivery
+		// fired inside the transaction could announce an expiry a rollback
+		// then un-happened.
 		if destinationChanged {
-			if _, err := repository.ExpireProviderInFlightVideoTasks(tx, id, newDestinationVersion, now); err != nil {
+			expired, err := repository.ExpireProviderInFlightVideoTasks(tx, id, newDestinationVersion, now)
+			if err != nil {
 				return err
 			}
+			expiredCallbacks = expired
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	// The commit landed; whatever it buried is real and owes its caller's
+	// endpoint the one notification.
+	s.notifyExpiredCallbacks(expiredCallbacks)
 	return s.GetProviderDetail(id)
 }
 
@@ -1302,7 +1354,12 @@ func (s *ProviderService) DeleteProviderKey(providerID, keyID uint) error {
 	// instead of expiring unbilled, and a query that failed confirmed
 	// nothing — this hook's expiry is its caller's last word on the row.
 	if remaining, rerr := repository.CountProviderKeysByProvider(s.db, providerID); rerr == nil && remaining == 0 {
-		_, _ = repository.ExpireProviderInFlightVideoTasks(s.db, providerID, -1, time.Now().UTC())
+		expired, err := repository.ExpireProviderInFlightVideoTasks(s.db, providerID, -1, time.Now().UTC())
+		if err == nil {
+			// The delete landed, and with it the rows this hook buried are
+			// real: each owes its caller's endpoint the one notification.
+			s.notifyExpiredCallbacks(expired)
+		}
 	}
 	return nil
 }

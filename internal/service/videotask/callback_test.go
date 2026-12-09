@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -417,6 +418,56 @@ func TestExtensionDoesNotInheritCallbackURL(t *testing.T) {
 	}
 }
 
+// TestNotifyExpiredTasks pins the seam the provider-side expiries hand
+// their buried rows through — the same sink and the same fire-and-forget
+// guard a landing inside the state machine runs, with the real notifier
+// behind it: the handed row's POST lands at the receiver, its audit row
+// lands in the request log, and a callback-less row in the same hand
+// notifies nothing.
+func TestNotifyExpiredTasks(t *testing.T) {
+	f := newCallbackFixture(t, &recordingSink{}, nil)
+	hits := 0
+	var mu sync.Mutex
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+
+	notifier := NewCallbackNotifier(testStoreFrom(f.db), f.box, nil)
+	restore := ReplaceCallbackDeliveryForTest(f.svc, notifier)
+	defer restore()
+
+	withURL := rows.VideoTask{ID: "vid_notify_1", APIKeyID: f.apiKey.ID, ModelName: "m",
+		CallbackURL: receiver.URL + "/hook"}
+	without := rows.VideoTask{ID: "vid_notify_2", APIKeyID: f.apiKey.ID, ModelName: "m"}
+	f.svc.NotifyExpiredTasks([]rows.VideoTask{withURL, without})
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("one callback-less row beside a callback-bearing one: exactly one POST, got %d", hits)
+	}
+	var audit struct {
+		Total  int64
+		OK     int64
+		Detail string
+	}
+	if err := f.db.Table("request_logs").
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN fail_reason IS NULL THEN 1 ELSE 0 END), 0) AS ok, "+
+			"COALESCE(MAX(attempts_detail), '') AS detail").
+		Where("source = ?", "video_callback").Scan(&audit).Error; err != nil {
+		t.Fatalf("read audit rows: %v", err)
+	}
+	if audit.Total != 1 || audit.OK != 1 {
+		t.Fatalf("one delivered audit row, got total=%d ok=%d", audit.Total, audit.OK)
+	}
+	if !strings.Contains(audit.Detail, "vid_notify_1") {
+		t.Fatalf("the audit row must name the notified task, got %q", audit.Detail)
+	}
+}
+
 // TestCallbackSignature pins the signature scheme on a known key: the
 // three Standard Webhooks headers, the "{id}.{timestamp}.{rawBody}"
 // signed material, and HMAC-SHA256 under the caller's own API key
@@ -712,4 +763,81 @@ func TestCallbackDelivery(t *testing.T) {
 			t.Fatalf("the audit row must say why nothing was sent, got %q", detail)
 		}
 	})
+
+	t.Run("corrupted ciphertext sends nothing", func(t *testing.T) {
+		f := newCallbackFixture(t, &recordingSink{}, nil)
+		// The stored ciphertext no master key opens: not even a base64
+		// payload, so the recovery fails before any plaintext exists. The
+		// attempt fails once, audits once, and nothing dials — and no
+		// panic escapes the delivery.
+		if err := f.db.Model(&rows.APIKey{}).Where("id = ?", f.apiKey.ID).Update("encrypted_key", "!!not-base64-ciphertext!!").Error; err != nil {
+			t.Fatalf("corrupt encrypted key: %v", err)
+		}
+		hits := 0
+		var mu sync.Mutex
+		receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			hits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer receiver.Close()
+		notifier := NewCallbackNotifier(testStoreFrom(f.db), f.box, nil)
+		task := f.task(t, "up-deliver-corrupt")
+		task.CallbackURL = receiver.URL + "/hook"
+		notifier.DeliverCallback(context.Background(), *task)
+		mu.Lock()
+		defer mu.Unlock()
+		if hits != 0 {
+			t.Fatalf("an undecryptable key must send nothing, got %d attempts", hits)
+		}
+		total, failed, _, _, detail := countAudits(t, f)
+		if total != 1 || failed != 1 {
+			t.Fatalf("the undecryptable attempt still audits, got total=%d failed=%d", total, failed)
+		}
+		if !strings.Contains(detail, "plaintext") {
+			t.Fatalf("the audit row must name the recovery failure, got %q", detail)
+		}
+	})
+
+	t.Run("unreadable key sends nothing", func(t *testing.T) {
+		f := newCallbackFixture(t, &recordingSink{}, nil)
+		hits := 0
+		var mu sync.Mutex
+		receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			hits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer receiver.Close()
+		// The key read itself fails — the store answering an error instead
+		// of a row — while the audit write rides the real store, so the
+		// attempt fails and audits exactly like every other unsent one.
+		notifier := NewCallbackNotifier(failingKeyStore{Store: testStoreFrom(f.db)}, f.box, nil)
+		task := f.task(t, "up-deliver-nokey")
+		task.CallbackURL = receiver.URL + "/hook"
+		notifier.DeliverCallback(context.Background(), *task)
+		mu.Lock()
+		defer mu.Unlock()
+		if hits != 0 {
+			t.Fatalf("a task whose key cannot be read must send nothing, got %d attempts", hits)
+		}
+		total, failed, _, _, detail := countAudits(t, f)
+		if total != 1 || failed != 1 {
+			t.Fatalf("the unreadable-key attempt still audits, got total=%d failed=%d", total, failed)
+		}
+		if !strings.Contains(detail, "key") {
+			t.Fatalf("the audit row must name the key read failure, got %q", detail)
+		}
+	})
+}
+
+// failingKeyStore is a Store whose key reads fail — the store failure a
+// delivery must survive — delegating everything else to the real store
+// so the audit row the failed attempt leaves is a real row.
+type failingKeyStore struct{ Store }
+
+func (s failingKeyStore) FindAPIKeyByID(_ context.Context, _ uint) (*rows.APIKey, error) {
+	return nil, errors.New("the key read failed")
 }

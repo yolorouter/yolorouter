@@ -389,6 +389,11 @@ func runServe(ctx context.Context, args []string) error {
 	// so those expiries bury query-confirmed rows too.
 	videoTaskSvc := assembleVideoTasks(app.DB, masterKey, app.Config.Security.AllowPrivateUpstreams, app.Config.Gateway, proxyResolvers.Upstream)
 	providerSvc.SetVideoTaskRetirer(videoTaskSvc)
+	// The provider paths' own expiries (a destination change, the last
+	// key's delete) bury rows inside their own transactions and hand them
+	// to the same callback sink this domain carries, so a caller's
+	// endpoint hears of those expiries too.
+	providerSvc.SetVideoCallbackNotifier(videoTaskSvc)
 	videoTaskSvc.StartReaper(ctx, time.Minute)
 
 	// The key auto-recovery loop: periodically retests provider keys the

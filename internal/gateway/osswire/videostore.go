@@ -220,6 +220,16 @@ func rowsVideoToModel(t *rows.VideoTask) *model.VideoTask {
 	}
 }
 
+// VideoTaskFromModel copies a stored video task row into the kernel
+// vocabulary — the exported face of the conversion the domain's Store
+// shim runs. The paths outside the shim that hold model rows and must
+// hand them to the kernel's notification seam (the provider service's
+// own transactional expiries) convert through here, so the field set
+// never forks.
+func VideoTaskFromModel(t *model.VideoTask) *rows.VideoTask {
+	return rowsVideoFromModel(t)
+}
+
 func rowsVideoFromModel(t *model.VideoTask) *rows.VideoTask {
 	out := &rows.VideoTask{
 		ID: t.ID, ModelID: t.ModelID, ModelName: t.ModelName,

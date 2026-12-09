@@ -838,6 +838,13 @@ func (s *Service) blindExpire(ctx context.Context, task *rows.VideoTask, now tim
 	}
 	if fresh, err := s.store.FindVideoTaskForOwner(ctx, task.APIKeyID, task.ID); err == nil {
 		s.notifyCallback(fresh)
+	} else {
+		// The bury landed but its stored row could not be read back, so
+		// the notification never fires and nothing retries: one logged
+		// line is the trace an operator reconciles the silence against —
+		// the caller still holds the poll as the fallback.
+		logger.Warn("video callback: the expired row could not be re-read after the bury; no notification follows (the job resource stays readable at its GET endpoint)",
+			zap.String("task_id", task.ID), zap.Error(err))
 	}
 }
 
@@ -1672,6 +1679,22 @@ func (s *Service) deliverCallback(task rows.VideoTask) {
 		}
 	}()
 	s.callbacks.DeliverCallback(context.Background(), task)
+}
+
+// NotifyExpiredTasks is the notification seam for the rows OTHER paths
+// buried without passing through this state machine — the provider
+// destination-change and last-key-deleted expiries, which run inside
+// their own transactions against the repository directly and hand over
+// only the rows their own writes actually buried. Each row notifies
+// once, through the same sink and the same fire-and-forget guard a
+// landing here runs; a callback-less row and an unwired sink notify
+// nothing. The caller's context is deliberately not carried: the
+// delivery is fire-and-forget, detached from the request whose bury
+// produced the rows.
+func (s *Service) NotifyExpiredTasks(tasks []rows.VideoTask) {
+	for i := range tasks {
+		s.notifyCallback(&tasks[i])
+	}
 }
 
 // StartReaper runs SweepExpired on a ticker until the context is
