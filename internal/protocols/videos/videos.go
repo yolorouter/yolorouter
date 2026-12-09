@@ -10,6 +10,7 @@ package videos
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,19 +21,38 @@ import (
 const CreatePath = "/v1/videos"
 
 // The seconds vocabulary the API defines. DefaultSeconds is what an
-// omitted field means; the door, not the parser, judges values — a parse
-// that silently rewrote a caller's ask into a legal value would hide the
-// one fact the caller needs to learn.
+// omitted field means; SmartSeconds is the sentinel a caller sends to let
+// the upstream choose the clip length itself. The door, not the parser,
+// judges values — a parse that silently rewrote a caller's ask into a
+// legal value would hide the one fact the caller needs to learn.
 const (
 	DefaultSeconds = 4
+	SmartSeconds   = -1
 )
 
 // ValidSeconds reports whether v is a duration the API defines: any whole
-// second from one clip to thirty. Which of those a given model can
-// actually generate is a per-model judgment the capability tables answer,
+// second from one clip to thirty, or the smart-duration sentinel. Which of
+// those a given model can actually generate — and whether it accepts the
+// sentinel at all — is a per-model judgment the capability tables answer,
 // not this one.
 func ValidSeconds(v int) bool {
-	return v >= 1 && v <= 30
+	return v == SmartSeconds || (v >= 1 && v <= 30)
+}
+
+// maxSeed is the inclusive top of the seed vocabulary. The vendors publish
+// one fixed range for the create calls this gateway carries, not a
+// per-model one, so the bound is a property of the vocabulary itself.
+const maxSeed = int64(2147483647)
+
+// ValidSeed reports whether v is a seed the API defines: the sentinel
+// meaning "the upstream picks", or a whole number in [0, 2147483647].
+// Unlike the duration axis the seed vocabulary has no per-model wobble,
+// which is why an out-of-range seed is refused at parse time, like a
+// mistyped field: a value the API does not define has no reading for any
+// candidate, so routing it onward would only move the refusal somewhere
+// it reads worse.
+func ValidSeed(v int64) bool {
+	return v == SmartSeconds || (v >= 0 && v <= maxSeed)
 }
 
 // The size vocabulary the API defines, as WIDTHxHEIGHT strings. DefaultSize
@@ -69,8 +89,10 @@ func ValidSize(s string) bool {
 	return ok
 }
 
-// File is one uploaded file of a create call: the reference image a
-// caller attaches directly instead of pointing at it by URL.
+// File is one uploaded file of a create call: the bytes a caller attaches
+// straight to a slot — the input reference image, a first or last frame,
+// an ordered middle frame, or a reference video or audio — instead of
+// pointing at that slot by URL.
 type File struct {
 	FieldName   string
 	FileName    string
@@ -100,6 +122,119 @@ type inputRefJSON struct {
 	FileID   string `json:"file_id"`
 }
 
+// The wire spellings below are the JSON face of the named slots. Each
+// carries exactly its slot's URL field: the attached bytes live only on
+// the runtime types, set by the multipart reader, and no JSON key
+// reaches them.
+
+// frameRefJSON is the wire spelling of a frame slot for the JSON body
+// shape.
+type frameRefJSON struct {
+	ImageURL string `json:"image_url"`
+}
+
+// imageRefJSON is the wire spelling of a reference image for the JSON
+// body shape.
+type imageRefJSON struct {
+	ImageURL string `json:"image_url"`
+}
+
+// videoRefJSON is the wire spelling of a reference video for the JSON
+// body shape.
+type videoRefJSON struct {
+	VideoURL string `json:"video_url"`
+}
+
+// audioRefJSON is the wire spelling of a reference audio for the JSON
+// body shape.
+type audioRefJSON struct {
+	AudioURL string `json:"audio_url"`
+}
+
+// FrameRef is one frame image a caller pins onto the shot's timeline: the
+// first frame, the last frame, or one of an ordered run of middle frames.
+// The URL and the attached bytes are alternate spellings of the same
+// image, exactly as for InputRef.
+type FrameRef struct {
+	ImageURL string `json:"image_url"`
+	// File is set only by the multipart reader, when the slot's part
+	// carried a filename. A multipart part under the same name without
+	// one is the JSON object form, Stainless-style, and lands in
+	// ImageURL.
+	File *File
+}
+
+// UnmarshalJSON reads a frame slot through its wire spelling, so the
+// attached bytes stay multipart-only: no JSON key reaches the runtime
+// File field, and the value is replaced whole, never merged with
+// whatever a previous decode left there.
+func (r *FrameRef) UnmarshalJSON(b []byte) error {
+	var wire frameRefJSON
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*r = FrameRef{ImageURL: wire.ImageURL}
+	return nil
+}
+
+// ImageRef is one reference image: content the model draws on rather than
+// a frame it places, which is why it travels in its own slot even though
+// its wire shape matches a frame's.
+type ImageRef struct {
+	ImageURL string `json:"image_url"`
+	File     *File
+}
+
+// UnmarshalJSON reads a reference image through its wire spelling, so the
+// attached bytes stay multipart-only: no JSON key reaches the runtime
+// File field, and the value is replaced whole.
+func (r *ImageRef) UnmarshalJSON(b []byte) error {
+	var wire imageRefJSON
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*r = ImageRef{ImageURL: wire.ImageURL}
+	return nil
+}
+
+// VideoRef is one reference video of a create call, named by URL or
+// attached whole under the same multipart rule as the frame slots.
+type VideoRef struct {
+	VideoURL string `json:"video_url"`
+	File     *File
+}
+
+// UnmarshalJSON reads a reference video through its wire spelling, so the
+// attached bytes stay multipart-only: no JSON key reaches the runtime
+// File field, and the value is replaced whole.
+func (r *VideoRef) UnmarshalJSON(b []byte) error {
+	var wire videoRefJSON
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*r = VideoRef{VideoURL: wire.VideoURL}
+	return nil
+}
+
+// AudioRef is one reference audio of a create call, named by URL or
+// attached whole under the same multipart rule as the frame slots.
+type AudioRef struct {
+	AudioURL string `json:"audio_url"`
+	File     *File
+}
+
+// UnmarshalJSON reads a reference audio through its wire spelling, so the
+// attached bytes stay multipart-only: no JSON key reaches the runtime
+// File field, and the value is replaced whole.
+func (r *AudioRef) UnmarshalJSON(b []byte) error {
+	var wire audioRefJSON
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*r = AudioRef{AudioURL: wire.AudioURL}
+	return nil
+}
+
 // CreateRequest is the routing- and billing-relevant view of a create
 // call. Seconds and Size travel as the caller wrote them — empty or zero
 // meaning unset — so the door can refuse an illegal value instead of a
@@ -115,8 +250,55 @@ type CreateRequest struct {
 	// sent. Size is the requested resolution; "" means the same.
 	Seconds int    `json:"seconds"`
 	Size    string `json:"size"`
-	// InputReference is the reference image when the caller sent one.
+	// InputReference is the reference image when the caller sent one. It
+	// is the compatible alias of FirstFrame: the parser rewrites it into
+	// the canonical slot, so readers after the parser see one spelling.
 	InputReference *InputRef `json:"input_reference"`
+
+	// The named slots. FirstFrame and LastFrame hold one frame each;
+	// MiddleFrames is ordered — the frames play in the order the caller
+	// listed them. The three reference-media slices each hold elements
+	// of their own kind, so a video cannot masquerade inside the image
+	// slot's shape. A slice the caller sent empty stays distinguishable
+	// from one never sent: nil means absent.
+	FirstFrame      *FrameRef  `json:"first_frame"`
+	LastFrame       *FrameRef  `json:"last_frame"`
+	MiddleFrames    []FrameRef `json:"middle_frames"`
+	ReferenceImages []ImageRef `json:"reference_images"`
+	ReferenceVideos []VideoRef `json:"reference_videos"`
+	ReferenceAudios []AudioRef `json:"reference_audios"`
+
+	// The parameters travel as pointers so that "sent false" and "not
+	// sent" stay distinguishable: a dialect forwards an explicit value
+	// and keeps silent about an omitted one, and a parse that collapsed
+	// the two would forge a choice the caller never made.
+	Watermark      *bool   `json:"watermark"`
+	GenerateAudio  *bool   `json:"generate_audio"`
+	Seed           *int64  `json:"seed"`
+	NegativePrompt *string `json:"negative_prompt"`
+	HDR            *bool   `json:"hdr"`
+	CallbackURL    *string `json:"callback_url"`
+}
+
+// reconcileCreate settles what unmarshalling alone cannot. A seed outside
+// the vocabulary the API defines is refused here, before any candidate is
+// asked to read it. And input_reference — the compatible alias of
+// first_frame — is rewritten into the canonical slot, so every reader
+// after the parser sees one first-frame spelling; the alias may not be
+// double-written, because a body naming both is not one request but two
+// answers to one question, and refusing it beats guessing which the
+// caller meant.
+func reconcileCreate(req *CreateRequest) error {
+	if req.Seed != nil && !ValidSeed(*req.Seed) {
+		return fmt.Errorf("field %q must be -1 or between 0 and %d", "seed", maxSeed)
+	}
+	if req.InputReference != nil && req.FirstFrame != nil {
+		return fmt.Errorf("input_reference is an alias of first_frame; send one, not both")
+	}
+	if req.InputReference != nil {
+		req.FirstFrame = &FrameRef{ImageURL: req.InputReference.ImageURL, File: req.InputReference.File}
+	}
+	return nil
 }
 
 // ParseCreateRequest decodes the routing-relevant fields of a create call
@@ -134,6 +316,9 @@ func ParseCreateRequest(contentType string, body []byte) (*CreateRequest, error)
 	}
 	var req CreateRequest
 	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	if err := reconcileCreate(&req); err != nil {
 		return nil, err
 	}
 	return &req, nil

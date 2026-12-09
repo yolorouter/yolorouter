@@ -71,8 +71,12 @@ func (videoModality) Admit(ctx context.Context, in Ingress) (Payload, *Rejection
 	// The dialect's vocabulary is judged here rather than parsed away: a
 	// caller who asks for 40 seconds or a size that parses as nothing
 	// must learn the vocabulary's edges, not receive a silently
-	// different clip.
-	if req.Seconds != 0 && !videos.ValidSeconds(req.Seconds) {
+	// different clip. The parse vocabulary now carries the smart-duration
+	// sentinel, but which models may be asked for it is a per-model
+	// judgment the candidate walk does not carry yet — until that wiring
+	// lands, the sentinel keeps refusing here exactly as before, so no
+	// request the old vocabulary refused gets newly through.
+	if req.Seconds != 0 && (!videos.ValidSeconds(req.Seconds) || req.Seconds == videos.SmartSeconds) {
 		return nil, &Rejection{
 			Status: http.StatusBadRequest, ErrorType: errTypeInvalidRequest,
 			Message:    "seconds must be an integer from 1 to 30",
