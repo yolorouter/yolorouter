@@ -259,6 +259,36 @@ func TestExtensionSourceChecks(t *testing.T) {
 			t.Fatalf("the unknown-length refusal must reach no submit route, hits=%d", rig.upstream.submitHits)
 		}
 	})
+	t.Run("a lower-bound row with an unknown source length reads the unknown sentence", func(t *testing.T) {
+		// The ordering's own corner: on a row whose bounds carry a lower
+		// limit, an unknown length must answer the unknown sentence, never
+		// a bounds verdict against a figure that does not exist — a guard
+		// that ran after the bounds judgment would read the nonsense
+		// "the source runs 0" here. Routing produces neither zero on a
+		// lower-bound row (the walk refuses the sentinel ask, and the door
+		// defaults keep every plain ask at one second or more), so the
+		// fixture lands the row state directly — but the state itself is
+		// stored shape the domain reads honestly wherever it comes from:
+		// a NULL or zero observation is "nothing was observed", never a
+		// length, and the guard is the backstop that says so instead of
+		// judging a figure that does not exist.
+		rig := newVideoRig(t, "wan2.7-i2v")
+		sourceID := completeSource(t, rig, referencedSource(5), 8)
+		if err := rig.db.Model(&VideoTask{}).Where("id = ?", sourceID).
+			Updates(map[string]any{"usage_seconds": 0, "usage_ms": nil, "seconds": 0}).Error; err != nil {
+			t.Fatalf("strip every length the row holds: %v", err)
+		}
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		if code != http.StatusBadRequest {
+			t.Fatalf("an unknown length on a lower-bound row must refuse with 400, got %d %s", code, body)
+		}
+		if !strings.Contains(body, "observed duration is unknown") || !strings.Contains(body, "no length to judge the extension against") {
+			t.Fatalf("the refusal must be the unknown-length sentence, not a bounds verdict: %s", body)
+		}
+		if strings.Contains(body, "the source runs 0") {
+			t.Fatalf("the bounds verdict must never judge a figure that does not exist: %s", body)
+		}
+	})
 	t.Run("a source outside the row's documented length bounds refuses", func(t *testing.T) {
 		t.Run("wan3.0 at most fifteen seconds", func(t *testing.T) {
 			rig := newVideoRig(t, "wan3.0-video")
@@ -557,10 +587,13 @@ func TestExtensionRequestValidation(t *testing.T) {
 // the unwired submitter — each its own status, its own body word, and its
 // own audit row where one was decided.
 func TestExtensionPortAnswers(t *testing.T) {
-	t.Run("a reservation past the key's ceiling answers 429 and audits", func(t *testing.T) {
+	t.Run("a reservation past the key's ceiling answers 429 before any dial", func(t *testing.T) {
 		// The source's own bill spends 4M of the 5M ceiling; the
 		// extension's 12-second reserve pushes the sum past it — the
-		// caller's own ceiling, at the create path's stable word.
+		// caller's own ceiling, at the create path's stable word. The
+		// certain refusal answers at the pre-gate, before the pinned
+		// submit dials: no provider task renders that the caller would
+		// never be billed for.
 		limit := int64(5_000_000)
 		rig := newVideoRig(t, "wan3.0-video")
 		rig.priceVideo(t, 0.5, &limit)
@@ -580,6 +613,9 @@ func TestExtensionPortAnswers(t *testing.T) {
 		rig.db.Model(&VideoTask{}).Where("remixed_from_video_id = ?", sourceID).Count(&count)
 		if count != 0 {
 			t.Fatalf("a budget-refused extension must leave no row, got %d", count)
+		}
+		if rig.upstream.submitHits != 1 {
+			t.Fatalf("the budget refusal must answer before the dial, hits=%d", rig.upstream.submitHits)
 		}
 	})
 	t.Run("a reserve the money column cannot hold answers 400 and audits", func(t *testing.T) {

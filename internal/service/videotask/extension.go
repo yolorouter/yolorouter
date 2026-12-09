@@ -196,14 +196,26 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 	// The submitted total is known here, and so is the reservation it
 	// prices: the reserve is judged BEFORE the dial, the create path's own
 	// gate order — a submit the money column cannot hold is refused rather
-	// than orphaning a vendor render the gateway will never record.
-	// Create's exact gate still runs afterwards; the budget ceiling (which
-	// concurrency can cross regardless) answers there, post-dial, exactly
-	// as it does on the relayed submit path.
+	// than orphaning a vendor render the gateway will never record. The
+	// budget pre-gate rides beside it on the relayed path's own semantics,
+	// narrowed to the pinned mapping: a certain refusal answers before the
+	// dial (no provider task renders that the caller would never be billed
+	// for), and every other failure of the read — a transient store error —
+	// stays silent, because the exact gate in Create still runs afterwards.
 	total := capability.ExtensionDuration(observed, ask.Seconds)
 	if snap, priced := pricingFor(cand, source.Size); priced {
-		if _, fits := reserveMicros(snap, total); !fits {
+		reserve, fits := reserveMicros(snap, total)
+		if !fits {
 			return source, &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: total}
+		}
+		if err := s.checkBudget(ctx, source.APIKeyID, reserve); err != nil {
+			var budget *BudgetExceededError
+			if errors.As(err, &budget) {
+				return source, budget
+			}
+			// A transient read failure stays silent, exactly as the
+			// relayed path's own pre-gate does: the exact gate in Create
+			// still runs, after the dial like the relayed submit's does.
 		}
 	}
 	if s.extender == nil {
