@@ -21,10 +21,15 @@ the observed length; every other model refuses it per candidate. And
 MiniMax tasks that carry reference videos settle by the vendor's own
 input-plus-output total rather than the output seconds alone, with an added
 per-image charge for input images past the free quota — the Changed entry
-below carries the numbers. The release also adds three database columns
-(migration 00063: the input-image count a task settled with; 00064: the
-task's callback URL; 00065: the id of the source an extension extends);
-they apply automatically on first start, SQLite and PostgreSQL alike.
+below carries the numbers. The release also runs five database migrations
+(00061–00065) on first start, SQLite and PostgreSQL alike. Video tasks
+gain seven columns: where a task came from, the model the upstream says
+served it, and the credential a probe submitted with (00061, which also
+lets a task belong to no key); the fallback annotation, set when the
+served model had no usable price and the submit-time snapshot price stood
+(00062); the input-image count a task settled with (00063); the task's
+callback URL (00064); and the id of the source an extension extends
+(00065).
 
 ### Added
 
