@@ -15,9 +15,10 @@ refused at the gateway. The way out is the first entry under Changed.
 
 Two more things to know before upgrading. A `seconds` of `-1` — refused
 locally with a 400 until now — is legal vocabulary from this build on: the
-rows whose documentation offers it (wan 3.0 video, the Seedance rows) accept it
-as a smart duration, reserving at the row's largest seconds and settling on
-the observed length; every other model refuses it per candidate. And
+rows whose documentation offers it (wan 3.0 video, the Seedance rows)
+accept it as a smart duration, reserving at the row's largest seconds and
+settling on the observed length; every other model refuses it per
+candidate. And
 MiniMax tasks that carry reference videos settle by the vendor's own
 input-plus-output total rather than the output seconds alone, with an added
 per-image charge for input images past the free quota — the Changed entry

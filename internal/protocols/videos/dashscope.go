@@ -110,10 +110,10 @@ func dashScopeTakesDuration(providerModel string) bool {
 // rows carry the seed too — theirs runs from zero, their pages list no
 // -1 pick — beside a negative prompt and a watermark, the text-to-video
 // row its one audio input, the image-to-video row its frames and one
-// driving audio. The extension bounds are the pages' own: wan3.0's extension form
-// feeds the finished film back as a reference clip, and its reference
-// input caps the clip at fifteen seconds; wan2.7-i2v's continuation page
-// bounds the first_clip at two to ten.
+// driving audio. The extension bounds are the pages' own: wan3.0's
+// extension form feeds the finished film back as a reference clip, and
+// its reference input caps the clip at fifteen seconds; wan2.7-i2v's
+// continuation page bounds the first_clip at two to ten.
 var dashScopeCapabilities = []capabilityEntry{
 	{
 		prefixes: []string{"wan3.0-video"},

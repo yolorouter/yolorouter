@@ -710,8 +710,8 @@ func TestCapabilityParams(t *testing.T) {
 		t.Error("wan2.7-t2v documents the seed; a seed ask must pass its gate")
 	}
 	i2v, _ := DashScopeModelCapability("wan2.7-i2v")
-	if _, ok := i2v.ParamRefusal("wan2.7-i2v", &CreateRequest{Seed: seed(-1)}); !ok {
-		t.Error("wan2.7-i2v documents the seed; the sentinel must pass its gate")
+	if _, ok := i2v.ParamRefusal("wan2.7-i2v", &CreateRequest{Seed: seed(2147483647)}); !ok {
+		t.Error("wan2.7-i2v documents the seed; a seed at the page's ceiling must pass its gate")
 	}
 	if reason, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{HDR: flag(true)}); ok ||
 		reason != "wan2.7-t2v takes no hdr parameter" {
