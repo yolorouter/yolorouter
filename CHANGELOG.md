@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A submit answer carries its job's own creation second: the `created_at`
+  of the create and extension answers is the moment the row was minted,
+  where it rendered Go's zero-time placeholder (-62135596800); the poll,
+  cancel, and callback answers never changed.
 - Extension jobs reserve the bound their pages bill: an extension's
   reservation now prices the source's observed seconds beside the capped
   output it renders (the extension pages bill the input film and the

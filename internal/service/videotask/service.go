@@ -446,6 +446,10 @@ func (s *Service) createWithBasis(ctx context.Context, task *rows.VideoTask, bas
 		task.ExpiresAt = &horizon
 	}
 	task.UpstreamSubmittedAt = now
+	// The creation second is the answer's own: the submit answer renders
+	// this stamp, so it carries the job's start rather than the zero time
+	// the store's own clock never writes back.
+	task.CreatedAt = now
 
 	if snap, priced, err := s.priceSnapshot(ctx, task); err != nil {
 		return err
@@ -498,6 +502,9 @@ func (s *Service) CreateProbeTask(ctx context.Context, task *rows.VideoTask, now
 		task.ExpiresAt = &horizon
 	}
 	task.UpstreamSubmittedAt = now
+	// The same creation stamp the relay path sets: one rule for every row
+	// the domain mints.
+	task.CreatedAt = now
 	task.Source = rows.VideoTaskSourceProbe
 	task.APIKeyID = 0
 	// The probe submit path passes no callback URL — a probe is the

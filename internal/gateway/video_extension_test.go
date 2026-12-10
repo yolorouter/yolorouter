@@ -460,6 +460,15 @@ func TestExtensionRowAndReserve(t *testing.T) {
 		if ext.RemixedFromVideoID != sourceID {
 			t.Fatalf("the row must name its source, got %q want %q", ext.RemixedFromVideoID, sourceID)
 		}
+		var answer struct {
+			CreatedAt int64 `json:"created_at"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("extend answer: %v", err)
+		}
+		if age := time.Since(time.Unix(answer.CreatedAt, 0)); age < -time.Minute || age > 5*time.Minute {
+			t.Fatalf("extend answer must carry the row's own creation second, got age %v", age)
+		}
 	})
 	t.Run("a capped output prices at the source beside the cap", func(t *testing.T) {
 		// wan2.7-i2v caps its output at 15 seconds: the wire's duration

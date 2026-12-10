@@ -479,8 +479,11 @@ func TestVideoSubmitAndPollEndToEnd(t *testing.T) {
 	if !strings.HasPrefix(jobID, "vid_") {
 		t.Fatalf("job id must be gateway-minted, got %q", jobID)
 	}
-	if created.CreatedAt == 0 {
-		t.Fatal("submit answer must carry the domain-minted created_at; a zero means the adapter dropped it on the writeback")
+	// The row was minted moments before this read, so its second sits
+	// within a minute of now either way; the window only has to catch a
+	// placeholder or a stale stamp.
+	if age := time.Since(time.Unix(created.CreatedAt, 0)); age < -time.Minute || age > 5*time.Minute {
+		t.Fatalf("submit answer must carry the job's own creation second, got age %v", age)
 	}
 
 	// The submit reached the upstream in the native dialect: the async
