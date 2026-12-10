@@ -7,7 +7,7 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/spec/v2.0.0.html)。
 
-## [Unreleased]
+## [0.3.1] - 2026-12-10
 
 **升级注意：** 靠 `MiniMax-H3` 出 480P 的调用方，从这个版本起，没有别的路由
 能服务该模型时会得到 400——这一档改在网关本地拒绝。出路见「变更」下的第一条。
@@ -1235,7 +1235,8 @@ Yolorouter 走向多协议：现在接受四种线上协议，并能在去往供
   静态加密（AES-256）。
 - 经 `update` 命令与更新检查 API 自更新。
 
-[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/yolorouter/yolorouter/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/yolorouter/yolorouter/compare/v0.2.7...v0.2.8
