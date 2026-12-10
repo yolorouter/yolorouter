@@ -592,11 +592,11 @@ func TestMiniMaxSubmitReferenceSlots(t *testing.T) {
 // TestMiniMaxSubmitLiteReferenceRatio pins the one media scene that still
 // states a ratio. The create page's ratio section makes the reference
 // scene's ratio optional at the adaptive default, then excepts the Lite
-// row in its own sentence — "MiniMax-H3-Lite 暂不支持 adaptive，需显式
-// 指定具体比例" — so a Lite reference submit carries the concrete ratio
-// the size fold answered (720x1280 folds to 9:16, the same fold the text
-// scene submits), while the base model's identical submit and the Lite
-// frame submit keep the adaptive silence the page states for them.
+// row on its own: it takes no adaptive ratio and asks for a concrete one.
+// So a Lite reference submit carries the concrete ratio the size fold
+// answered (720x1280 folds to 9:16, the same fold the text scene submits),
+// while the base model's identical submit and the Lite frame submit keep
+// the adaptive silence the page states for them.
 func TestMiniMaxSubmitLiteReferenceRatio(t *testing.T) {
 	// The fold rides the same mapping a submit walks, so the pin holds the
 	// whole chain: the Lite row spells 720x1280's tier 768P and its aspect

@@ -340,12 +340,11 @@ func EncodeMiniMaxSubmit(req MiniMaxSubmitRequest) ([]byte, error) {
 	// one); a frame-carrying submit omits it — the page fixes the image
 	// scene's ratio at adaptive and states any other value is ignored —
 	// and so does a reference submit of every model but one. The exception
-	// is the page's own sentence about the Lite row: "MiniMax-H3-Lite
-	// 暂不支持 adaptive，需显式指定具体比例" — a reference submit
+	// is the Lite row, which the page notes on its own: it takes no
+	// adaptive ratio and asks for a concrete one. So a reference submit
 	// (content carrying reference_image / reference_video / reference_audio
 	// and no frame, the r2va shape) of the Lite model states the concrete
-	// ratio the size fold answered rather than the adaptive default
-	// (docs/vendor-reference/minimax/video-generation-v2-create.md). The
+	// ratio the size fold answered rather than the adaptive default. The
 	// ratio is the caller's mapped one — the same fold the text scene
 	// submits — so a caller that mapped no ratio keeps the silence and the
 	// upstream's refusal is the fact it names.
