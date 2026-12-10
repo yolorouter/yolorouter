@@ -680,8 +680,8 @@ func TestCapabilityParams(t *testing.T) {
 	}{
 		{"wan3.0-video", ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true}},
 		{"wan3.0-video-prime", ParamSet{Watermark: true, GenerateAudio: true, Seed: true, SmartDuration: true}},
-		{"wan2.7-t2v", ParamSet{Watermark: true, NegativePrompt: true}},
-		{"wan2.7-i2v", ParamSet{Watermark: true, NegativePrompt: true}},
+		{"wan2.7-t2v", ParamSet{Watermark: true, NegativePrompt: true, Seed: true}},
+		{"wan2.7-i2v", ParamSet{Watermark: true, NegativePrompt: true, Seed: true}},
 	}
 	for _, tc := range cases {
 		capability, listed := DashScopeModelCapability(tc.model)
@@ -703,10 +703,19 @@ func TestCapabilityParams(t *testing.T) {
 	text := func(v string) *string { return &v }
 
 	// The rows accept their own knobs and refuse the others, naming the
-	// field.
-	if reason, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{Seed: seed(42)}); ok ||
-		reason != "wan2.7-t2v takes no seed parameter" {
-		t.Errorf("seed verdict = %q,%v", reason, ok)
+	// field. Both wan2.7 pages document the seed beside their watermark
+	// and negative prompt; the rows keep refusing knobs their pages never
+	// had, HDR among them.
+	if _, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{Seed: seed(42)}); !ok {
+		t.Error("wan2.7-t2v documents the seed; a seed ask must pass its gate")
+	}
+	i2v, _ := DashScopeModelCapability("wan2.7-i2v")
+	if _, ok := i2v.ParamRefusal("wan2.7-i2v", &CreateRequest{Seed: seed(-1)}); !ok {
+		t.Error("wan2.7-i2v documents the seed; the sentinel must pass its gate")
+	}
+	if reason, ok := t2v.ParamRefusal("wan2.7-t2v", &CreateRequest{HDR: flag(true)}); ok ||
+		reason != "wan2.7-t2v takes no hdr parameter" {
+		t.Errorf("hdr verdict = %q,%v", reason, ok)
 	}
 	if reason, ok := wan3.ParamRefusal("wan3.0-video", &CreateRequest{NegativePrompt: text("blurry")}); ok ||
 		reason != "wan3.0-video takes no negative_prompt parameter" {

@@ -696,6 +696,16 @@ func TestDashScopeSubmitParameters(t *testing.T) {
 	if got := params(t, body)["seed"]; got != float64(-1) {
 		t.Fatalf("the seed sentinel must ride verbatim, got %v", got)
 	}
+	// The wan2.7 rows document the same seed parameter, so their wire
+	// carries it too.
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-t2v", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(7)})
+	if got := params(t, body)["seed"]; got != float64(7) {
+		t.Fatalf("wan2.7-t2v must carry the seed its page documents, got %v", got)
+	}
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-i2v", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(-1)})
+	if got := params(t, body)["seed"]; got != float64(-1) {
+		t.Fatalf("wan2.7-i2v must carry the seed sentinel, got %v", got)
+	}
 
 	// The watermark: the standing false, true only when the caller chose
 	// it on a row that documents the knob.

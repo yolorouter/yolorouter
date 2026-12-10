@@ -138,7 +138,7 @@ var dashScopeCapabilities = []capabilityEntry{
 			Aspects:    aspectSetWanText,
 			References: ReferenceForbidden,
 			Slots:      &SlotRange{ReferenceAudios: 1},
-			Params:     &ParamSet{Watermark: true, NegativePrompt: true},
+			Params:     &ParamSet{Watermark: true, NegativePrompt: true, Seed: true},
 		},
 	},
 	{
@@ -149,7 +149,7 @@ var dashScopeCapabilities = []capabilityEntry{
 			Aspects:    nil,
 			References: ReferenceRequired,
 			Slots:      &SlotRange{FirstFrame: 1, LastFrame: 1, ReferenceAudios: 1},
-			Params:     &ParamSet{Watermark: true, NegativePrompt: true},
+			Params:     &ParamSet{Watermark: true, NegativePrompt: true, Seed: true},
 			Extend:     &ExtendRange{MinSourceSeconds: 2, MaxSourceSeconds: 10},
 		},
 	},

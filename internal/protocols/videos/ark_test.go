@@ -303,19 +303,19 @@ func TestArkCapabilityRows(t *testing.T) {
 			ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
 			FramesExcludeReferences:   true,
 			ReferenceAudiosNeedVisual: true,
-		}, ParamSet{Watermark: true, GenerateAudio: true}},
+		}, ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true}},
 		{"doubao-seedance-2-0-mini-260128", SlotRange{
 			FirstFrame: 1, LastFrame: 1,
 			ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
 			FramesExcludeReferences:   true,
 			ReferenceAudiosNeedVisual: true,
-		}, ParamSet{Watermark: true, GenerateAudio: true}},
+		}, ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true}},
 		{"doubao-seedance-2-0-260128", SlotRange{
 			FirstFrame: 1, LastFrame: 1,
 			ReferenceImages: 9, ReferenceVideos: 3, ReferenceAudios: 3,
 			FramesExcludeReferences:   true,
 			ReferenceAudiosNeedVisual: true,
-		}, ParamSet{Watermark: true, GenerateAudio: true}},
+		}, ParamSet{Watermark: true, GenerateAudio: true, SmartDuration: true}},
 	}
 	for _, tc := range cases {
 		capability, listed := ArkModelCapability(tc.model)
@@ -598,6 +598,22 @@ func TestArkSubmitParameters(t *testing.T) {
 		t.Fatalf("generate_audio false must forward as generate_audio=false: %s", body)
 	}
 
+	// The 2.0 rows take the smart-duration sentinel the same as the 2.5
+	// ones: their page's duration rules admit -1 alongside [4, 15], so
+	// the wire carries the sentinel verbatim.
+	smart := ArkSubmitRequest{Model: "doubao-seedance-2-0-260128", Prompt: "p", Resolution: "720p", Ratio: "16:9", Duration: -1}
+	body, err := EncodeArkSubmit(smart)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	var doc struct {
+		Duration int `json:"duration"`
+	}
+	decodeArkBody(t, body, &doc)
+	if doc.Duration != -1 {
+		t.Fatalf("the 2.0 wire must carry the smart-duration sentinel verbatim, got %d: %s", doc.Duration, body)
+	}
+
 	// An unlisted name — an inference endpoint id — keeps every standing
 	// default: its rows document no knobs, so a caller's choice stays
 	// off the wire (the walk refused such a request before this build).
@@ -611,11 +627,11 @@ func TestArkSubmitParameters(t *testing.T) {
 	}
 }
 
-// TestArkSmartDuration pins the sentinel on the ark rows: the 2.5 series
+// TestArkSmartDuration pins the sentinel on the ark rows: every series
 // documents it — the ask rides verbatim and the range gate admits it —
-// the 2.0 rows do not and refuse it with the sentinel's own sentence,
-// and the reservation for a sentinel ask on a 2.5 row prices the row's
-// longest documented clip.
+// and the reservation for a sentinel ask prices the row's own longest
+// documented clip, thirty seconds on a 2.5 row and fifteen on a 2.0
+// one.
 func TestArkSmartDuration(t *testing.T) {
 	body, err := EncodeArkSubmit(ArkSubmitRequest{
 		Model: "doubao-seedance-2-5-251028", Prompt: "p", Resolution: "720p", Ratio: "16:9", Duration: -1,
@@ -645,11 +661,14 @@ func TestArkSmartDuration(t *testing.T) {
 		"doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260128",
 	} {
 		capability, _ := ArkModelCapability(model)
-		if capability.SupportsSmartDuration() {
-			t.Errorf("%q must not document the smart duration", model)
+		if !capability.SupportsSmartDuration() {
+			t.Errorf("%q documents the smart duration: its page's duration rules admit -1 beside [4, 15]", model)
 		}
-		if reason, ok := capability.RangeRefusal(model, Tier720P, -1, false); ok || reason != SmartDurationRefusal(model) {
-			t.Errorf("%q sentinel verdict = %q,%v", model, reason, ok)
+		if _, ok := capability.RangeRefusal(model, Tier720P, -1, false); !ok {
+			t.Errorf("%q range gate must admit the sentinel", model)
+		}
+		if got := capability.ReserveSeconds(-1); got != 15 {
+			t.Errorf("%q reservation basis = %d, want the row's longest clip 15", model, got)
 		}
 	}
 }
