@@ -275,8 +275,9 @@ URL のみ——`b64_json` リクエストは候補単位で拒否されます�
 `reference_images`・`reference_videos`・`reference_audios` はそれぞれの種類のリストを
 受け付けます。昔からの `input_reference` は `first_frame` の互換エイリアスで、両方を
 1 つのリクエストに書くと拒否されます。生成のノブは明示的です: `watermark` は
-ベンダーの透かしを付け、`generate_audio` は生成音声を止め、`seed` は -1（上流に
-選ばせる）か 0〜2147483647 の整数を、`negative_prompt` はネガティブプロンプトを、
+ベンダーの透かしを付け、`generate_audio` は生成音声を止め、`seed` は
+0〜2147483647 の整数を——wan 3.0 ではさらに -1（上流に選ばせる）を——、
+`negative_prompt` はネガティブプロンプトを、
 `hdr` は HDR 出力を求めます。ノブを送らない——またはデフォルトと同じ値を送る——
 場合は、省略したときとバイト単位で同じリクエストになります。デフォルトと違う値
 だけが何かを求めます。`callback_url`（http/https、2048 文字以内）は、ジョブが

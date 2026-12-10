@@ -286,10 +286,11 @@ caller lists them), and `reference_images`, `reference_videos` and
 `input_reference` field is the compatible alias of `first_frame`, and a body
 naming both is refused. The generation knobs are explicit: `watermark` turns
 the vendor's watermark on, `generate_audio` turns generated audio off,
-`seed` carries -1 (the upstream's pick) or a whole number from 0 to
-2147483647, `negative_prompt` carries a negative prompt, and `hdr` asks for
-HDR output. A knob left out — or set to its default — rides exactly as an
-omitted field always has; only a non-default value asks for anything.
+`seed` carries a whole number from 0 to 2147483647 — or, on wan 3.0, -1
+for the upstream's pick — `negative_prompt` carries a negative prompt,
+and `hdr` asks for HDR output. A knob left out — or set to its default —
+rides exactly as an omitted field always has; only a non-default value
+asks for anything.
 `callback_url`, an http or https URL of at most 2048 characters, asks for a
 signed notification when the job lands in a terminal state (described
 below). What each model accepts is its own documented range, and the table

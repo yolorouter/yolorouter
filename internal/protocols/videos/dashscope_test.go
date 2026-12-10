@@ -664,11 +664,11 @@ func TestDashScopeSubmitAudioFieldShape(t *testing.T) {
 	}
 }
 
-// The parameter three-states: a seed rides as the caller wrote it (the
-// sentinel included), a negative prompt rides the input field of the rows
-// that document it, the watermark keeps the standing false unless the
-// caller chose true, and generate_audio forwards exactly the one value
-// the upstream default does not already say.
+// The parameter three-states: a seed rides as the caller wrote it (wan
+// 3.0's -1 sentinel included), a negative prompt rides the input field
+// of the rows that document it, the watermark keeps the standing false
+// unless the caller chose true, and generate_audio forwards exactly the
+// one value the upstream default does not already say.
 func TestDashScopeSubmitParameters(t *testing.T) {
 	flag := func(v bool) *bool { return &v }
 	seed := func(v int64) *int64 { return &v }
@@ -696,15 +696,16 @@ func TestDashScopeSubmitParameters(t *testing.T) {
 	if got := params(t, body)["seed"]; got != float64(-1) {
 		t.Fatalf("the seed sentinel must ride verbatim, got %v", got)
 	}
-	// The wan2.7 rows document the same seed parameter, so their wire
-	// carries it too.
+	// The wan2.7 rows document a seed of their own — zero to the same
+	// ceiling, no -1 pick on their pages — so their wire carries the
+	// values they document.
 	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-t2v", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(7)})
 	if got := params(t, body)["seed"]; got != float64(7) {
 		t.Fatalf("wan2.7-t2v must carry the seed its page documents, got %v", got)
 	}
-	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-i2v", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(-1)})
-	if got := params(t, body)["seed"]; got != float64(-1) {
-		t.Fatalf("wan2.7-i2v must carry the seed sentinel, got %v", got)
+	body, _ = EncodeDashScopeSubmit(DashScopeSubmitRequest{Model: "wan2.7-i2v", Prompt: "p", Resolution: "720P", Duration: 4, Seed: seed(2147483647)})
+	if got := params(t, body)["seed"]; got != float64(2147483647) {
+		t.Fatalf("wan2.7-i2v must carry the seed at its page's ceiling, got %v", got)
 	}
 
 	// The watermark: the standing false, true only when the caller chose

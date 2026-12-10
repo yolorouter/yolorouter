@@ -58,9 +58,9 @@
 - 视频请求可以带显式生成参数：`watermark` 打开厂商水印（方舟与百炼发
   `watermark: true`、可灵发 `options.watermark_info.enabled`、MiniMax 发
   `aigc_watermark`）；`generate_audio` 在文档写明该开关的行（wan 3.0、方舟
-  Seedance 各行、MiniMax）关闭生成音频；`seed`（-1 或 0–2147483647）在 wan
-  视频各行（wan 3.0 与 wan 2.7 一对）受理；`negative_prompt` 仅 wan 2.7 一对
-  受理；`hdr` 请求 HDR 输出，仅
+  Seedance 各行、MiniMax）关闭生成音频；`seed` 在 wan 视频各行（wan 3.0 与
+  wan 2.7 一对）受理——wan 3.0 收 -1 表由上游替选，2.7 一对从 0 起；
+  `negative_prompt` 仅 wan 2.7 一对受理；`hdr` 请求 HDR 输出，仅
   `kling-4.0`、且仅 1080P 与 4K 两档。参数不传——或传的值等于默认值——报文
   与网关一直在发的完全一致；只有非默认值才被判断，型号文档没有的值让候选
   跳过。

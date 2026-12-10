@@ -82,12 +82,13 @@ source an extension extends (00065).
   the vendor watermark on (Ark and DashScope get `watermark: true`, Kling
   `options.watermark_info.enabled`, MiniMax `aigc_watermark`);
   `generate_audio` turns generated audio off on the rows that document the
-  toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` (-1 or 0 to
-  2147483647) rides on the wan video rows (wan 3.0 and the wan 2.7 pair);
-  `negative_prompt` on the wan 2.7 pair only; `hdr` asks for HDR output on
-  `kling-4.0`, at its 1080P and 4K tiers only. A knob left out — or set to its default — produces the request the
-  gateway always sent; only a non-default value is judged, and a value a
-  model does not document skips the candidate.
+  toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` rides on the
+  wan video rows (wan 3.0 and the wan 2.7 pair) — wan 3.0's takes -1 for
+  the upstream's pick, the 2.7 pair's runs from 0; `negative_prompt` on
+  the wan 2.7 pair only; `hdr` asks for HDR output on `kling-4.0`, at
+  its 1080P and 4K tiers only. A knob left out — or set to its default —
+  produces the request the gateway always sent; only a non-default value
+  is judged, and a value a model does not document skips the candidate.
 
 - `seconds` accepts `-1` as the smart-duration ask — the clip length left
   to the model — on the rows whose documentation offers it: wan 3.0 video

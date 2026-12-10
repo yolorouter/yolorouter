@@ -978,7 +978,9 @@ func TestVideoGateParamRefusal(t *testing.T) {
 			cand:   "wan2.7-t2v", wantOK: true,
 		},
 		{
-			name:   "the seed sentinel on wan2.7-t2v is its knob",
+			// The 2.7 pages document no -1 pick; the gate is knob-blind to
+			// seed values, so the sentinel rides for the vendor to answer.
+			name:   "seed values on wan2.7 ride for the vendor to answer",
 			fields: map[string]any{"model": "m", "prompt": "p", "seed": -1},
 			cand:   "wan2.7-t2v", wantOK: true,
 		},

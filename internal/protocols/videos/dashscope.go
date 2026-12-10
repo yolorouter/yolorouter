@@ -107,9 +107,10 @@ func dashScopeTakesDuration(providerModel string) bool {
 // ten reference images, five reference clips and five reference audios —
 // frames and references mutually exclusive, its page says — and carries
 // the seed, the audio toggle and the smart-duration sentinel; the wan2.7
-// rows take a negative prompt and a watermark, the text-to-video row its
-// one audio input, the image-to-video row its frames and one driving
-// audio. The extension bounds are the pages' own: wan3.0's extension form
+// rows carry the seed too — theirs runs from zero, their pages list no
+// -1 pick — beside a negative prompt and a watermark, the text-to-video
+// row its one audio input, the image-to-video row its frames and one
+// driving audio. The extension bounds are the pages' own: wan3.0's extension form
 // feeds the finished film back as a reference clip, and its reference
 // input caps the clip at fifteen seconds; wan2.7-i2v's continuation page
 // bounds the first_clip at two to ten.
@@ -360,8 +361,9 @@ func EncodeDashScopeSubmit(req DashScopeSubmitRequest) ([]byte, error) {
 	if req.GenerateAudio != nil && !*req.GenerateAudio && listed && row.Params != nil && row.Params.GenerateAudio {
 		params["audio"] = false
 	}
-	// The seed rides as the caller wrote it, the sentinel value included:
-	// the upstream reads -1 as "pick one yourself".
+	// The seed rides as the caller wrote it, wan 3.0's -1 sentinel
+	// included: that page reads -1 as "pick one yourself", and the 2.7
+	// pages bound theirs at zero with no sentinel of their own.
 	if req.Seed != nil && listed && row.Params != nil && row.Params.Seed {
 		params["seed"] = *req.Seed
 	}
