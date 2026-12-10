@@ -7,6 +7,19 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The wan 2.7 video pair joins the seed rows: both of the pair's API
+  references list `seed` — 0 to 2147483647, no -1 pick on their pages;
+  wan 3.0 keeps its sentinel — beside the watermark and the negative
+  prompt, and the readme table marks both rows.
+- The Seedance 2.0 family (`doubao-seedance-2-0`, `-fast`, `-mini`)
+  joins the smart-duration rows: their page's duration rules admit -1
+  beside [4, 15], reserving at the row's fifteen seconds and settling on
+  the observed length like the rest of the family.
+
 ## [0.3.1] - 2026-12-10
 
 **Upgrading:** callers that rely on `MiniMax-H3` for 480P output get a 400
@@ -15,10 +28,9 @@ refused at the gateway. The way out is the first entry under Changed.
 
 Two more things to know before upgrading. A `seconds` of `-1` — refused
 locally with a 400 until now — is legal vocabulary from this build on: the
-rows whose documentation offers it (wan 3.0 video, the Seedance rows)
-accept it as a smart duration, reserving at the row's largest seconds and
-settling on the observed length; every other model refuses it per
-candidate. And
+rows whose documentation offers it (wan 3.0 video, Seedance 2.5) accept it
+as a smart duration, reserving at the row's largest seconds and settling on
+the observed length; every other model refuses it per candidate. And
 MiniMax tasks that carry reference videos settle by the vendor's own
 input-plus-output total rather than the output seconds alone, with an added
 per-image charge for input images past the free quota — the Changed entry
@@ -83,17 +95,16 @@ source an extension extends (00065).
   the vendor watermark on (Ark and DashScope get `watermark: true`, Kling
   `options.watermark_info.enabled`, MiniMax `aigc_watermark`);
   `generate_audio` turns generated audio off on the rows that document the
-  toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` rides on the
-  wan video rows (wan 3.0 and the wan 2.7 pair) — wan 3.0's takes -1 for
-  the upstream's pick, the 2.7 pair's runs from 0; `negative_prompt` on
-  the wan 2.7 pair only; `hdr` asks for HDR output on `kling-4.0`, at
-  its 1080P and 4K tiers only. A knob left out — or set to its default —
-  produces the request the gateway always sent; only a non-default value
-  is judged, and a value a model does not document skips the candidate.
+  toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` (-1 or 0 to
+  2147483647) rides on wan 3.0 only; `negative_prompt` on the wan 2.7 pair
+  only; `hdr` asks for HDR output on `kling-4.0`, at its 1080P and 4K tiers
+  only. A knob left out — or set to its default — produces the request the
+  gateway always sent; only a non-default value is judged, and a value a
+  model does not document skips the candidate.
 
 - `seconds` accepts `-1` as the smart-duration ask — the clip length left
   to the model — on the rows whose documentation offers it: wan 3.0 video
-  and the Seedance rows. The in-flight reservation prices the row's
+  and the Seedance 2.5 rows. The in-flight reservation prices the row's
   largest seconds, and settlement lands on the duration actually observed.
   Every other model refuses the sentinel per candidate with a refusal that
   says so.
