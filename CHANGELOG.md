@@ -15,7 +15,7 @@ refused at the gateway. The way out is the first entry under Changed.
 
 Two more things to know before upgrading. A `seconds` of `-1` — refused
 locally with a 400 until now — is legal vocabulary from this build on: the
-rows whose documentation offers it (wan 3.0 video, Seedance 2.5) accept it
+rows whose documentation offers it (wan 3.0 video, the Seedance rows) accept it
 as a smart duration, reserving at the row's largest seconds and settling on
 the observed length; every other model refuses it per candidate. And
 MiniMax tasks that carry reference videos settle by the vendor's own
@@ -83,15 +83,15 @@ source an extension extends (00065).
   `options.watermark_info.enabled`, MiniMax `aigc_watermark`);
   `generate_audio` turns generated audio off on the rows that document the
   toggle (wan 3.0, the Ark Seedance rows, MiniMax); `seed` (-1 or 0 to
-  2147483647) rides on wan 3.0 only; `negative_prompt` on the wan 2.7 pair
-  only; `hdr` asks for HDR output on `kling-4.0`, at its 1080P and 4K tiers
-  only. A knob left out — or set to its default — produces the request the
+  2147483647) rides on the wan video rows (wan 3.0 and the wan 2.7 pair);
+  `negative_prompt` on the wan 2.7 pair only; `hdr` asks for HDR output on
+  `kling-4.0`, at its 1080P and 4K tiers only. A knob left out — or set to its default — produces the request the
   gateway always sent; only a non-default value is judged, and a value a
   model does not document skips the candidate.
 
 - `seconds` accepts `-1` as the smart-duration ask — the clip length left
   to the model — on the rows whose documentation offers it: wan 3.0 video
-  and the Seedance 2.5 rows. The in-flight reservation prices the row's
+  and the Seedance rows. The in-flight reservation prices the row's
   largest seconds, and settlement lands on the duration actually observed.
   Every other model refuses the sentinel per candidate with a refusal that
   says so.

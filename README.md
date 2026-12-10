@@ -268,7 +268,7 @@ works unchanged (`create_and_poll` drives the loop). The request vocabulary is
 wide: `seconds` takes any integer from 1 to 30 (an omitted or zero value means
 the 4-second default) — and `-1` asks for a smart duration, the clip length
 left to the model, on the rows whose documentation offers it (wan 3.0 video
-and the Seedance 2.5 rows). `size` takes any `WIDTHxHEIGHT` — a lower-case `x`
+and the Seedance rows). `size` takes any `WIDTHxHEIGHT` — a lower-case `x`
 between two integers from 1 to 99999, written without leading zeros (an
 omitted or empty value means the `720x1280` default). A size prices at the
 resolution tier its total pixel area sits nearest to, clamped at both ends:
@@ -384,11 +384,11 @@ the finished clip's length the row extends):
 | Model | Last frame | Middle frames | Reference images | Reference videos | Reference audios | Extension | Smart duration | Seed | Negative prompt | HDR | Audio off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `wan3.0-video` (and `-prime`) | ✓ | — | 10 | 5 | 5 | ✓ (source ≤ 15 s) | ✓ | ✓ | — | — | ✓ |
-| `wan2.7-t2v` | — | — | — | — | 1 | — | — | — | ✓ | — | — |
-| `wan2.7-i2v` | ✓ | — | — | — | 1 (driving audio) | ✓ (source 2–10 s) | — | — | ✓ | — | — |
+| `wan2.7-t2v` | — | — | — | — | 1 | — | — | ✓ | ✓ | — | — |
+| `wan2.7-i2v` | ✓ | — | — | — | 1 (driving audio) | ✓ (source 2–10 s) | — | ✓ | ✓ | — | — |
 | `doubao-seedance-2-5` | ✓ | — | 30 | 10 | 10 | ✓ | ✓ | — | — | — | ✓ |
 | `doubao-seedance-2-5-flash` | ✓ | — | 10 | 5 | 5 | ✓ | ✓ | — | — | — | ✓ |
-| `doubao-seedance-2-0` family (incl. `-fast`, `-mini`) | ✓ | — | 9 | 3 | 3 | ✓ | — | — | — | — | ✓ |
+| `doubao-seedance-2-0` family (incl. `-fast`, `-mini`) | ✓ | — | 9 | 3 | 3 | ✓ | ✓ | — | — | — | ✓ |
 | `kling-4.0` | ✓ | ✓ | — | — | — | — | — | — | — | ✓ (1080P / 4K) | — |
 | `kling-4.0-flash` | — | — | — | — | — | — | — | — | — | — | — |
 | `kling-3.0` | ✓ | — | — | — | — | — | — | — | — | — | — |
