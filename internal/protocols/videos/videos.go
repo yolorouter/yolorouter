@@ -280,6 +280,63 @@ type CreateRequest struct {
 	CallbackURL    *string `json:"callback_url"`
 }
 
+// UnmarshalJSON reads the create body with the vocabulary's own two
+// spellings: seconds and seed carry the integer or its exact decimal
+// string — the answer side spells seconds as a string, so callers
+// copying the OpenAI examples send strings — while every other shape of
+// the two stays the wrong-type refusal the plain decode always made.
+// The remaining fields decode exactly as the struct declares them,
+// unknown fields ignored as ever.
+func (r *CreateRequest) UnmarshalJSON(b []byte) error {
+	type plainRequest CreateRequest
+	var wire struct {
+		plainRequest
+		Seconds json.RawMessage `json:"seconds"`
+		Seed    json.RawMessage `json:"seed"`
+	}
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*r = CreateRequest(wire.plainRequest)
+	seconds, err := integerOrIntegerString(wire.Seconds)
+	if err != nil {
+		return fmt.Errorf("seconds: %w", err)
+	}
+	r.Seconds = int(seconds)
+	if len(wire.Seed) > 0 && string(wire.Seed) != "null" {
+		seed, err := integerOrIntegerString(wire.Seed)
+		if err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
+		r.Seed = &seed
+	}
+	return nil
+}
+
+// integerOrIntegerString decodes one number-shaped field the vocabulary
+// admits: the integer or its exact decimal spelling, and nothing between
+// — a fractional digit, a bare word, or a padded spelling like "+8" or
+// "08" stays a refusal. An absent or null raw answers zero, the unset
+// case the caller keeps apart for the seed.
+func integerOrIntegerString(raw json.RawMessage) (int64, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, nil
+	}
+	var lexeme string
+	if raw[0] == '"' {
+		if err := json.Unmarshal(raw, &lexeme); err != nil {
+			return 0, err
+		}
+	} else {
+		lexeme = string(raw)
+	}
+	digits := strings.TrimPrefix(lexeme, "-")
+	if strings.HasPrefix(lexeme, "+") || len(digits) > 1 && digits[0] == '0' {
+		return 0, fmt.Errorf("integer spelling %q is not the decimal one", lexeme)
+	}
+	return strconv.ParseInt(lexeme, 10, 64)
+}
+
 // reconcileCreate settles what unmarshalling alone cannot. A seed outside
 // the vocabulary the API defines is refused here, before any candidate is
 // asked to read it. And input_reference — the compatible alias of

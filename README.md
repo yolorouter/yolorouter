@@ -265,8 +265,10 @@ The videos ingress is a job dialect: `POST /v1/videos` submits a generation and
 returns a job resource the caller polls at `GET /v1/videos/{id}`, downloading
 the finished clip from `GET /v1/videos/{id}/content`. The official OpenAI SDK
 works unchanged (`create_and_poll` drives the loop). The request vocabulary is
-wide: `seconds` takes any integer from 1 to 30 (an omitted or zero value means
-the 4-second default) — and `-1` asks for a smart duration, the clip length
+wide: `seconds` takes any integer from 1 to 30 (an omitted or zero value
+means the 4-second default), or the integer's exact decimal string — the
+answer spells seconds the same way, so a caller copying the OpenAI
+examples lands in the vocabulary — and `-1` asks for a smart duration, the clip length
 left to the model, on the rows whose documentation offers it (wan 3.0 video
 and the Seedance rows). `size` takes any `WIDTHxHEIGHT` — a lower-case `x`
 between two integers from 1 to 99999, written without leading zeros (an
@@ -286,8 +288,8 @@ caller lists them), and `reference_images`, `reference_videos` and
 `input_reference` field is the compatible alias of `first_frame`, and a body
 naming both is refused. The generation knobs are explicit: `watermark` turns
 the vendor's watermark on, `generate_audio` turns generated audio off,
-`seed` carries a whole number from 0 to 2147483647 — or, on wan 3.0, -1
-for the upstream's pick — `negative_prompt` carries a negative prompt,
+`seed` carries a whole number from 0 to 2147483647 — or its decimal
+string, spelled exactly — or, on wan 3.0, -1 for the upstream's pick — `negative_prompt` carries a negative prompt,
 and `hdr` asks for HDR output. A knob left out — or set to its default —
 rides exactly as an omitted field always has; only a non-default value
 asks for anything.

@@ -40,8 +40,54 @@ func TestParseCreateRequestJSONWrongTypeRefused(t *testing.T) {
 	if _, err := ParseCreateRequest("application/json", []byte(`{"model":42,"prompt":"p"}`)); err == nil {
 		t.Fatal("a non-string model must be a parse error, not a routed request")
 	}
-	if _, err := ParseCreateRequest("application/json", []byte(`{"seconds":"8","prompt":"p"}`)); err == nil {
-		t.Fatal("a non-integer seconds must be a parse error")
+}
+
+// The integer-or-integer-string vocabulary: the answer side spells
+// seconds as a string, so callers copying the OpenAI examples send
+// strings — the door reads the integer or its exact decimal spelling and
+// refuses every other shape, the same honesty the wrong-type refusal
+// always kept.
+func TestParseCreateRequestIntegerOrIntegerString(t *testing.T) {
+	req, err := ParseCreateRequest("application/json", []byte(`{"model":"m","prompt":"p","seconds":"8"}`))
+	if err != nil {
+		t.Fatalf("a decimal-string seconds must parse: %v", err)
+	}
+	if req.Seconds != 8 {
+		t.Fatalf("seconds = %d, want 8", req.Seconds)
+	}
+	req, err = ParseCreateRequest("application/json", []byte(`{"model":"m","prompt":"p","seconds":8}`))
+	if err != nil || req.Seconds != 8 {
+		t.Fatalf("an integer seconds must parse the same, got %d %v", req.Seconds, err)
+	}
+	req, err = ParseCreateRequest("application/json", []byte(`{"model":"m","prompt":"p","seed":"42"}`))
+	if err != nil {
+		t.Fatalf("a decimal-string seed must parse: %v", err)
+	}
+	if req.Seed == nil || *req.Seed != 42 {
+		t.Fatalf("seed = %v, want 42", req.Seed)
+	}
+	req, err = ParseCreateRequest("application/json", []byte(`{"model":"m","prompt":"p","seed":"-1"}`))
+	if err != nil {
+		t.Fatalf("the sentinel's decimal string must parse: %v", err)
+	}
+	if req.Seed == nil || *req.Seed != -1 {
+		t.Fatalf("seed = %v, want -1", req.Seed)
+	}
+	for _, body := range []string{
+		`{"model":"m","prompt":"p","seconds":"4.5"}`,
+		`{"model":"m","prompt":"p","seconds":"abc"}`,
+		`{"model":"m","prompt":"p","seconds":4.0}`,
+		`{"model":"m","prompt":"p","seconds":"4.0"}`,
+		`{"model":"m","prompt":"p","seed":"4.5"}`,
+		`{"model":"m","prompt":"p","seed":"4.0"}`,
+		`{"model":"m","prompt":"p","seed":"abc"}`,
+		`{"model":"m","prompt":"p","seed":4.0}`,
+		`{"model":"m","prompt":"p","seconds":"+8"}`,
+		`{"model":"m","prompt":"p","seconds":"08"}`,
+	} {
+		if _, err := ParseCreateRequest("application/json", []byte(body)); err == nil {
+			t.Fatalf("a non-integer spelling must stay a parse error: %s", body)
+		}
 	}
 }
 

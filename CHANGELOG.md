@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A JSON create body may spell `seconds` and `seed` as their decimal
+  strings — `"8"` reads the same as `8` — matching the answer's own
+  string spelling of seconds; a fractional digit, a float, or any other
+  shape stays the 400 it always was. The multipart path already read
+  strings, and unknown fields stay ignored.
 - A submit answer carries its job's own creation second: the `created_at`
   of the create and extension answers is the moment the row was minted,
   where it rendered Go's zero-time placeholder (-62135596800); the poll,
