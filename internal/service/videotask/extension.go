@@ -194,19 +194,24 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 		return source, &ExtensionRefusal{Message: "the source job's model mapping is no longer available"}
 	}
 	// The submitted total is known here, and so is the reservation it
-	// prices: the reserve is judged BEFORE the dial, the create path's own
-	// gate order — a submit the money column cannot hold is refused rather
-	// than orphaning a vendor render the gateway will never record. The
-	// budget pre-gate rides beside it on the relayed path's own semantics,
-	// narrowed to the pinned mapping: a certain refusal answers before the
-	// dial (no provider task renders that the caller would never be billed
-	// for), and every other failure of the read — a transient store error —
-	// stays silent, because the exact gate in Create still runs afterwards.
+	// prices: the page bills the source film beside the output the dialect
+	// renders, so the reserve carries the input-plus-output bound while
+	// the wire's duration stays the capped output. The reserve is judged
+	// BEFORE the dial, the create path's own gate order — a submit the
+	// money column cannot hold is refused rather than orphaning a vendor
+	// render the gateway will never record. The budget pre-gate rides
+	// beside it on the relayed path's own semantics, narrowed to the
+	// pinned mapping: a certain refusal answers before the dial (no
+	// provider task renders that the caller would never be billed for),
+	// and every other failure of the read — a transient store error —
+	// stays silent, because the exact gate in the create still runs
+	// afterwards.
 	total := capability.ExtensionDuration(observed, ask.Seconds)
+	bound := capability.ExtensionReserveSeconds(observed, ask.Seconds)
 	if snap, priced := pricingFor(cand, source.Size); priced {
-		reserve, fits := reserveMicros(snap, total)
+		reserve, fits := reserveMicros(snap, bound)
 		if !fits {
-			return source, &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: total}
+			return source, &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: bound}
 		}
 		if err := s.checkBudget(ctx, source.APIKeyID, reserve); err != nil {
 			var budget *BudgetExceededError
@@ -214,8 +219,8 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 				return source, budget
 			}
 			// A transient read failure stays silent, exactly as the
-			// relayed path's own pre-gate does: the exact gate in Create
-			// still runs, after the dial like the relayed submit's does.
+			// relayed path's own pre-gate does: the exact gate in the
+			// create still runs, after the dial like the relayed submit's.
 		}
 	}
 	if s.extender == nil {
@@ -246,10 +251,11 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 		RemixedFromVideoID: source.ID,
 	}
 	// The pricing, the budget gate, and the row all ride the ordinary
-	// submit path: the reservation prices the total seconds the dialect
-	// submits, and settlement later bills what is observed — the same
-	// reserve-as-upper-bound shape every render takes.
-	if err := s.Create(ctx, task, now); err != nil {
+	// submit path, with the reserve basis the extension's own: the
+	// reservation prices the input-plus-output bound its page bills, and
+	// settlement later bills what is observed — the reserve-as-upper-bound
+	// shape every render takes, now held on extensions too.
+	if err := s.createWithBasis(ctx, task, bound, now); err != nil {
 		return source, err
 	}
 	return task, nil

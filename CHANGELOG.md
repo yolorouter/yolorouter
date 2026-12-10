@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Extension jobs reserve the bound their pages bill: an extension's
+  reservation now prices the source's observed seconds beside the capped
+  output it renders (the extension pages bill the input film and the
+  output film together), where it priced the output alone — a long source
+  could settle for roughly twice its reservation before. Settlement still
+  lands on what the upstream observes.
 - The wan 2.7 video pair joins the seed rows: both of the pair's API
   references list `seed` — 0 to 2147483647, no -1 pick on their pages;
   wan 3.0 keeps its sentinel — beside the watermark and the negative

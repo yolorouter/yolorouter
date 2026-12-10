@@ -321,17 +321,25 @@ func (c ModelCapability) ExtendRefusal(providerModel string, sourceSeconds int) 
 
 // ExtensionDuration answers the total output seconds an extension on this
 // row submits: the source's observed length plus the segment the caller
-// asked for, capped at the row's longest documented clip. The vendors
-// bill the extension by the total (the wan2.7 continuation page states it
-// outright; the other families' duration parameter carries the output
-// length the same way), so the total is both the wire's duration and the
-// reservation's seconds — one figure, one judgment.
+// asked for, capped at the row's longest documented clip. That total is
+// the wire's duration — the output film the dialect renders.
 func (c ModelCapability) ExtensionDuration(sourceSeconds, segmentSeconds int) int {
 	total := sourceSeconds + segmentSeconds
 	if total > c.MaxSeconds {
 		return c.MaxSeconds
 	}
 	return total
+}
+
+// ExtensionReserveSeconds answers the seconds an extension on this row
+// can be billed for at the outside: the source's observed length beside
+// the capped output. Every extension page bills the input-plus-output
+// total — the wan3 pricing rule sets the billed length to the input film
+// plus the output film, and the ark token formula multiplies the same
+// sum — so the reservation prices this bound while the settlement still
+// lands on what the upstream observes.
+func (c ModelCapability) ExtensionReserveSeconds(sourceSeconds, segmentSeconds int) int {
+	return sourceSeconds + c.ExtensionDuration(sourceSeconds, segmentSeconds)
 }
 
 // SlotRefusal judges the request's named slots against one model's

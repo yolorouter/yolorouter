@@ -422,8 +422,18 @@ func (s *Service) priceSnapshot(ctx context.Context, task *rows.VideoTask) (pric
 // which every later settlement charges against — budget-checked against
 // the key's limit with every unfinished task's reservation counted,
 // pending, and on the clock. ID and horizon are filled here when empty so
-// a caller cannot mint its own.
+// a caller cannot mint its own. The reservation prices the task's own
+// seconds (the smart-duration sentinel at its row's longest clip); an
+// extension overrides the basis with its input-plus-output bound, because
+// its page bills the source film beside the output it renders.
 func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Time) error {
+	return s.createWithBasis(ctx, task, reserveBasisSeconds(task), now)
+}
+
+// createWithBasis is Create with the reserve basis already decided: the
+// extension path hands in the input-plus-output bound its page bills,
+// every other path prices the task's own seconds.
+func (s *Service) createWithBasis(ctx context.Context, task *rows.VideoTask, basis int, now time.Time) error {
 	now = now.UTC()
 	if task.ID == "" {
 		task.ID = NewTaskID()
@@ -445,7 +455,6 @@ func (s *Service) Create(ctx context.Context, task *rows.VideoTask, now time.Tim
 			return err
 		}
 		task.PricingSnapshot = raw
-		basis := reserveBasisSeconds(task)
 		ask, fits := reserveMicros(snap, basis)
 		if !fits {
 			// The reservation cannot be held by the money column: the

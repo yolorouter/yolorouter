@@ -429,16 +429,21 @@ func TestExtensionPinsSourceCandidate(t *testing.T) {
 	})
 }
 
-// TestExtensionRowAndReserve pins the new row's shape: the reservation
-// prices the total the dialect submits (source observed plus segment,
-// capped at the row's clip ceiling — per second and through the token
-// formula alike), and the row and its wire both name the source job.
+// TestExtensionRowAndReserve pins the new row's shape: both extension
+// pages bill the input-plus-output total (the wan3 pricing page and the
+// ark token formula say so outright), so the reservation prices the
+// source's observed seconds beside the capped output the dialect submits
+// — per second and through the token formula alike — and the row and its
+// wire both name the source job.
 func TestExtensionRowAndReserve(t *testing.T) {
-	t.Run("the reserve is the total at the candidate's tier price", func(t *testing.T) {
+	t.Run("the reserve is the input-plus-output bound at the tier price", func(t *testing.T) {
+		// The measured pair from the field: a 2-second source extended
+		// by 2 reserved 4 seconds' price and billed 6 — the reservation
+		// now holds the bound the bill lands on (2 + 4 = 6).
 		rig := newVideoRig(t, "wan3.0-video")
 		rig.priceVideo(t, 0.5, nil)
-		sourceID := completeSource(t, rig, dashscopeSource(5), 5)
-		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":4}`)
+		sourceID := completeSource(t, rig, dashscopeSource(2), 2)
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":2}`)
 		if code != http.StatusOK {
 			t.Fatalf("extend status = %d, body %s", code, body)
 		}
@@ -446,17 +451,20 @@ func TestExtensionRowAndReserve(t *testing.T) {
 		if err := rig.db.Where("remixed_from_video_id = ?", sourceID).First(&ext).Error; err != nil {
 			t.Fatalf("reload extension: %v", err)
 		}
-		if ext.Seconds != 9 {
-			t.Fatalf("the extension row's duration = %d, want the total 9", ext.Seconds)
+		if ext.Seconds != 4 {
+			t.Fatalf("the extension row's duration = %d, want the output 4", ext.Seconds)
 		}
-		if ext.EstimatedMicros != 4_500_000 {
-			t.Fatalf("the reserve = %d, want 9 seconds at 0.5 yuan (4500000)", ext.EstimatedMicros)
+		if ext.EstimatedMicros != 3_000_000 {
+			t.Fatalf("the reserve = %d, want 6 seconds at 0.5 yuan (3000000)", ext.EstimatedMicros)
 		}
 		if ext.RemixedFromVideoID != sourceID {
 			t.Fatalf("the row must name its source, got %q want %q", ext.RemixedFromVideoID, sourceID)
 		}
 	})
-	t.Run("a capped total prices at the cap, not the arithmetic sum", func(t *testing.T) {
+	t.Run("a capped output prices at the source beside the cap", func(t *testing.T) {
+		// wan2.7-i2v caps its output at 15 seconds: the wire's duration
+		// is the cap, and the reservation prices the 10-second source
+		// beside it (10 + 15 = 25), never the arithmetic 40.
 		rig := newVideoRig(t, "wan2.7-i2v")
 		rig.priceVideo(t, 0.2, nil)
 		sourceID := completeSource(t, rig, referencedSource(5), 10)
@@ -471,11 +479,34 @@ func TestExtensionRowAndReserve(t *testing.T) {
 		if ext.Seconds != 15 {
 			t.Fatalf("the capped duration = %d, want the row's 15-second ceiling", ext.Seconds)
 		}
-		if ext.EstimatedMicros != 3_000_000 {
-			t.Fatalf("the reserve = %d, want 15 seconds at 0.2 yuan (3000000)", ext.EstimatedMicros)
+		if ext.EstimatedMicros != 5_000_000 {
+			t.Fatalf("the reserve = %d, want 25 seconds at 0.2 yuan (5000000)", ext.EstimatedMicros)
 		}
 	})
-	t.Run("a token-priced mapping reserves through the same total", func(t *testing.T) {
+	t.Run("a long source prices the source beside the row's ceiling", func(t *testing.T) {
+		// The escalation the old reserve missed: a 15-second source
+		// extended by 30 billed roughly twice its reserve in the field —
+		// the bound now holds the source beside the capped output
+		// (15 + 30 = 45).
+		rig := newVideoRig(t, "wan3.0-video")
+		rig.priceVideo(t, 0.5, nil)
+		sourceID := completeSource(t, rig, dashscopeSource(15), 15)
+		code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":30}`)
+		if code != http.StatusOK {
+			t.Fatalf("extend status = %d, body %s", code, body)
+		}
+		var ext VideoTask
+		if err := rig.db.Where("remixed_from_video_id = ?", sourceID).First(&ext).Error; err != nil {
+			t.Fatalf("reload extension: %v", err)
+		}
+		if ext.Seconds != 30 {
+			t.Fatalf("the capped duration = %d, want the row's 30-second ceiling", ext.Seconds)
+		}
+		if ext.EstimatedMicros != 22_500_000 {
+			t.Fatalf("the reserve = %d, want 45 seconds at 0.5 yuan (22500000)", ext.EstimatedMicros)
+		}
+	})
+	t.Run("a token-priced mapping reserves through the same bound", func(t *testing.T) {
 		rig := newVideoRig(t, "wan3.0-video")
 		if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
 			Update("billing_mode", BillingModeVideoToken).Error; err != nil {
@@ -492,12 +523,12 @@ func TestExtensionRowAndReserve(t *testing.T) {
 			t.Fatalf("reload extension: %v", err)
 		}
 		resolution, _ := videos.TierForSize("720x1280")
-		want, fits := rows.ReserveMicros(BillingModeVideoToken, resolution, 0.015, 9)
+		want, fits := rows.ReserveMicros(BillingModeVideoToken, resolution, 0.015, 14)
 		if !fits {
 			t.Fatal("fixture: the token estimate must be representable")
 		}
 		if ext.EstimatedMicros != want {
-			t.Fatalf("the token reserve = %d, want the formula at the total 9 (%d)", ext.EstimatedMicros, want)
+			t.Fatalf("the token reserve = %d, want the formula at the bound 14 (%d)", ext.EstimatedMicros, want)
 		}
 	})
 	t.Run("the wire names the source where it always read null", func(t *testing.T) {
@@ -588,13 +619,14 @@ func TestExtensionRequestValidation(t *testing.T) {
 // own audit row where one was decided.
 func TestExtensionPortAnswers(t *testing.T) {
 	t.Run("a reservation past the key's ceiling answers 429 before any dial", func(t *testing.T) {
-		// The source's own bill spends 4M of the 5M ceiling; the
-		// extension's 12-second reserve pushes the sum past it — the
-		// caller's own ceiling, at the create path's stable word. The
-		// certain refusal answers at the pre-gate, before the pinned
-		// submit dials: no provider task renders that the caller would
-		// never be billed for.
-		limit := int64(5_000_000)
+		// The source's own bill spends 4M of the 11M ceiling; the
+		// extension's input-plus-output bound (8 + 12 = 20 seconds, 10M)
+		// pushes the sum past the remaining 7M — while the output alone
+		// (12 seconds, 6M) would have fit, so the ceiling proves the
+		// gate prices the bound. The certain refusal answers at the
+		// pre-gate, before the pinned submit dials: no provider task
+		// renders that the caller would never be billed for.
+		limit := int64(11_000_000)
 		rig := newVideoRig(t, "wan3.0-video")
 		rig.priceVideo(t, 0.5, &limit)
 		sourceID := completeSource(t, rig, dashscopeSource(8), 8)

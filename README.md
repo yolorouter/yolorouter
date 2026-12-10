@@ -318,8 +318,10 @@ Volcengine estimates tokens, priced at the tier's rate and raised by a
 tenth — and a job that would push the key past its ceiling is refused with
 a 429. A smart-duration job (`seconds` of `-1`) reserves at its model row's
 largest documented seconds, and an extension reserves its source's observed
-length plus the new segment, capped at the model row's longest documented
-clip — both settle on the duration actually observed.
+length beside the capped output it renders — the source plus the segment,
+capped at the model row's longest documented clip, because the extension
+pages bill the input film and the output film together — both settle on
+the duration actually observed.
 A reservation is a bound, not the bill: the actual charge is usually
 lower, and a spend past the reservation is billed as observed rather than
 clipped, so a key can end one job slightly over its budget.
