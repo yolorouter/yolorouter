@@ -2871,6 +2871,28 @@ func TestSmartDurationReserve(t *testing.T) {
 			t.Fatalf("the bill must read the observed length (12 × 0.5), spent=%d", spent)
 		}
 	})
+	t.Run("the ark 2.0 row", func(t *testing.T) {
+		rig := newVideoArkRig(t, "doubao-seedance-2-0-260128")
+		rig.priceVideo(t, 0.5, nil)
+		rig.upstream.arkTasks["ark-task-1"] = []string{
+			`{"id":"ark-task-1","status":"succeeded","content":{"video_url":"` + rig.server.URL + `/media/v.mp4"},"duration":9}`,
+		}
+		_, w := rig.submit(t, `{"model":"video-model","prompt":"smart","seconds":-1}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+		}
+		var task VideoTask
+		if err := rig.db.Where("provider_task_id = ?", "ark-task-1").First(&task).Error; err != nil {
+			t.Fatalf("task row missing: %v", err)
+		}
+		if task.EstimatedMicros != 7_500_000 {
+			t.Fatalf("the 2.0 reservation must price its longest clip (15 × 0.5), got %d", task.EstimatedMicros)
+		}
+		rig.poll(t, rig.key, task.ID)
+		if spent := rig.keySpent(t); spent != 4_500_000 {
+			t.Fatalf("the bill must read the observed length (9 × 0.5), spent=%d", spent)
+		}
+	})
 	t.Run("the ark 2.5 row", func(t *testing.T) {
 		rig := newVideoArkRig(t, "doubao-seedance-2-5-251028")
 		rig.priceVideo(t, 0.5, nil)
@@ -2913,7 +2935,6 @@ func TestSmartDurationRefusal(t *testing.T) {
 	for _, tc := range []struct{ model, wantWords string }{
 		{"wan2.7-t2v", "wan2.7-t2v does not support the smart duration; seconds -1 is not a length it can make"},
 		{"wan2.6-t2v", "wan2.6-t2v does not support the smart duration; seconds -1 is not a length it can make"},
-		{"doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128 does not support the smart duration; seconds -1 is not a length it can make"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			rig := newVideoRig(t, tc.model)

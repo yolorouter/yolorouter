@@ -973,9 +973,19 @@ func TestVideoGateParamRefusal(t *testing.T) {
 			cand:   "wan3.0-video", wantOK: true,
 		},
 		{
-			name:   "seed on wan2.7 refuses",
+			name:   "seed on wan2.7 is its knob",
 			fields: map[string]any{"model": "m", "prompt": "p", "seed": 42},
-			cand:   "wan2.7-t2v", wantVer: "wan2.7-t2v takes no seed parameter",
+			cand:   "wan2.7-t2v", wantOK: true,
+		},
+		{
+			name:   "the seed sentinel on wan2.7-t2v is its knob",
+			fields: map[string]any{"model": "m", "prompt": "p", "seed": -1},
+			cand:   "wan2.7-t2v", wantOK: true,
+		},
+		{
+			name:   "smart duration still refuses on wan2.7-t2v",
+			fields: map[string]any{"model": "m", "prompt": "p", "seconds": -1},
+			cand:   "wan2.7-t2v", wantVer: "wan2.7-t2v does not support the smart duration; seconds -1 is not a length it can make",
 		},
 		{
 			name:   "the seed sentinel on wan3.0 is its knob",
