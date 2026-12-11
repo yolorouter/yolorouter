@@ -7,7 +7,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-11
+
+**Upgrading:** this release runs no database migrations. Two behaviors
+to know before upgrading. An extension now reserves the full bound its
+page bills — the source film beside the capped output — where it
+reserved the output alone, so a key near its budget may refuse an
+extension the old reservation let through. And every stored price table
+prices exactly as it did until the optional input-video column is
+filled in; that column is a rung the vendor's own table bills
+video-carrying requests on, not a price change by itself.
 
 ### Changed
 
@@ -1694,7 +1703,8 @@ failover, and observe usage and cost.
 - Single binary with the web console embedded via `go:embed`; SQLite or PostgreSQL storage; upstream keys encrypted at rest (AES-256).
 - Self-update via the `update` command and update-check API.
 
-[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/yolorouter/yolorouter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/yolorouter/yolorouter/compare/v0.2.8...v0.2.9

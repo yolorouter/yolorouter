@@ -7,7 +7,13 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/spec/v2.0.0.html)。
 
-## [Unreleased]
+## [0.3.2] - 2026-12-11
+
+**升级注意：** 本版没有数据库迁移。升级前要知道两件事：延长任务的预留改按
+其页面的完整账单——源片旁加封顶后的成片，此前只按输出预留——预算贴近上限的
+Key 可能拒绝一个旧口径下放行的延长请求；存量价表在逐档填上可选的「输入含
+视频」价之前计价逐位不变——那一列是厂商价目表对带视频请求单列的一档，本身
+不是涨价。
 
 ### 变更
 
@@ -1259,7 +1265,8 @@ Yolorouter 走向多协议：现在接受四种线上协议，并能在去往供
   静态加密（AES-256）。
 - 经 `update` 命令与更新检查 API 自更新。
 
-[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/yolorouter/yolorouter/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/yolorouter/yolorouter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/yolorouter/yolorouter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/yolorouter/yolorouter/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/yolorouter/yolorouter/compare/v0.2.8...v0.2.9
