@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-09",
+  "updated_at": "2026-12-11",
   "currency": "CNY",
   "unit": "per_million_tokens",
   "prices": {
@@ -319,6 +319,12 @@
     },
     "api.minimaxi.com": {
       "minimax-m4": {
+        "input": 5,
+        "output": 20,
+        "cache_write": null,
+        "cache_read": null
+      },
+      "minimax-internal-model": {
         "input": 5,
         "output": 20,
         "cache_write": null,
