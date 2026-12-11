@@ -78,3 +78,30 @@ func TestNormalizeBillingModeIncludesVideoToken(t *testing.T) {
 		t.Fatal("empty and unknown must read as the token default")
 	}
 }
+
+// The input-video column resolvers: a tier that declares the column
+// answers it, a tier without one falls back to its base rung, and no
+// matching tier stays unpriced rather than free.
+func TestVideoPricingInputVideoResolve(t *testing.T) {
+	column := 42.0
+	table := &VideoPricingTiers{Tiers: []VideoPricingTier{
+		{Resolution: "720P", PurchasePrice: 70, SellPrice: 70, InputVideoPurchasePrice: &column, InputVideoSellPrice: &column},
+		{Resolution: "1080P", PurchasePrice: 77, SellPrice: 77},
+	}}
+	if price, ok := table.ResolveSellPriceForInput("720P"); !ok || price != 42 {
+		t.Fatalf("a declared column must answer its own price, got %v %v", price, ok)
+	}
+	if price, ok := table.ResolvePurchasePriceForInput("720p"); !ok || price != 42 {
+		t.Fatalf("the cost side must answer the column and fold case, got %v %v", price, ok)
+	}
+	if price, ok := table.ResolveSellPriceForInput("1080P"); !ok || price != 77 {
+		t.Fatalf("a tier without the column must fall back to its base, got %v %v", price, ok)
+	}
+	if _, ok := table.ResolveSellPriceForInput("4K"); ok {
+		t.Fatal("no matching tier is unpriced, not free")
+	}
+	var nilTable *VideoPricingTiers
+	if _, ok := nilTable.ResolveSellPriceForInput("720P"); ok {
+		t.Fatal("a nil table prices nothing on the column either")
+	}
+}

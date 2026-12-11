@@ -817,3 +817,52 @@ func TestTestAndCreateVideoModesDeclare(t *testing.T) {
 		}
 	}
 }
+
+// The input-video column rides the create and edit paths whole: a table
+// saved with the optional column keeps it on the row, an edit that
+// leaves the column out drops it back to the base rung, and the list
+// view hands the column back — the editor's own round trip.
+func TestVideoTierInputVideoColumnRoundTrip(t *testing.T) {
+	providerService, db, client := newTestProviderService(t)
+	svc := modeladmin.NewModelService(db, testutil.ProviderSecrets(), client)
+	ark := seedProviderWithBaseURL(t, providerService, "prov-input-video-column", arkBaseURL)
+	now := time.Now().UTC()
+
+	view, err := svc.CreateModel(modeladmin.CreateModelInput{Name: "input-video-column"}, now)
+	if err != nil {
+		t.Fatalf("seed model: %v", err)
+	}
+	withColumn := 42.0
+	row, err := svc.CreateModelCandidate(context.Background(), view.ID, modeladmin.CreateCandidateInput{
+		ProviderID: ark.ID, ProviderModelName: "input-video-column",
+		BillingMode: model.BillingModeVideoToken,
+		VideoPricingTiers: &model.VideoPricingTiers{Tiers: []model.VideoPricingTier{{
+			Resolution: "720P", PurchasePrice: 70, SellPrice: 70,
+			InputVideoPurchasePrice: &withColumn, InputVideoSellPrice: &withColumn,
+		}}},
+	}, now)
+	if err != nil {
+		t.Fatalf("create with the column: %v", err)
+	}
+	stored := model.ParseVideoPricingTiers(loadCandidate(t, db, row.ID).VideoPricingTiers)
+	if stored == nil || len(stored.Tiers) != 1 ||
+		stored.Tiers[0].InputVideoSellPrice == nil || *stored.Tiers[0].InputVideoSellPrice != 42 ||
+		stored.Tiers[0].InputVideoPurchasePrice == nil || *stored.Tiers[0].InputVideoPurchasePrice != 42 {
+		t.Fatalf("the column must survive the create path, got %+v", stored)
+	}
+
+	// An edit that resubmits the table without the column is the
+	// editor's way of clearing it: the row prices on the base rung again.
+	withoutColumn := &model.VideoPricingTiers{Tiers: []model.VideoPricingTier{{
+		Resolution: "720P", PurchasePrice: 70, SellPrice: 70,
+	}}}
+	if _, err := svc.UpdateModelCandidate(context.Background(), row.ID, modeladmin.UpdateCandidateInput{
+		VideoPricingTiers: withoutColumn,
+	}, now); err != nil {
+		t.Fatalf("edit clearing the column: %v", err)
+	}
+	stored = model.ParseVideoPricingTiers(loadCandidate(t, db, row.ID).VideoPricingTiers)
+	if stored == nil || stored.Tiers[0].InputVideoSellPrice != nil || stored.Tiers[0].InputVideoPurchasePrice != nil {
+		t.Fatalf("an edit without the column must clear it, got %+v", stored)
+	}
+}

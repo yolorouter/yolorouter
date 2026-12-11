@@ -208,3 +208,70 @@ func TestNormalizeBillingModeIncludesVideo(t *testing.T) {
 		t.Fatal("empty and unknown must read as the token default")
 	}
 }
+
+// The input-video column: an optional second price pair per tier, what a
+// request that carries a reference video (or extends one) prices at. The
+// ark pricing page bills those requests on its own cheaper column, and a
+// tier that declares no column of its own falls back to the base rung.
+func TestVideoPricingInputVideoRoundTrip(t *testing.T) {
+	cheaper := 0.28
+	base := 0.46
+	raw, err := MarshalVideoPricingTiers(&VideoPricingTiers{Tiers: []VideoPricingTier{
+		{Resolution: "", PurchasePrice: base, SellPrice: base,
+			InputVideoPurchasePrice: &cheaper, InputVideoSellPrice: &cheaper},
+	}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, want := range []string{`"input_video_purchase_price"`, `"input_video_sell_price"`} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("stored form must keep the column's field name, missing %s in %s", want, raw)
+		}
+	}
+	parsed := ParseVideoPricingTiers(raw)
+	if parsed == nil || len(parsed.Tiers) != 1 {
+		t.Fatalf("round trip lost tiers: %+v", parsed)
+	}
+	tier := parsed.Tiers[0]
+	if tier.InputVideoSellPrice == nil || *tier.InputVideoSellPrice != cheaper ||
+		tier.InputVideoPurchasePrice == nil || *tier.InputVideoPurchasePrice != cheaper {
+		t.Fatalf("the input-video column must survive the round trip, got %+v", tier)
+	}
+	// An old shape — the column's keys absent — reads as unset, so every
+	// stored table keeps its behavior untouched.
+	legacy := ParseVideoPricingTiers(`{"tiers":[{"resolution":"","purchase_price":0.46,"sell_price":0.46}]}`)
+	if legacy == nil || legacy.Tiers[0].InputVideoSellPrice != nil || legacy.Tiers[0].InputVideoPurchasePrice != nil {
+		t.Fatalf("a table stored before the column must read as unset, got %+v", legacy)
+	}
+}
+
+func TestVideoPricingInputVideoValidation(t *testing.T) {
+	cheaper, same, dearer := 0.28, 0.46, 0.70
+	base := 0.46
+	mk := func(sell, purchase *float64) *VideoPricingTiers {
+		return &VideoPricingTiers{Tiers: []VideoPricingTier{{
+			Resolution: "", PurchasePrice: base, SellPrice: base,
+			InputVideoSellPrice: sell, InputVideoPurchasePrice: purchase,
+		}}}
+	}
+	if err := ValidateVideoPricingTiers(mk(&cheaper, &cheaper)); err != nil {
+		t.Fatalf("a cheaper column must pass: %v", err)
+	}
+	if err := ValidateVideoPricingTiers(mk(&same, &same)); err != nil {
+		t.Fatalf("a column equal to the base must pass: %v", err)
+	}
+	if err := ValidateVideoPricingTiers(mk(nil, &cheaper)); err != nil {
+		t.Fatalf("either side may carry the column alone: %v", err)
+	}
+	zero := 0.0
+	if err := ValidateVideoPricingTiers(mk(&zero, nil)); err == nil {
+		t.Fatal("a zero column is unset-by-zero, not free: it must be refused")
+	}
+	negative := -0.1
+	if err := ValidateVideoPricingTiers(mk(nil, &negative)); err == nil {
+		t.Fatal("a negative column must be refused")
+	}
+	if err := ValidateVideoPricingTiers(mk(&dearer, nil)); err == nil {
+		t.Fatal("a column dearer than the base contradicts the vendor's own table and must be refused")
+	}
+}

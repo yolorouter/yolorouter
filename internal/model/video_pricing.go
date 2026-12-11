@@ -58,6 +58,13 @@ type VideoPricingTier struct {
 	Resolution    string  `json:"resolution"`
 	PurchasePrice float64 `json:"purchase_price"`
 	SellPrice     float64 `json:"sell_price"`
+	// The input-video column: what a request that carries a reference
+	// video (or extends one) prices at — the ark pricing page bills those
+	// on its own column, never dearer than the base. Optional per side;
+	// unset falls back to the base rung, so every table stored before
+	// the column keeps pricing exactly as it did.
+	InputVideoPurchasePrice *float64 `json:"input_video_purchase_price,omitempty"`
+	InputVideoSellPrice     *float64 `json:"input_video_sell_price,omitempty"`
 }
 
 // VideoPricingTiers is a candidate's tier video price table.
@@ -107,6 +114,34 @@ func ValidateVideoPricingTiers(t *VideoPricingTiers) error {
 		}
 		if tier.PurchasePrice < 0 {
 			return fmt.Errorf("tier purchase price must not be negative (resolution=%q)", tier.Resolution)
+		}
+		if err := validateInputVideoColumn(tier); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateInputVideoColumn checks one tier's optional column: a declared
+// price must be positive — a zero would read as free, and unpriced and
+// free are different facts — and never dearer than the base rung, the
+// shape the vendor's own two-column table keeps on every tier, which
+// also holds the gateway's overflow gate conservative on the base price.
+func validateInputVideoColumn(tier VideoPricingTier) error {
+	if tier.InputVideoSellPrice != nil {
+		if *tier.InputVideoSellPrice <= 0 {
+			return fmt.Errorf("tier input-video sell price must be positive when declared (resolution=%q)", tier.Resolution)
+		}
+		if *tier.InputVideoSellPrice > tier.SellPrice {
+			return fmt.Errorf("tier input-video sell price must not exceed the base sell price (resolution=%q)", tier.Resolution)
+		}
+	}
+	if tier.InputVideoPurchasePrice != nil {
+		if *tier.InputVideoPurchasePrice <= 0 {
+			return fmt.Errorf("tier input-video purchase price must be positive when declared (resolution=%q)", tier.Resolution)
+		}
+		if *tier.InputVideoPurchasePrice > tier.PurchasePrice {
+			return fmt.Errorf("tier input-video purchase price must not exceed the base purchase price (resolution=%q)", tier.Resolution)
 		}
 	}
 	return nil

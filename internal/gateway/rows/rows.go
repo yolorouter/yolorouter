@@ -399,6 +399,11 @@ type VideoPricingTier struct {
 	Resolution    string  `json:"resolution"`
 	PurchasePrice float64 `json:"purchase_price"`
 	SellPrice     float64 `json:"sell_price"`
+	// The optional input-video column: what a request that carries a
+	// reference video (or extends one) prices at; unset falls back to
+	// the base rung of the same tier.
+	InputVideoPurchasePrice *float64 `json:"input_video_purchase_price,omitempty"`
+	InputVideoSellPrice     *float64 `json:"input_video_sell_price,omitempty"`
 }
 
 // VideoPricingTiers is a candidate's tier video price table.
@@ -623,18 +628,60 @@ func normalizeSizeAxis(size string) string {
 // resolution is the wildcard. First match wins, so a table that lists the
 // wildcard before a named tier has decided what it wants.
 func (t *VideoPricingTiers) ResolveSellPrice(resolution string) (price float64, ok bool) {
-	if t == nil {
+	tier, ok := t.resolveTier(resolution)
+	if !ok {
 		return 0, false
 	}
-	for _, tier := range t.Tiers {
+	return tier.SellPrice, true
+}
+
+// ResolveSellPriceForInput is ResolveSellPrice's input-video column:
+// the same match and fold, but a tier that declares the column prices a
+// request carrying an input video on it — the vendor's own table bills
+// those requests on a column of their own. A tier without a column
+// answers its base price, so a table stored before the column existed
+// prices those requests exactly as it always did.
+func (t *VideoPricingTiers) ResolveSellPriceForInput(resolution string) (price float64, ok bool) {
+	tier, ok := t.resolveTier(resolution)
+	if !ok {
+		return 0, false
+	}
+	if tier.InputVideoSellPrice != nil {
+		return *tier.InputVideoSellPrice, true
+	}
+	return tier.SellPrice, true
+}
+
+// ResolvePurchasePriceForInput is the cost-side twin of
+// ResolveSellPriceForInput.
+func (t *VideoPricingTiers) ResolvePurchasePriceForInput(resolution string) (price float64, ok bool) {
+	tier, ok := t.resolveTier(resolution)
+	if !ok {
+		return 0, false
+	}
+	if tier.InputVideoPurchasePrice != nil {
+		return *tier.InputVideoPurchasePrice, true
+	}
+	return tier.PurchasePrice, true
+}
+
+// resolveTier answers the tier one resolution prices at, under the same
+// fold the save-time check applies. An empty tier resolution is the
+// wildcard; first match wins.
+func (t *VideoPricingTiers) resolveTier(resolution string) (*VideoPricingTier, bool) {
+	if t == nil {
+		return nil, false
+	}
+	for i := range t.Tiers {
+		tier := &t.Tiers[i]
 		if tier.Resolution == "" {
-			return tier.SellPrice, true
+			return tier, true
 		}
 		if normalizeVideoTierName(tier.Resolution) == normalizeVideoTierName(resolution) {
-			return tier.SellPrice, true
+			return tier, true
 		}
 	}
-	return 0, false
+	return nil, false
 }
 
 // ResolvePurchasePrice is ResolveSellPrice's cost-side twin: the same
@@ -643,18 +690,11 @@ func (t *VideoPricingTiers) ResolveSellPrice(resolution string) (price float64, 
 // probe rows read this side: a probe is a cost the gateway paid, and its
 // task row settles on that cost.
 func (t *VideoPricingTiers) ResolvePurchasePrice(resolution string) (price float64, ok bool) {
-	if t == nil {
+	tier, ok := t.resolveTier(resolution)
+	if !ok {
 		return 0, false
 	}
-	for _, tier := range t.Tiers {
-		if tier.Resolution == "" {
-			return tier.PurchasePrice, true
-		}
-		if normalizeVideoTierName(tier.Resolution) == normalizeVideoTierName(resolution) {
-			return tier.PurchasePrice, true
-		}
-	}
-	return 0, false
+	return tier.PurchasePrice, true
 }
 
 // QueryResult is one poll of an upstream video task: the raw verdict

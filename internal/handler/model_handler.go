@@ -174,6 +174,10 @@ type videoPricingTierBody struct {
 	Resolution    string  `json:"resolution"`
 	PurchasePrice float64 `json:"purchase_price"`
 	SellPrice     float64 `json:"sell_price"`
+	// The optional input-video column rides the same body, unset when
+	// the editor leaves it empty.
+	InputVideoPurchasePrice *float64 `json:"input_video_purchase_price,omitempty"`
+	InputVideoSellPrice     *float64 `json:"input_video_sell_price,omitempty"`
 }
 
 func (b *videoPricingTiersBody) toModel() *model.VideoPricingTiers {
@@ -182,7 +186,10 @@ func (b *videoPricingTiersBody) toModel() *model.VideoPricingTiers {
 	}
 	tiers := make([]model.VideoPricingTier, 0, len(b.Tiers))
 	for _, t := range b.Tiers {
-		tiers = append(tiers, model.VideoPricingTier{Resolution: t.Resolution, PurchasePrice: t.PurchasePrice, SellPrice: t.SellPrice})
+		tiers = append(tiers, model.VideoPricingTier{
+			Resolution: t.Resolution, PurchasePrice: t.PurchasePrice, SellPrice: t.SellPrice,
+			InputVideoPurchasePrice: t.InputVideoPurchasePrice, InputVideoSellPrice: t.InputVideoSellPrice,
+		})
 	}
 	return &model.VideoPricingTiers{Tiers: tiers}
 }
