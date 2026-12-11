@@ -131,7 +131,13 @@ function videoTiers(rows: Row[]): VideoPricingTiers {
   return { tiers: rows }
 }
 
-type Row = { resolution: string; purchase_price: number; sell_price: number }
+type Row = {
+  resolution: string
+  purchase_price: number
+  sell_price: number
+  input_video_purchase_price?: number
+  input_video_sell_price?: number
+}
 const PER_SECOND: Row[] = [{ resolution: '720P', purchase_price: 0.4, sell_price: 0.6 }]
 const PER_TOKEN: Row[] = [{ resolution: '720P', purchase_price: 40, sell_price: 70 }]
 
@@ -261,17 +267,31 @@ async function settle() {
 async function addRow() {
   const before = tierPriceControls().length
   clickButton(en.models.videoTierAdd)
-  await vi.waitFor(() => expect(tierPriceControls().length).toBe(before + 2))
+  // Four boxes per row now: the base pair and the input-video column.
+  await vi.waitFor(() => expect(tierPriceControls().length).toBe(before + 4))
+}
+
+// Type into one row's input-video column boxes; an omitted box is left
+// as it is. The column boxes follow the row's two base boxes.
+async function typeColumnPrice(row: number, purchase?: number | null, sell?: number | null) {
+  if (purchase !== undefined) {
+    tierPriceControls()[4 * row + 2]!.vm.$emit('update:value', purchase)
+    await settle()
+  }
+  if (sell !== undefined) {
+    tierPriceControls()[4 * row + 3]!.vm.$emit('update:value', sell)
+    await settle()
+  }
 }
 
 // Type into one row's price boxes; an omitted box is left as it is.
 async function typeTierPrice(row: number, purchase?: number | null, sell?: number | null) {
   if (purchase !== undefined) {
-    tierPriceControls()[2 * row]!.vm.$emit('update:value', purchase)
+    tierPriceControls()[4 * row]!.vm.$emit('update:value', purchase)
     await settle()
   }
   if (sell !== undefined) {
-    tierPriceControls()[2 * row + 1]!.vm.$emit('update:value', sell)
+    tierPriceControls()[4 * row + 1]!.vm.$emit('update:value', sell)
     await settle()
   }
 }
@@ -398,6 +418,75 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await expectBillingMode('token')
   })
 
+  it('carries the optional input-video column through load and save', async () => {
+    // The stored table declares the column on its only tier: the two
+    // extra boxes load it, and a save hands the column back — the
+    // vendor's own two-column table, on the row the gateway prices a
+    // video-carrying request with.
+    await mountModal({
+      candidate: candidateFixture({
+        billing_mode: 'video_token',
+        video_pricing_tiers: videoTiers([
+          { resolution: '720P', purchase_price: 40, sell_price: 70,
+            input_video_purchase_price: 28, input_video_sell_price: 28 },
+        ]),
+      }),
+    })
+    await vi.waitFor(() => {
+      const prices = tierPriceControls()
+      expect(prices.length).toBe(4)
+      expect(prices[2]!.props('value')).toBe(28)
+      expect(prices[3]!.props('value')).toBe(28)
+    })
+    submit()
+    await settle()
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '720P', purchase_price: 40, sell_price: 70,
+        input_video_purchase_price: 28, input_video_sell_price: 28 }],
+    })
+  })
+
+  it('submits no column keys when both column boxes are blanked', async () => {
+    // Blank boxes submit no column at all — the editor's way of clearing
+    // it, so the row prices video-carrying requests on the base rung.
+    await mountModal({
+      candidate: candidateFixture({
+        billing_mode: 'video_token',
+        video_pricing_tiers: videoTiers([
+          { resolution: '720P', purchase_price: 40, sell_price: 70,
+            input_video_purchase_price: 28, input_video_sell_price: 28 },
+        ]),
+      }),
+    })
+    await typeColumnPrice(0, null, null)
+    submit()
+    await settle()
+    const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
+    expect(payload.video_pricing_tiers).toEqual({
+      tiers: [{ resolution: '720P', purchase_price: 40, sell_price: 70 }],
+    })
+  })
+
+  it('blocks an input-video column above its base price before the round trip', async () => {
+    await mountModal({ modalities: ['video'] })
+    await pickProvider(ARK.id)
+    await pickBillingMode('video_token')
+    await addRow()
+    await typeTierPrice(0, 40, 70)
+    // A zero column is unset-by-zero, not free: blocked locally before
+    // the round trip, like a missing base price.
+    await typeColumnPrice(0, 0)
+    expect(bodyText()).toContain(en.models.videoTierInputVideoNotPositive)
+    // The column's cost side now sits above its base (70 > 40); the
+    // sell side follows to prove both columns carry the rule.
+    await typeColumnPrice(0, 70, 71)
+    expect(bodyText()).toContain(en.models.videoTierInputVideoAboveBase)
+    submit()
+    await settle()
+    expect(updateCandidateMock).not.toHaveBeenCalled()
+  })
+
   it('keeps the tier table on a switch that stays within one unit', async () => {
     // token and the per-second mode price different things, but the tier
     // table is not the token grid's slots: a detour through token mode
@@ -439,7 +528,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await pickProvider(ARK.id)
     await expectBillingMode('video_token')
     clickButton(en.models.videoTierAdd)
-    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(4))
     await tierPriceControls()[0]!.vm.$emit('update:value', 0.6)
     await tierPriceControls()[1]!.vm.$emit('update:value', 0.7)
     // Ark (per-million) to DashScope (per-second): the digits change
@@ -553,7 +642,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await pickProvider(ARK.id)
     await expectBillingMode('video_token')
     clickButton(en.models.videoTierAdd)
-    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(4))
     const selects = tierSelects()
     selects[0]!.vm.$emit('update:value', '720P')
     await tierPriceControls()[0]!.vm.$emit('update:value', 40)
@@ -577,7 +666,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await pickProvider(ARK.id)
     await expectBillingMode('video_token')
     clickButton(en.models.videoTierAdd)
-    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(2))
+    await vi.waitFor(() => expect(tierPriceControls()).toHaveLength(4))
     await tierPriceControls()[0]!.vm.$emit('update:value', 40)
     await tierPriceControls()[1]!.vm.$emit('update:value', 70)
     await pickProvider(OTHER.id)
@@ -690,7 +779,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
       ]) }),
       modalities: ['video'],
     })
-    expect(tierPriceControls()).toHaveLength(2)
+    expect(tierPriceControls()).toHaveLength(4)
     await wrapper!.setProps({ show: false })
     await wrapper!.setProps({ show: true, candidate: null })
     // The blank form carries no leftover rows and starts at the token
@@ -769,7 +858,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     const selects = tierSelects()
     expect(selects, 'generic row stays a tier dropdown').toHaveLength(1)
     expect(String(selects[0]!.props('value'))).toBe('')
-    expect(tierPriceControls()).toHaveLength(2)
+    expect(tierPriceControls()).toHaveLength(4)
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
     const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
@@ -787,7 +876,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     const selects = tierSelects()
     selects[0]!.vm.$emit('update:value', '')
     await vi.waitFor(() => expect(String(selects[0]!.props('value'))).toBe(''))
-    expect(tierPriceControls(), 'the row stays editable').toHaveLength(2)
+    expect(tierPriceControls(), 'the row stays editable').toHaveLength(4)
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
     const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>
@@ -806,21 +895,25 @@ describe('CandidateEditModal per-million-token video billing', () => {
       expect(selects, 'new row rendered').toHaveLength(1)
       expect(String(selects[0]!.props('value'))).toBe('')
     })
-    expect(tierPriceControls()).toHaveLength(2)
+    expect(tierPriceControls()).toHaveLength(4)
   })
 
   it('under per-million-token billing the cost header sits over the cost box and the price header over the price box', async () => {
     await mountModal({ candidate: candidateFixture({ billing_mode: 'video_token', video_pricing_tiers: videoTiers(PER_TOKEN) }) })
-    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTokenTierPurchase, en.models.videoTokenTierSell, ''])
+    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTokenTierPurchase, en.models.videoTokenTierSell, en.models.videoTokenTierInputVideoPurchase, en.models.videoTokenTierInputVideoSell, ''])
     expect(tierPriceControls()[0]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierPurchase)
     expect(tierPriceControls()[1]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierSell)
+    expect(tierPriceControls()[2]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierInputVideoPurchase)
+    expect(tierPriceControls()[3]!.find('input').attributes('aria-label')).toBe(en.models.videoTokenTierInputVideoSell)
   })
 
   it('under per-second billing the cost header sits over the cost box and the price header over the price box', async () => {
     await mountModal({ candidate: candidateFixture({ billing_mode: 'video', video_pricing_tiers: videoTiers(PER_SECOND) }) })
-    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTierPurchase, en.models.videoTierSell, ''])
+    expect(headerRow()).toEqual([en.models.videoTierColTier, en.models.videoTierPurchase, en.models.videoTierSell, en.models.videoTierInputVideoPurchase, en.models.videoTierInputVideoSell, ''])
     expect(tierPriceControls()[0]!.find('input').attributes('aria-label')).toBe(en.models.videoTierPurchase)
     expect(tierPriceControls()[1]!.find('input').attributes('aria-label')).toBe(en.models.videoTierSell)
+    expect(tierPriceControls()[2]!.find('input').attributes('aria-label')).toBe(en.models.videoTierInputVideoPurchase)
+    expect(tierPriceControls()[3]!.find('input').attributes('aria-label')).toBe(en.models.videoTierInputVideoSell)
   })
 
   it('clears the tier prices when the mode crosses the video unit boundary', async () => {
@@ -909,7 +1002,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await addRow()
     await addRow()
     await typeTierPrice(0, 0.4, 0.6)
-    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, null, null])
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, null, null, null, null, null, null])
     await pickProvider(ARK.id)
     expect(String(billingSelect().props('value'))).toBe('video_token')
     expectAllBlank()
@@ -920,7 +1013,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     await pickProvider(ARK.id)
     await addRow()
     await typeTierPrice(0, 40)
-    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([40, null])
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([40, null, null, null])
     await pickProvider(DASHSCOPE.id)
     expect(String(billingSelect().props('value'))).toBe('video')
     expectAllBlank()
@@ -936,7 +1029,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
         ]),
       }),
     })
-    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, 0.3, 0.5])
+    expect(tierPriceControls().map((c) => c.props('value'))).toEqual([0.4, 0.6, null, null, 0.3, 0.5, null, null])
     await pickBillingMode('video_token')
     expectAllBlank()
   })
@@ -1041,7 +1134,7 @@ describe('CandidateEditModal per-million-token video billing', () => {
     const selects = tierSelects()
     expect(selects, 'dialect-spelled row stays a tier dropdown').toHaveLength(1)
     expect(String(selects[0]!.props('value'))).toBe('720p')
-    expect(tierPriceControls()).toHaveLength(2)
+    expect(tierPriceControls()).toHaveLength(4)
     submit()
     await vi.waitFor(() => expect(updateCandidateMock).toHaveBeenCalledTimes(1))
     const payload = updateCandidateMock.mock.calls[0]![2] as Record<string, unknown>

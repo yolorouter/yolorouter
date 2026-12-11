@@ -127,6 +127,11 @@ export interface VideoPricingTier {
   resolution: string
   purchase_price: number
   sell_price: number
+  /** The optional input-video column: what a request carrying reference
+   *  videos (or extending an earlier film) prices at. Absent on tiers
+   *  stored without it — those price on the base rung. */
+  input_video_purchase_price?: number
+  input_video_sell_price?: number
 }
 
 /** A candidate's tier video price table, when it bills per video (either

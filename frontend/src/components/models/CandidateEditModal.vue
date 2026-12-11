@@ -183,6 +183,11 @@
           <span>{{ t('models.videoTierColTier') }}</span>
           <span>{{ videoTierPriceLabels.purchase }}</span>
           <span>{{ videoTierPriceLabels.sell }}</span>
+          <!-- The optional input-video column: what a video-carrying
+               request prices at; blank means the tier keeps its base
+               rung. -->
+          <span>{{ videoTierPriceLabels.inputPurchase }}</span>
+          <span>{{ videoTierPriceLabels.inputSell }}</span>
           <span />
         </div>
         <div v-for="(tier, i) in form.videoTiers" :key="i" class="tier-row tier-row--video">
@@ -201,6 +206,20 @@
               :input-props="{ 'aria-label': videoTierPriceLabels.sell }"
               style="width: 100%"
               @update:value="(v: number | null) => onTierPriceInput(tier, 'sell_price', v)"
+            />
+            <n-input-number
+              :value="tier.input_video_purchase_price"
+              :min="0"
+              :input-props="{ 'aria-label': videoTierPriceLabels.inputPurchase }"
+              style="width: 100%"
+              @update:value="(v: number | null) => onTierPriceInput(tier, 'input_video_purchase_price', v)"
+            />
+            <n-input-number
+              :value="tier.input_video_sell_price"
+              :min="0"
+              :input-props="{ 'aria-label': videoTierPriceLabels.inputSell }"
+              style="width: 100%"
+              @update:value="(v: number | null) => onTierPriceInput(tier, 'input_video_sell_price', v)"
             />
           </template>
           <span v-else class="tier-nonstandard">
@@ -414,6 +433,8 @@ type VideoTierDraft = {
   resolution: string
   purchase_price: number | null
   sell_price: number | null
+  input_video_purchase_price: number | null
+  input_video_sell_price: number | null
 }
 
 // The numeric fields are `number | null` because that is what NInputNumber
@@ -475,8 +496,18 @@ const videoTiersLabel = computed(() =>
 // hides.
 const videoTierPriceLabels = computed(() =>
   form.billingMode === 'video_token'
-    ? { purchase: t('models.videoTokenTierPurchase'), sell: t('models.videoTokenTierSell') }
-    : { purchase: t('models.videoTierPurchase'), sell: t('models.videoTierSell') },
+    ? {
+        purchase: t('models.videoTokenTierPurchase'),
+        sell: t('models.videoTokenTierSell'),
+        inputPurchase: t('models.videoTokenTierInputVideoPurchase'),
+        inputSell: t('models.videoTokenTierInputVideoSell'),
+      }
+    : {
+        purchase: t('models.videoTierPurchase'),
+        sell: t('models.videoTierSell'),
+        inputPurchase: t('models.videoTierInputVideoPurchase'),
+        inputSell: t('models.videoTierInputVideoSell'),
+      },
 )
 
 // The closed tier vocabulary a video price row can name, with the generic
@@ -499,7 +530,7 @@ function removeTier(index: number) {
 // plain "add a row, price it, save" flow yields the one-price table it
 // always has, and the admin who wants a named tier picks it from the list.
 function addVideoTier() {
-  form.videoTiers.push({ resolution: '', purchase_price: null, sell_price: null })
+  form.videoTiers.push({ resolution: '', purchase_price: null, sell_price: null, input_video_purchase_price: null, input_video_sell_price: null })
 }
 
 function removeVideoTier(index: number) {
@@ -533,10 +564,20 @@ function reconcileTierPrices() {
   const unit = tierPriceUnitOf(form.billingMode)
   if (unit === null) return
   if (tierPriceUnit !== null && tierPriceUnit !== unit) {
-    if (form.videoTiers.some((tier) => tier.purchase_price !== null || tier.sell_price !== null)) {
+    if (
+      form.videoTiers.some(
+        (tier) =>
+          tier.purchase_price !== null ||
+          tier.sell_price !== null ||
+          tier.input_video_purchase_price !== null ||
+          tier.input_video_sell_price !== null,
+      )
+    ) {
       for (const tier of form.videoTiers) {
         tier.purchase_price = null
         tier.sell_price = null
+        tier.input_video_purchase_price = null
+        tier.input_video_sell_price = null
       }
     }
   }
@@ -545,7 +586,11 @@ function reconcileTierPrices() {
 
 // Numbers typed into the price boxes are stamped with the unit the current
 // mode reads them in — the stamp a later mode change reconciles against.
-function onTierPriceInput(tier: VideoTierDraft, field: 'purchase_price' | 'sell_price', value: number | null) {
+function onTierPriceInput(
+  tier: VideoTierDraft,
+  field: 'purchase_price' | 'sell_price' | 'input_video_purchase_price' | 'input_video_sell_price',
+  value: number | null,
+) {
   tier[field] = value
   const unit = tierPriceUnitOf(form.billingMode)
   if (unit !== null) tierPriceUnit = unit
@@ -594,6 +639,30 @@ const tierErrorKey = computed<string | null>(() => {
       )
     ) {
       return 'models.videoTierNegative'
+    }
+    // A column box with a zero is unset-by-zero, not free — the server
+    // refuses it, and the local check keeps the operator from the round
+    // trip, the same line the base pair's missing-price check takes.
+    if (
+      form.videoTiers.some(
+        (tier) =>
+          (tier.input_video_purchase_price !== null && tier.input_video_purchase_price <= 0) ||
+          (tier.input_video_sell_price !== null && tier.input_video_sell_price <= 0),
+      )
+    ) {
+      return 'models.videoTierInputVideoNotPositive'
+    }
+    // The vendor's own two-column table never bills the with-video column
+    // dearer than the base rung, and the server holds the same line; the
+    // local check keeps the operator from the round trip.
+    if (
+      form.videoTiers.some(
+        (tier) =>
+          (tier.input_video_purchase_price !== null && tier.input_video_purchase_price > (tier.purchase_price ?? 0)) ||
+          (tier.input_video_sell_price !== null && tier.input_video_sell_price > (tier.sell_price ?? 0)),
+      )
+    ) {
+      return 'models.videoTierInputVideoAboveBase'
     }
     return null
   }
@@ -1114,6 +1183,8 @@ watch(
             resolution: tier.resolution,
             purchase_price: tier.purchase_price,
             sell_price: tier.sell_price,
+            input_video_purchase_price: tier.input_video_purchase_price ?? null,
+            input_video_sell_price: tier.input_video_sell_price ?? null,
           }))
         : []
       // The seeded numbers are stamped with the unit the stored table was
@@ -1263,6 +1334,11 @@ function candidatePayload(forCreate?: boolean): CreateCandidateInput | UpdateCan
               resolution: tier.resolution,
               purchase_price: tier.purchase_price ?? 0,
               sell_price: tier.sell_price ?? 0,
+              // The column is optional end to end: blank boxes submit no
+              // key at all, which is the editor's way of clearing it —
+              // the row prices video-carrying requests on the base rung.
+              ...(tier.input_video_purchase_price !== null && { input_video_purchase_price: tier.input_video_purchase_price }),
+              ...(tier.input_video_sell_price !== null && { input_video_sell_price: tier.input_video_sell_price }),
             })),
           }
         : null,
@@ -1500,17 +1576,18 @@ async function onSaveAnywayDisabled() {
   align-items: center;
 }
 
-/* The video table's row carries two price slots (purchase + sell) beside
-   the resolution, so its columns run narrower than the image row's. */
+/* The video table's row carries two price pairs — the base (purchase +
+   sell) and the input-video column — beside the resolution, so its
+   columns run narrower than the image row's. */
 .tier-row--video {
-  grid-template-columns: 1fr 1.2fr 1.2fr auto;
+  grid-template-columns: 1fr 1.2fr 1.2fr 1.2fr 1.2fr auto;
 }
 
 /* A stored tier named outside the closed vocabulary renders priced-out and
-   marked for deletion: the marker spans the row's three content columns so
+   marked for deletion: the marker spans the row's five content columns so
    the remove button keeps its usual place. */
 .tier-nonstandard {
-  grid-column: 1 / 4;
+  grid-column: 1 / 6;
   display: flex;
   align-items: center;
   gap: 8px;
