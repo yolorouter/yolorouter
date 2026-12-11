@@ -98,6 +98,14 @@ jobs:
         env:
           TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/yolorouter_test?sslmode=disable
         run: go test ./internal/repository/...
+      # The agent-turn store's Postgres arm: gated on the same DSN since
+      # v0.2.8 but never exported for it here, so its Postgres branch ran
+      # only on developer machines that exported the DSN by hand — the
+      # exact gap the two steps above exist to close.
+      - name: go test (agent turns)
+        env:
+          TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/yolorouter_test?sslmode=disable
+        run: go test ./internal/agentturns/...
 
   lint:
     name: Lint (Go)
