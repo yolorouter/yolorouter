@@ -325,6 +325,11 @@ type pricingSnapshot struct {
 	BillingMode string  `json:"billing_mode"`
 	Resolution  string  `json:"resolution"`
 	UnitPrice   float64 `json:"unit_price"`
+	// InputVideo records that this task priced on the tier's input-video
+	// column — the request carried a reference video, or extended one.
+	// Absent on every row stored before the column, which priced on the
+	// base rung; readers ignore the key they do not know.
+	InputVideo bool `json:"input_video,omitempty"`
 }
 
 // pricingFor reads one candidate's {billing mode, resolution tier, unit
@@ -336,7 +341,7 @@ type pricingSnapshot struct {
 // the row then carries an empty snapshot, reserves nothing, and its
 // eventual cost is unknown, the same "unpriced is not free" reading the
 // image settlement takes.
-func pricingFor(cand *rows.ModelCandidate, size string) (pricingSnapshot, bool) {
+func pricingFor(cand *rows.ModelCandidate, size string, inputVideo bool) (pricingSnapshot, bool) {
 	mode := rows.NormalizeBillingMode(cand.BillingMode)
 	if mode != rows.BillingModeVideo && mode != rows.BillingModeVideoToken {
 		return pricingSnapshot{}, false
@@ -345,11 +350,21 @@ func pricingFor(cand *rows.ModelCandidate, size string) (pricingSnapshot, bool) 
 	if !ok {
 		return pricingSnapshot{}, false
 	}
-	price, ok := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(resolution)
+	// A request that carries an input video prices on the tier's
+	// input-video column — the vendor's own table bills those requests
+	// on a column of their own; a tier without one falls back to the
+	// base rung, so a table stored before the column prices unchanged.
+	table := rows.ParseVideoPricingTiers(cand.VideoPricingTiers)
+	var price float64
+	if inputVideo {
+		price, ok = table.ResolveSellPriceForInput(resolution)
+	} else {
+		price, ok = table.ResolveSellPrice(resolution)
+	}
 	if !ok || price < 0 || math.IsNaN(price) {
 		return pricingSnapshot{}, false
 	}
-	return pricingSnapshot{BillingMode: mode, Resolution: resolution, UnitPrice: price}, true
+	return pricingSnapshot{BillingMode: mode, Resolution: resolution, UnitPrice: price, InputVideo: inputVideo}, true
 }
 
 // reserveMicros is a task's submit-time upper bound, in the mode its
@@ -413,7 +428,7 @@ func (s *Service) priceSnapshot(ctx context.Context, task *rows.VideoTask) (pric
 		}
 		return pricingSnapshot{}, false, err
 	}
-	snap, ok := pricingFor(cand, task.Size)
+	snap, ok := pricingFor(cand, task.Size, carriesInputVideo(task))
 	return snap, ok, nil
 }
 
@@ -702,7 +717,9 @@ func (s *Service) PrecheckBudget(ctx context.Context, apiKeyID uint, modelName, 
 			}
 			askSeconds = capability.ReserveSeconds(seconds)
 		}
-		snap, priced := pricingFor(cand, size)
+		// The routing walk prices the base rung: it judges a plain ask's
+		// upper bound, before any request body exists to carry a video.
+		snap, priced := pricingFor(cand, size, false)
 		if !priced {
 			unpricedEnabled = true
 			continue
@@ -1217,16 +1234,25 @@ func (s *Service) taskBill(ctx context.Context, task *rows.VideoTask) (videoBill
 		// in.
 		return bill, true, task.PricingSnapshot, nil
 	}
-	unitPrice, priced := rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolveSellPrice(snap.Resolution)
+	table := rows.ParseVideoPricingTiers(cand.VideoPricingTiers)
+	inputVideo := carriesInputVideo(task)
+	var unitPrice float64
+	var priced bool
+	if inputVideo {
+		unitPrice, priced = table.ResolveSellPriceForInput(snap.Resolution)
+	} else {
+		unitPrice, priced = table.ResolveSellPrice(snap.Resolution)
+	}
 	if task.Source == rows.VideoTaskSourceProbe {
 		// A probe row records what the task cost the gateway: the served
-		// model's purchase side.
-		unitPrice, priced = rows.ParseVideoPricingTiers(cand.VideoPricingTiers).ResolvePurchasePrice(snap.Resolution)
+		// model's purchase side, always the base rung — a probe submits
+		// the cheapest legal text-only ask and never carries a video.
+		unitPrice, priced = table.ResolvePurchasePrice(snap.Resolution)
 	}
 	if !priced || unitPrice < 0 || math.IsNaN(unitPrice) {
 		return bill, true, task.PricingSnapshot, nil
 	}
-	raw, err := marshalPricingSnapshot(pricingSnapshot{BillingMode: snap.BillingMode, Resolution: snap.Resolution, UnitPrice: unitPrice})
+	raw, err := marshalPricingSnapshot(pricingSnapshot{BillingMode: snap.BillingMode, Resolution: snap.Resolution, UnitPrice: unitPrice, InputVideo: inputVideo})
 	if err != nil {
 		return videoBill{}, false, "", err
 	}

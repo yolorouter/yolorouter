@@ -312,7 +312,11 @@ cancelled, and expired jobs bill nothing. The
 per-million-tokens mode serves upstreams that report a token count for the
 finished task (the Ark Seedance family): the table prices each tier per
 million tokens, the bill is that token count times the tier's price, and it
-again lands only on a successfully generated video. A key's budget reserves
+again lands only on a successfully generated video. Each tier may also
+declare an optional input-video price — what a request that carries
+reference videos, or extends an earlier film, prices at on both sides
+(the vendor's own table bills those requests on a column of their own);
+a tier without one keeps its base price. A key's budget reserves
 every in-flight job's priced bound — seconds times the per-second price, or
 for a token-billed job an upper bound: the tier's largest frame in pixels,
 times the requested seconds and 24 frames a second, divided by 1024 as

@@ -208,7 +208,10 @@ func (s *Service) Extend(ctx context.Context, apiKeyID uint, id string, ask Exte
 	// afterwards.
 	total := capability.ExtensionDuration(observed, ask.Seconds)
 	bound := capability.ExtensionReserveSeconds(observed, ask.Seconds)
-	if snap, priced := pricingFor(cand, source.Size); priced {
+	// An extension is an input-video request by construction — the
+	// source film rides the submit — so its pre-gate prices the tier's
+	// input-video column, the same rung the row's snapshot will freeze.
+	if snap, priced := pricingFor(cand, source.Size, true); priced {
 		reserve, fits := reserveMicros(snap, bound)
 		if !fits {
 			return source, &PricingOverflowError{UnitPrice: snap.UnitPrice, Seconds: bound}

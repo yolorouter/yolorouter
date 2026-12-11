@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A video tier may declare an optional input-video price, per side: a
+  request that carries reference videos, or extends an earlier film,
+  prices its reservation and its bill on that column — the vendor's own
+  table bills those requests on a column of their own — and a tier
+  without one keeps its base price, so every stored table prices exactly
+  as it did. The served-model reprice crosses models on the same column.
 - A JSON create body may spell `seconds` and `seed` as their decimal
   strings — `"8"` reads the same as `8` — matching the answer's own
   string spelling of seconds; a fractional digit, a float, or any other

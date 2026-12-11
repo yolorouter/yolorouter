@@ -894,3 +894,39 @@ func TestExtensionE2E(t *testing.T) {
 		}
 	})
 }
+
+// An extension is an input-video request by construction, so a tier
+// that declares the input-video column prices its reserve on the
+// column — and the settle that lands later bills the same frozen price.
+func TestExtensionPricesOnTheInputVideoColumn(t *testing.T) {
+	rig := newVideoRig(t, "wan3.0-video")
+	column := 0.3
+	tiers, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{{
+		Resolution: "", PurchasePrice: 0.5, SellPrice: 0.5,
+		InputVideoPurchasePrice: &column, InputVideoSellPrice: &column,
+	}}})
+	if err != nil {
+		t.Fatalf("marshal tiers: %v", err)
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+		Update("video_pricing_tiers", tiers).Error; err != nil {
+		t.Fatalf("price candidate: %v", err)
+	}
+	sourceID := completeSource(t, rig, dashscopeSource(2), 2)
+	code, body := rig.extend(t, rig.key, sourceID, `{"prompt":"go on","seconds":2}`)
+	if code != http.StatusOK {
+		t.Fatalf("extend status = %d, body %s", code, body)
+	}
+	var ext VideoTask
+	if err := rig.db.Where("remixed_from_video_id = ?", sourceID).First(&ext).Error; err != nil {
+		t.Fatalf("reload extension: %v", err)
+	}
+	// The bound is the input-plus-output 6 seconds (2 + 4) at the
+	// column's 0.3 — not the base rung's 3,000,000.
+	if ext.EstimatedMicros != 1_800_000 {
+		t.Fatalf("the extension must reserve on the column, got %d", ext.EstimatedMicros)
+	}
+	if !strings.Contains(ext.PricingSnapshot, `"input_video":true`) {
+		t.Fatalf("the extension snapshot must record the column, got %s", ext.PricingSnapshot)
+	}
+}
