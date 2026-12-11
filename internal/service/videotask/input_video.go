@@ -30,8 +30,12 @@ func carriesInputVideo(task *rows.VideoTask) bool {
 // multipart body answers from its rendered parts, parsed by the
 // renderer's own shape — a part header begins a line and follows a
 // boundary line — so a prompt that happens to carry the header's words
-// cannot pose as one. A snapshot that failed to render, or reads as
-// neither shape, answers no — the conservative arm prices the base rung.
+// cannot pose as one, and a text part's value is read the two ways the
+// strict parser reads it: a JSON array under the field's name, or a
+// bare JSON object when the sender repeats the field per element — the
+// object spelling is one reference video however thin its fields. A
+// snapshot that failed to render, or reads as neither shape, answers
+// no — the conservative arm prices the base rung.
 func snapshotNamesReferenceVideos(raw string) bool {
 	if raw == "" || strings.HasPrefix(raw, "[multipart parse error") {
 		return false
@@ -73,13 +77,28 @@ func snapshotNamesReferenceVideos(raw string) bool {
 			if next := strings.Index(value, "\n--"); next >= 0 {
 				value = value[:next]
 			}
-			var slot []json.RawMessage
-			if err := json.Unmarshal([]byte(strings.TrimSpace(value)), &slot); err == nil && len(slot) > 0 {
+			if slotNamesReferenceVideos(strings.TrimSpace(value)) {
 				return true
 			}
 		}
 		search = rest
 	}
+}
+
+// slotNamesReferenceVideos reads one rendered text part's value the two
+// ways the strict parser's decodeSlotElems reads it: a JSON array names
+// one reference video per element, and a bare JSON object — the spelling
+// a sender repeats per element — names exactly one, whatever its fields,
+// because the parser appends exactly one. Every other shape is the
+// parser's own refusal, and a snapshot the door accepted never carries
+// it.
+func slotNamesReferenceVideos(value string) bool {
+	if strings.HasPrefix(value, "[") {
+		var slot []json.RawMessage
+		return json.Unmarshal([]byte(value), &slot) == nil && len(slot) > 0
+	}
+	var elem map[string]json.RawMessage
+	return json.Unmarshal([]byte(value), &elem) == nil
 }
 
 // indexOfPartHeader finds the next rendered part header naming one slot,

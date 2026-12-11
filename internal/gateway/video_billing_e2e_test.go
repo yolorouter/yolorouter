@@ -212,6 +212,51 @@ func TestE2EActiveSweepUsesRequestedSeconds(t *testing.T) {
 	}
 }
 
+// The multipart arm of the column pick: a sender that writes one
+// reference video as a bare JSON object under the reference_videos
+// field — the per-element spelling the strict parser takes beside the
+// array — submits the same input video the array spelling does, and the
+// reservation prices the tier's column for it. The census walks the
+// rendered snapshot the row stores, not a JSON key, so this family holds
+// the door's other body shape to the same bill.
+func TestE2EInputVideoColumnPicksPerMultipartObjectPart(t *testing.T) {
+	rig := newVideoRig(t, "wan3.0-video")
+	column := 0.3
+	tiers, err := model.MarshalVideoPricingTiers(&model.VideoPricingTiers{Tiers: []model.VideoPricingTier{{
+		Resolution: "", PurchasePrice: 0.5, SellPrice: 0.5,
+		InputVideoPurchasePrice: &column, InputVideoSellPrice: &column,
+	}}})
+	if err != nil {
+		t.Fatalf("marshal tiers: %v", err)
+	}
+	if err := rig.db.Model(&ModelCandidate{}).Where("model_id = ?", rig.modelID).
+		Update("video_pricing_tiers", tiers).Error; err != nil {
+		t.Fatalf("price candidate: %v", err)
+	}
+	rig.upstream.tasks["up-task-1"] = []string{
+		`{"output":{"task_status":"RUNNING"},"usage":{}}`,
+		`{"output":{"task_status":"SUCCEEDED","video_url":"` + rig.server.URL + `/media/out.mp4"},"usage":{"duration":5}}`,
+	}
+	_, w := rig.submitMultipart(t, map[string]string{
+		"model": "video-model", "prompt": "carry",
+		"seconds": "8", "size": "1280x720",
+		"reference_videos": `{"video_url":"https://example.test/v.mp4"}`,
+	})
+	if w.Code != 200 {
+		t.Fatalf("submit status = %d, body %s", w.Code, w.Body.String())
+	}
+	var carried VideoTask
+	if err := rig.db.Where("id = ?", jobIDOf(t, w)).First(&carried).Error; err != nil {
+		t.Fatalf("reload carried: %v", err)
+	}
+	if carried.EstimatedMicros != 2_400_000 {
+		t.Fatalf("the object-part submit must reserve on the column, got %d want 8s at 0.3", carried.EstimatedMicros)
+	}
+	if !strings.Contains(carried.PricingSnapshot, `"input_video":true`) {
+		t.Fatalf("the snapshot must record the column it priced on, got %s", carried.PricingSnapshot)
+	}
+}
+
 // rigKeyProviderID reads the provider the rig's primary candidate maps
 // through — the served-model repricing searches that provider's candidates.
 func rigKeyProviderID(t *testing.T, rig *videoRig) uint {
