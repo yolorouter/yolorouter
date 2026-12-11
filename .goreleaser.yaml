@@ -63,9 +63,24 @@ changelog:
   use: git
   filters:
     exclude:
-      - '^docs:'
-      - '^test:'
-      - '^chore:'
+      # Scope-aware: this history writes conventional subjects WITH a scope
+      # (docs(videos):, test(x):, chore(y):), and the bare '^docs:' form let
+      # every scoped subject through — v0.3.1's page listed 21 doc/test/
+      # chore commits the filter was meant to drop.
+      - '^(docs|test|chore)(\([^)]*\))?:'
 
+# The page body below the header is the commit list; the upgrade note a
+# release needs lives in the changelog the tag pins. The header links it
+# in both languages (inline content, the documented template-allowed
+# form), so the note is always one click away without a per-release
+# manual edit of the page.
 release:
+  header: |
+    > [!IMPORTANT]
+    > **Upgrading?** Read this release's **Upgrading** note first:
+    > [CHANGELOG.md (English)](https://github.com/yolorouter/yolorouter/blob/{{ .Tag }}/CHANGELOG.md) ·
+    > [CHANGELOG_zh.md（简体中文）](https://github.com/yolorouter/yolorouter/blob/{{ .Tag }}/CHANGELOG_zh.md)
+    >
+    > The newest section at the top of each changelog is this release. Every
+    > archive below ships both changelogs and the readmes alongside the binary.
   disable: false
