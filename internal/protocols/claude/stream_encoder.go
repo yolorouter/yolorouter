@@ -135,8 +135,9 @@ func (e *StreamEncoder) openBlock(blockType string, id string) []protocols.SSEEv
 	idx := e.blockIndex
 
 	block := map[string]interface{}{"type": blockType}
-	if blockType == "text" {
-		block["text"] = ""
+	if blockType == "text" || blockType == "thinking" {
+		// Streaming SDKs append each delta to the initial string.
+		block[blockType] = ""
 	}
 
 	data := map[string]interface{}{
