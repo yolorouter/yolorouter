@@ -98,12 +98,24 @@ func TestClaudeStreamEncoder_ThinkingThenText(t *testing.T) {
 		t.Fatalf("events count = %d, want 9", len(events))
 	}
 
-	// Verify thinking block start
-	var blockStart map[string]interface{}
-	_ = json.Unmarshal([]byte(events[2].Data), &blockStart)
-	delta := blockStart["delta"].(map[string]interface{})
-	if delta["type"] != "thinking_delta" {
-		t.Errorf("thinking delta type = %v", delta["type"])
+	var start struct {
+		ContentBlock map[string]any `json:"content_block"`
+	}
+	if err := json.Unmarshal([]byte(events[1].Data), &start); err != nil {
+		t.Fatal(err)
+	}
+	if events[1].Event != "content_block_start" || start.ContentBlock["type"] != "thinking" || start.ContentBlock["thinking"] != "" {
+		t.Fatalf("expected a thinking block initialized with an empty string, got %s", events[1].Data)
+	}
+
+	var next struct {
+		Delta map[string]any `json:"delta"`
+	}
+	if err := json.Unmarshal([]byte(events[2].Data), &next); err != nil {
+		t.Fatal(err)
+	}
+	if next.Delta["type"] != "thinking_delta" || next.Delta["thinking"] != "Let me think..." {
+		t.Errorf("unexpected thinking delta: %s", events[2].Data)
 	}
 }
 
